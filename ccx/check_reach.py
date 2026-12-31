@@ -96,12 +96,15 @@ def _named_beside(cmd: str, files: list[str], folder: str) -> list[str]:
     the way to something else: one that is meant to be another file only leaves the answer open."""
     text = cmd.replace("\\ ", " ").replace("\\", "/").casefold()
     text = re.sub(r"""\b(?:cd|pushd)\s+(?:/d\s+)?(?:"[^"]*"|'[^']*'|[^\s;&|)]+)""", " ", text)
-    text = re.sub(rf"\.\./{re.escape(folder.casefold())}(?![\w.-])", "..", text)                 # the second repository itself
+    itself = rf"\.\./{re.escape(folder.casefold())}(?![\w.-])"                      # the second repository
+    # `node ../client`, `go run -C ../client .`: which file at its top is started is not worked out
+    started = re.search(rf"\b(?:node|go\s+run)\b[^;&|]*{itself}(?!/\w)", text)
+    text = re.sub(itself, "..", text)
 
     def its(n: str) -> list[str]:
         p = PurePosixPath(n.casefold())
         return [p.name, p.stem, *([p.parent.name] if p.stem in ("__main__", "index") and p.parent.name else [])]
-    return [n for n in files if n == "__main__.py" or any(re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-]|/[\w.])", text) for x in its(n))]
+    return [n for n in files if n == "__main__.py" or started and "/" not in n or any(re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-]|/[\w.])", text) for x in its(n))]
 
 
 def _count(check: dict) -> int:
