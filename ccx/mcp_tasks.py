@@ -1,0 +1,107 @@
+"""The official way to wait for a long job: the Tasks extension of MCP (docs/mcp-jobs.md, "Let the client wait").
+
+Off unless the entry of the client says --tasks. Then a `ccx_show` with a long `wait` on a job that still runs answers with
+a task: the client program asks again by itself, and its AI reads one answer, at the end. Nothing is kept for it: the task's
+id says what is waited for and since when, so a new connection can answer it too. The job never depends on it."""
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import datetime, timezone
+
+from . import config
+from .handoff_store import Rejected
+from .mcp_jobs import SHORT_WAIT, Unreadable
+
+NAME = "io.modelcontextprotocol/tasks"
+NEWS = 3600                 # seconds a task that waits for news lasts when there is none: nothing else would ever end it
+FIRST = 60                  # seconds in which the client is told to ask every 2 seconds, later every 10
+ID = re.compile(r"(job|review|diff|check|answer):(\d{8}-\d{6}-[0-9a-z]{4,40}):(\d{10})|(news):(\d{1,15}\.\d{1,15}):(\d{10})")
+
+
+class Fault(Exception):
+    def __init__(self, code: int, message: str, **data):
+        super().__init__(message)
+        self.code, self.data = code, data
+
+
+class Tasks:
+    offer = {"extensions": {NAME: {}}}                     # what each side has to say that it can
+    methods = ("tasks/get", "tasks/update", "tasks/cancel")
+    Fault = Fault
+
+    def __init__(self, jobs):
+        self.jobs = jobs
+        # a wait as long as this one runs to the end of the job; a shorter one is a look, answered as before
+        self.least = max(1, min(SHORT_WAIT, jobs.wait_limit))
+        jobs.specs["ccx_show"]["inputSchema"]["properties"]["wait"]["description"] += (
+            f" {self.least} or more: your program may take over and tell you at the end.")
+
+    def instead(self, name: str, args, client: dict) -> dict | None:
+        """The task that answers this call, or None: then it is answered as ever, also with what is wrong with it."""
+        if name != "ccx_show" or not can(client) or not isinstance(args, dict) or type(args.get("wait")) is not int or not (
+                self.least <= args["wait"] <= 3600):
+            return None
+        began = time.monotonic()
+        try:
+            now = self.jobs.call(name, {k: v for k, v in args.items() if k != "wait"})
+        except Exception:  # noqa: BLE001 — the ordinary answer says it
+            return None
+        if args.get("since"):
+            if len(now) > 1:                               # there is news already
+                return None
+            task = f"news:{args['since']}:{int(time.time())}"
+        elif now.get("state") == "running":
+            task = f"{args.get('part') or 'job'}:{now['id']}:{int(time.time())}"
+        else:
+            return None
+        if not ID.fullmatch(task):
+            return None
+        out = {"resultType": "task", **self._shape(task, "working", now)}
+        self.jobs.count(name, args, now, len(json.dumps(out)), time.monotonic() - began)
+        return out
+
+    def answer(self, method: str, params: dict, client: dict, told) -> dict:
+        """The result of one of `methods`. `told` makes the answer of a tool out of its data. Raises Fault."""
+        if not can(client):
+            raise Fault(-32021, "Missing required client capability", requiredCapabilities=self.offer)
+        task = params.get("taskId")
+        got = ID.fullmatch(task) if isinstance(task, str) else None
+        if not got:
+            raise Fault(-32602, "Unknown task")
+        kind, about, since = (x for x in got.groups() if x)
+        args = {"since": about} if kind == "news" else {"id": about} | ({} if kind == "job" else {"part": kind})
+        try:
+            now = self.jobs.call("ccx_show", args)
+        except Unreadable as exc:                          # as it is being written: the client asks again
+            raise Fault(-32603, str(exc)) from None
+        except Rejected as exc:
+            raise Fault(-32603 if config.hub_away(self.jobs.p) else -32602, str(exc)) from None
+        except Exception as exc:  # noqa: BLE001 — one odd record must not end the connection
+            raise Fault(-32603, f"ccx could not do this ({type(exc).__name__})") from None
+        if method != "tasks/get":                          # ccx asks nothing, and to wait no longer does not stop the job:
+            return {}                                      # ccx_decide does
+        waited = max(0.0, time.time() - int(since))
+        if len(now) == 1 and waited < NEWS if kind == "news" else now.get("state") == "running":
+            return self._shape(task, "working", now)
+        result = told(now)
+        self.jobs.count("ccx_show", args, now, len(result["content"][0]["text"]), waited)
+        return self._shape(task, "completed", now) | {"result": result}
+
+    @staticmethod
+    def _shape(task: str, status: str, now: dict) -> dict:
+        since, at = int(task.rsplit(":", 1)[1]), time.time()
+        says = "waiting for news of the jobs" if task.startswith("news:") else f"{now.get('id')} {now.get('state') or 'ended'}" + (
+            f": {now['step']}" if now.get("step") else "")
+        return {"taskId": task, "status": status, "statusMessage": says, "createdAt": _iso(since), "lastUpdatedAt": _iso(max(at, since)),
+                "ttlMs": None, "pollIntervalMs": 2000 if at - since < FIRST else 10000}
+
+
+def can(client: dict) -> bool:
+    """Did this request say that its sender can follow a task?"""
+    return isinstance(more := client.get("extensions"), dict) and isinstance(more.get(NAME), dict)
+
+
+def _iso(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

@@ -107,9 +107,10 @@ def checkpoints(root, state):
 
 
 class Endpoint:
-    def __init__(self, box, jobs=None):
-        """`jobs` (ccx/mcp_jobs.py): its four tools instead of the six of the mailbox, for a client set up with --jobs."""
-        self.box, self.jobs = box, jobs
+    def __init__(self, box, jobs=None, tasks=None):
+        """`jobs` (ccx/mcp_jobs.py): its four tools instead of the six of the mailbox, for a client set up with --jobs.
+        `tasks` (ccx/mcp_tasks.py): a long wait may become a task of the client's, for one set up with --tasks too."""
+        self.box, self.jobs, self.tasks = box, jobs, tasks
         self.specs = jobs.specs if jobs else tools(box)
         self.instructions = jobs.instructions if jobs else INSTRUCTIONS
         self.legacy = None
@@ -146,9 +147,13 @@ class Endpoint:
             data, error = failed(str(exc), getattr(exc, "started", None) or self.jobs.may_run(args)), True
         except Exception as exc:  # noqa: BLE001 — one odd record must not end the connection
             data, error = failed(f"ccx could not do this ({type(exc).__name__})", "unknown"), True
-        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-        self.jobs.count(name, args, data, len(text), time.monotonic() - began)
-        return {"content": [{"type": "text", "text": text}], "isError": error}
+        out = self.told(data, error)
+        self.jobs.count(name, args, data, len(out["content"][0]["text"]), time.monotonic() - began)
+        return out
+
+    @staticmethod
+    def told(data, error=False):
+        return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, separators=(",", ":"))}], "isError": error}
 
     def handle(self, msg, cancel=None):
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
@@ -187,8 +192,8 @@ class Endpoint:
             elif not self.ready and method != "ping":
                 return fault(rid, -32002, "Not initialized")
             if method == "server/discover" and modern:
-                result = {"supportedVersions": [VERSION], "capabilities": CAPABILITIES,
-                          "instructions": self.instructions}
+                result = {"supportedVersions": [VERSION], "instructions": self.instructions,
+                          "capabilities": CAPABILITIES | (self.tasks.offer if self.tasks else {})}
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
@@ -200,11 +205,18 @@ class Endpoint:
                 if (not isinstance(name, str) or name not in self.specs
                         or params.keys() - {"_meta", "name", "arguments"}):
                     return fault(rid, -32602, "Unknown tool or invalid params")
-                result = self.execute(name, params.get("arguments", {}), cancel)
+                args = params.get("arguments", {})
+                result = (modern and self.tasks and self.tasks.instead(name, args, meta[PREFIX + "clientCapabilities"])
+                          or self.execute(name, args, cancel))
+            elif modern and self.tasks and method in self.tasks.methods:
+                try:
+                    result = self.tasks.answer(method, params, meta[PREFIX + "clientCapabilities"], self.told)
+                except self.tasks.Fault as exc:
+                    return fault(rid, exc.code, str(exc), **exc.data)
             else:
                 return fault(rid, -32601, "Method not found")
         if modern:
-            result["resultType"] = "complete"
+            result.setdefault("resultType", "complete")
             result["_meta"] = {PREFIX + "serverInfo": INFO}
             if method in ("tools/list", "server/discover"):
                 result.update(ttlMs=0, cacheScope="private")
@@ -241,7 +253,8 @@ class Calls:
                 cancel.set()
             return True
         rid = msg.get("id")
-        if msg.get("method") != "tools/call" or type(rid) not in (int, str):
+        own = msg.get("method") == "tools/call" or self.api.tasks and msg.get("method") in self.api.tasks.methods
+        if not own or type(rid) not in (int, str):
             return False
         with self.lock:
             full, cancel = len(self.open) >= self.MOST or rid in self.open, threading.Event()
@@ -278,8 +291,8 @@ class Calls:
                 self.open.pop(rid, None)
 
 
-def serve(box, jobs=None):
-    api = Endpoint(box, jobs)
+def serve(box, jobs=None, tasks=None):
+    api = Endpoint(box, jobs, tasks)
     stream = sys.stdin.buffer
     out = threading.Lock()
 
@@ -346,6 +359,8 @@ def main():
             job.add_argument("--wait-limit", type=int,
                              help="Seconds one ccx_show may wait: stay under the client's own limit for a tool call. "
                                   "`config` writes 600 for a client known to allow it, else 50")
+            job.add_argument("--tasks", action="store_true",
+                             help="A long wait may become an MCP task, where the client can follow one: it is told at the end")
             job.add_argument("--rules-ok", action="store_true",
                              help="You have read this project's own rules on approval and allow jobs from this connection")
     sub = commands.add_parser("practice", help="Serve the job tools with pretend AIs, to try a program without cost",
@@ -355,6 +370,7 @@ def main():
     sub.add_argument("--ask", action="store_true", help="Jobs that change files first answer \"needs the person\"")
     sub.add_argument("--agree", action="store_true", help="Be the person who agrees to them, then end")
     sub.add_argument("--wait-limit", type=int, default=50, help="Seconds one ccx_show may wait (50)")
+    sub.add_argument("--tasks", action="store_true", help="A long wait may become an MCP task")
     args = parser.parse_args()
     if args.command == "practice":
         from ccx import practice
@@ -394,13 +410,14 @@ def main():
             if args.jobs:
                 argv += ["--jobs", args.jobs, *([] if args.max_usd is None else ["--max-usd", str(args.max_usd)]), "--wait-limit", str(args.wait_limit),
                          *(x for name, command in args.check for x in ("--check", f"{name}={command}")),
-                         *(["--rules-ok"] if args.rules_ok else [])]
+                         *(["--tasks"] if args.tasks else []), *(["--rules-ok"] if args.rules_ok else [])]
             entry = {"command": sys.executable, "args": argv} | (args.jobs and entry or {})
             if args.jobs and hub_named():     # Codex passes on only what the entry names
                 entry["env"] = {"CCX_HUB": os.environ["CCX_HUB"]}
             print(encode({"mcpServers": {"ccx" if args.jobs else "ccx-handoff": entry}}))
         else:
-            serve(box, jobs)
+            from ccx.mcp_tasks import Tasks
+            serve(box, jobs, Tasks(jobs) if args.jobs and args.tasks else None)
     finally:
         box.db.close()
 

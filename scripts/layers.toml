@@ -369,6 +369,7 @@ shells = [
     "leftover",
     "mcp_handoff",
     "mcp_jobs",
+    "mcp_tasks",
     "notify",
     "notify_desktop",
     "now_hook",

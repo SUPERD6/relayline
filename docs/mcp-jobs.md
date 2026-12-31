@@ -33,7 +33,24 @@ AI that connects, by its name in ccx, or [a program of your own](#connect-a-prog
 | `--check NAME=COMMAND` | an acceptance check a job may name. Repeatable. The AI can only pick a name |
 | `--max-usd 2` | spending cap of one job in $ at API prices (without it: `[run] max_usd`, the cap of every job however it is started, or 2 while that is 0), with all that goes on from it by `after`, whichever AI does it |
 | `--wait-limit 600` | most seconds one `ccx_show` waits. Each call makes the AI that asks read its whole conversation again, so fewer and longer waits are cheaper; a wait ends at once when the job is over, broke off or comes to need you (one that already needs you is looked at for up to 50 seconds, in case you just did it). Clients end a slow tool call after a limit of their own, so `config` writes 600 only for the member names `claude`, `codex` and `antigravity`, with what the last two need for it in the entry, and 50 for any other name; a number you give stays, and then nothing is added. Claude Code allows 30 minutes without an answer, and moves a call of the main conversation to the background after two ([its docs](https://code.claude.com/docs/en/mcp)). Codex allows 60 seconds unless `tool_timeout_sec` says more ([its docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)), Antigravity 180 unless `timeoutSeconds` does ([its docs](https://antigravity.google/docs/mcp)). All read 2026-12-23, long waits not tried with the real programs. When a client cancels a long wait, the job goes on and this connection waits at most 50 for the next ten minutes; the same as long as an earlier call that asked the same still waits. An entry printed before this keeps its 50 |
+| `--tasks` | the client program itself waits for a long job, where it can. [See below](#let-the-client-wait---tasks) |
 | `--rules-ok` | only you can add it. See below |
+
+### Let the client wait: `--tasks`
+
+Experimental, off until you add it to the entry. Without it a long wait holds the call open for at most `--wait-limit`
+seconds, and for a job that takes longer the AI asks again and again. MCP has an official way for this, the
+[tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview). With `--tasks`, a `ccx_show` whose `wait` is
+50 seconds or more (or the `--wait-limit`, when that is less) on a job that still runs is answered at once with a task.
+The client program then asks ccx by itself, every 2 seconds in the first minute and every 10 after it, and its AI gets
+one answer when the job is over, breaks off or comes to need you, however long that takes. `since` works the same way and ends after an hour
+without news. A shorter `wait`, and a client that does not say it can follow a task, are answered as before.
+
+- To stop waiting is not to stop the job: when the client cancels the task, the job goes on. `ccx_decide` with `stop` ends it.
+- ccx keeps nothing for a task. The job runs outside the client either way, and the same task can be asked about after a restart.
+- Claude Code 2.1.358 in a terminal went on talking and got the result as a message of its own. Codex 0.180.0 waited in
+  the call, also past its `tool_timeout_sec`. Both are the real programs with a made-up model and the pretend AIs of `practice`, on Linux
+  (2026-12-31); neither was tried with a real model, on Windows or in a desktop app. When a client does what you do not expect, take the option out again.
 
 ### What `--rules-ok` means
 
@@ -205,5 +222,5 @@ both ways, never what was said. It shows how often a job was asked about; a call
 ## How far it is tested
 
 Over real stdio with fake AI programs: the whole job, the same request sent twice, stopping while another call waits,
-cancelling, a client that leaves, a ccx process that dies, going on with the same and with another AI, two jobs that write, and the refusals above. Not yet tried with a
-real model or a desktop client. Unknown: how each client treats a long wait.
+cancelling, `--tasks` with a client that can follow a task and with two that cannot, a client that leaves, a ccx process that dies, going on with the same and with another AI, two jobs that write, and the refusals above. Not yet tried with a
+real model or a desktop client. Unknown: how each client treats a long wait without `--tasks`.
