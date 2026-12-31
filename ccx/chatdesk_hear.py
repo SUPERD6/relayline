@@ -411,8 +411,8 @@ def _without_later(text: str) -> str | None:
     plain, clauses = _clauses(text)
     cuts = [(a, end) for a, b, end in clauses if b - a <= _LONGEST and _LATER.fullmatch(plain[a:b])]
     if not cuts and len(clauses) > 1 and clauses[0][1] <= _LONGEST and _LATER_ALONE.fullmatch(plain[clauses[0][0]:clauses[0][1]]) and not (
-            _LATER_ALONE.fullmatch(plain[clauses[1][0]:clauses[1][1]][:_LONGEST]) or _PAST.match(plain, clauses[0][0]) and _TELLS.match(plain, clauses[1][0])):
-        cuts = [(0, clauses[0][2])]
+            re.match(rf"\s*{_TOMORROW}", plain[clauses[1][0]:clauses[1][1]]) or _PAST.match(plain, clauses[0][0]) and _TELLS.match(plain, clauses[1][0])):
+        cuts = [(0, clauses[len(clauses) > 2 and bool(_LATER_ALONE.fullmatch(plain[clauses[1][0]:clauses[1][1]][:_LONGEST]))][2])]          # "明天，下午三点，把…"
     if not cuts and clauses and (m := _LATER_FIRST.match(plain[clauses[0][0]:clauses[0][1]][:_LONGEST])) and m.end() < clauses[0][1]:
         cuts = [(0, clauses[0][0] + m.end())]
     out, at = "", 0

@@ -82,7 +82,7 @@
   let data = null, busy = false, acting = false;
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
-  let queued = [], parted = {};                              // jobs of one sentence that still have to go out: each is a sentence of its own. And what holds for all: {first, whole, pick}
+  let queued = [], part = {};                                // jobs of a divided sentence that still have to go out, each {text, pick, at: its project, secret}; and the one in the box: also {whole: the sentence, n: how many of it are queued}
   let jobId = null, job = null, opening = null, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
   const drafts = {}, keyed = new Set();                      // what is being written about a job; where a key was refused, until that went through or was emptied
 
@@ -219,7 +219,7 @@
       if (out.project) $("project").value = wanted = out.project;
       if (out.project && !data?.projects.some(p => p.id === out.project)) load();         // found a moment ago: no news tells of it
     } catch (e) {
-      if (e.code === "secret") { if ($("say").value) keyed.add("box"); if (queued.length) { keyed.add("parts"); parted.whole = parted.first = undefined; } }                     // changed meanwhile, it still holds the key
+      if (e.code === "secret") { if ($("say").value) keyed.add("box"); part = {}; for (const x of queued) x.secret = true; }                     // changed meanwhile, it still holds the key
       if (mine !== seq) return;
       if (e.code === "secret") { answer = {secret: true}; sent = now; } else { oops(e); resend(e, "box", now); }
     }
@@ -257,7 +257,7 @@
       if (mine === seq) { keepProject(); reset(); next = queued.length > 0; nextPart(); }
       else if (onItsWay.box === mail && holds(mail, $("say").value)) {      // the rest is the next job: what was planned with the sent words is over, what was clicked is not
         const kept = beside;
-        seq++; answer = sent = null; busy = acting; beside = {};
+        seq++; answer = sent = null; busy = acting; beside = part = {};
         if (Object.keys(kept).length) later.unshift(() => choose(kept));
         $("say").value = $("say").value.slice(mail.say.length);
         if (!acting) idle();
@@ -274,7 +274,7 @@
       busy = false;
       if (e.code === "changed") { toast(t("e_replan")); return replan(p.wish); }
       resend(e, "box", sent);
-      if (UNSURE.includes(e.code)) parted.whole = parted.first = undefined;          // it may be on its way: the whole sentence would ask for it again
+      if (UNSURE.includes(e.code)) part = {};          // it may be on its way: the whole sentence would ask for it again
       later = [];                              // perhaps it did start: what was clicked meanwhile makes no second one, and the lists tell
       oops(e);
       idle();
@@ -288,21 +288,25 @@
   /* Nothing of a divided sentence went out yet: it stands there again as it was. Later on, what is left stays listed. */
   function dismissPlan() {
     keepProject(); reset();
-    if (parted.whole && $("say").value === parted.first) { $("say").value = parted.whole; pick = parted.pick; queued = queued.slice(parted.n); sameProject(); parted = {}; }
+    if (part.text && $("say").value === part.text) {
+      pick = part.pick; sameProject();
+      if (part.whole) { $("say").value = part.whole; queued = queued.slice(part.n); part = {}; }
+    }
     draw(); $("say").focus();
   }
   function nextPart() {
-    $("say").value = queued.shift() || ""; pick = $("say").value ? parted.pick || {} : {};
-    if ($("say").value) sameProject();
-    parted = queued.length ? {pick: parted.pick, at: parted.at} : {}; if (!queued.length) keyed.delete("parts");
+    part = queued.shift() || {}; $("say").value = part.text || ""; pick = part.pick || {}; sameProject();
+    if (part.secret) keyed.add("box");
   }
-  /* A project that was picked by hand is the one of every part. */
-  const keepProject = () => { if (queued.length) parted.at = own ? inside() : undefined; };
-  const sameProject = () => { if (parted.at) { own = true; $("project").value = wanted = parted.at; } };
-  /* What is left of a divided sentence, while there is no plan that tells of it. */
+  /* The project is picked by hand for the part in the box; while it is the first one, for the others of its sentence too. */
+  function keepProject() {
+    if (!part.text || $("say").value !== part.text) return;
+    for (const x of [part, ...queued.slice(0, part.n || 0)]) x.at = own ? inside() : undefined;
+  }
+  const sameProject = () => { if (part.at) { own = true; $("project").value = wanted = part.at; } };
   const othersLeft = () => queued.length > 0 && !answer?.plan && (!!answer || !sent && !busy);
-  const leftCard = () => h("section.card", queued.map(x => h("p.note", t("rest_waits", {t: x}))), h("div.acts", !$("say").value.trim() && h("button.primary", {"data-f": "restnext", onclick: () => { reset(); nextPart(); draw(); $("say").focus(); }}, t("rest_next")),
-    h("button.quiet", {"data-f": "restdrop", onclick: () => { queued = []; parted = {}; keyed.delete("parts"); draw(); $("say").focus(); }}, t("rest_drop"))));
+  const leftCard = () => h("section.card", queued.map(x => h("p.note", t("rest_waits", {t: x.text}))), h("div.acts", !$("say").value.trim() && h("button.primary", {"data-f": "restnext", onclick: () => { reset(); nextPart(); draw(); $("say").focus(); }}, t("rest_next")),
+    h("button.quiet", {"data-f": "restdrop", onclick: () => { queued = []; part = {}; draw(); $("say").focus(); }}, t("rest_drop"))));
   /* The command that tests the project (`tests` of the plan). It is shown as it is, and runs only after the person's click. */
   const test = {open: false, text: ""};      // another one is being picked or written
   async function testWith(more) {
@@ -335,7 +339,7 @@
         rev ? [rev[0], who(p.reviewer, "change_rev", "reviewer"), rev[1]] : reads ? "" : word("rev_none_", p.why_review), sp,
         touch[0], touch.length > 1 && [h("b", p.project.name), touch[1]], !reads && p.why_review !== "no_check" && [sp, p.tests ? p.tests.state !== "agreed" && t("no_test_" + p.tests.state) : t(p.check ? "will_test" : "no_test")]),
       also.length > 0 && h("p.small", also.join(zh() ? "；" : "; ") + (zh() ? "。" : ".")), h("p.small", costs(p), p.cost?.unpriced > 0 && " " + t("unpriced", {n: p.cost.unpriced})),
-      queued.map(x => h("p.note", t("rest_later", {t: x}))),
+      queued.map(x => h("p.note", t("rest_later", {t: x.text}))),
       p.notes.filter(n => !["no_undo", "cost_unknown"].includes(n)).map(n => h("p.note", has("n_" + n) ? t("n_" + n) : n)), testBox(p.tests, first),
       h("div.acts", twice && h("button.primary", {"data-f": "same", onclick: () => show(twice)}, t("see_same")),
         h("button", {class: twice ? "" : "primary", "data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(twice ? "once_more" : first ? "tell_first" : "start")),
@@ -351,8 +355,9 @@
       if (what === "job") return goOn(id, o.text);
       if (what !== "part") return replan(answer.wish, {picked: o.key});
       const {to, ...clicked} = {...pick, ...beside};                       // each part names who does it, the rest that was clicked counts for all
-      parted = {first: o.text, whole: $("say").value, n: o.then.length, at: own ? inside() : undefined, pick: o.who ? clicked : {...clicked, ...(to && {to})}};
-      answer = sent = null; pick = parted.pick; queued = [...o.then, ...queued]; $("say").value = o.text;          // a job of its own, asked for in these words
+      const oneOf = text => ({text, pick: o.who ? clicked : {...clicked, ...(to && {to})}, at: own ? inside() : undefined});
+      part = {...oneOf(o.text), whole: $("say").value, n: o.then.length};
+      answer = sent = null; pick = part.pick; queued = [...o.then.map(oneOf), ...queued]; $("say").value = o.text;          // a job of its own, asked for in these words
       return plan();
     };
     return h("section.card.ask", asks(q, q.options.length > 0), h("div.acts", q.options.map((o, i) => option(o, i, take))));
@@ -412,7 +417,7 @@
   /* A lane this page does not know is not "finished", nor is what stopped or went wrong before somebody took it or undid it. */
   const lane = j => j.lane === "ended" && !j.taken && !j.undone && (j.state === "stopped" || ODD.includes(j.state)) ? "broken" : LANES.find(l => l[0] && l[0] === j.lane)?.[1] || "unsure";
   /* One that only looked has nothing to check but its word: that is no lack. */
-  const proof = j => j.mode === "read" && j.proof === "own_word" ? "read_only" : j.proof, sure = j => ["reviewed", "read_only"].includes(proof(j));
+  const proof = j => j.mode === "read" && j.proof === "oneOfword" ? "read_only" : j.proof, sure = j => ["reviewed", "read_only"].includes(proof(j));
   const inReview = j => j.lane === "reviewing" && !!j.reviewer && j.check !== "not_yet";       // before that ccx runs the check
   const dot = j => h("span.dot", {class: j.state === "stopped" ? "stopped" : lane(j) === "broken" || lane(j) === "done" && !sure(j) ? "unsure" : lane(j), "aria-hidden": "true"});
   const moved = j => j.moved && t(j.moved.named ? "moved_named" : "moved", {a: name(j.moved.from.agent), b: name(j.moved.to.agent)}) + (j.moved.why ? (zh() ? `（${j.moved.why}）` : ` (${j.moved.why})`) : "");
@@ -562,7 +567,7 @@
     // whole job in one place: what an earlier round was found to have and nobody looked at again counts here too, and so
     // does a later round that ended with a question.
     const enough = d.acceptance_hint === "ready" && d.review_gap === false;
-    return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "own_word", enough && "not_reviewed"].includes(j.proof) ||
+    return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "oneOfword", enough && "not_reviewed"].includes(j.proof) ||
       !["passed", "skipped", enough && "missing"].includes(j.review) || ODD.includes(j.state) || (d.findings || []).some(f => f.fixed !== "yes"));
   }
   const onlyAsks = d => d.job.can.includes("answer") && d.job.check === "passed" && d.acceptance_hint === "ready" && d.review_gap === false && !(d.findings || []).some(f => f.fixed !== "yes");
@@ -606,7 +611,7 @@
       job.asked && job.asked !== j.title && h("div.mine", job.asked),
       need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), over || takes(j) ? result(job) : heed(job),
       exception && !form && h("p.proof.warm",
-        onlyAsks(job) ? t("before_question") : [t(unknownSkip(job) ? "before_unknown_skip" : job.acceptance_hint === "coverage" ? "before_coverage" : job.acceptance_hint === "edited_tests" ? "before_edited_tests" : "before_override"), " ", t(j.in_folder === "yes" ? "override_here" : "override_files")]),
+        onlyAsks(job) ? t("before_question") : [t(unknownSkip(job) ? "before_unknoneOfskip" : job.acceptance_hint === "coverage" ? "before_coverage" : job.acceptance_hint === "edited_tests" ? "before_edited_tests" : "before_override"), " ", t(j.in_folder === "yes" ? "override_here" : "override_files")]),
       confirm && confirm.job === j.id ? confirmCard(confirm) : !form && acts.length > 0 && h("div.acts", acts)];
   }
   /* A long text of the job as it is, a part at a time; which there are the interface says when asked. */
@@ -711,7 +716,7 @@
   if (left) {                      // what was written at once, the rest when ccx has said what there is
     if ($("say").value !== left.text) $("say").value = left.text + $("say").value;
     if (!left.planned) pick = left.wish; else if ($("say").value === left.text) sent = {text: left.text, wish: left.wish};
-    wanted = left.project; own = left.own; queued = left.queued || []; parted = left.parted || {};
+    wanted = left.project; own = left.own; queued = left.queued || []; part = left.part || {};
     Object.assign(drafts, Object.fromEntries(left.written)); Object.assign(unanswered, left.unanswered);
     aside = left.aside || [];
     for (const [k, l] of left.files) bags[k] = l.filter(f => f.id);
@@ -724,7 +729,7 @@
     const asked = keyed.size ? {} : Object.fromEntries(Object.entries(unanswered).filter(([, u]) => Date.now() - u.at < AGAIN_MS));
     const {task, ...picked} = wish(), planned = !!(text && (answer?.plan || sent && !answer));          // sent and no answer: a plan that is to come back
     const at = form || left?.form, done = mail && at && formKey(at) === mail.k && !written.some(([k]) => k === mail.k) && !files.some(([k]) => k === mail.k);
-    const kept = aside.filter(x => !x.secret), all = {text, queued: keyed.has("parts") ? [] : queued, parted: keyed.has("parts") ? {} : parted, files, written, aside: kept, unanswered: asked, wish: planned ? wish() : picked, planned, own, project: inside(), form: at && !done ? {...at, secret: undefined} : null};
+    const kept = aside.filter(x => !x.secret), all = {text, queued: queued.filter(x => !x.secret), part: part.secret || keyed.has("box") ? {} : part, files, written, aside: kept, unanswered: asked, wish: planned ? wish() : picked, planned, own, project: inside(), form: at && !done ? {...at, secret: undefined} : null};
     store(sessionStorage, LEFT, text || all.queued.length || files.length || written.length || kept.length || all.form || all.own || Object.keys(all.wish).length || Object.keys(asked).length ? JSON.stringify(all) : "");
   }
   async function takeOut() {

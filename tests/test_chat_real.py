@@ -544,8 +544,48 @@ class TestWhatIsAskedFirst(OnThePage):
         b.evaluate(SAY % "写导出，Codex 写")
         b.wait_for(start)
         self.assertNotIn(KEY, b.evaluate(kept))
+        b.wait_for(FREE)
+        with writes("b.py=y = 1"):
+            b.evaluate("document.querySelector('#reply [data-f=start]').click()")
+            b.wait_for(f"{box}.includes('写说明')")                                       # the next part has it too
+            self.assertIn(KEY, b.evaluate(box))
+            self.assertNotIn(KEY, b.evaluate(kept))
+            self.until(lambda: self.ask("look")["jobs"][0]["state"] != "running")
         b.evaluate("(()=>{const s=document.getElementById('say');s.value='';s.dispatchEvent(new Event('input'))})()")
         self.assertNotIn(KEY, b.evaluate(kept))
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_another_job_in_between_changes_nothing_for_the_parts_that_wait(self):
+        b = self.page()
+        start = "!!document.querySelector('#reply [data-f=start]')"
+        line, never = "document.querySelector('#reply .line').innerText", "document.querySelector('#reply [data-f=never]').click()"
+        b.evaluate(SAY % "分工做：Codex 写甲，Claude 写乙")
+        b.wait_for("!!document.querySelector('#reply [data-f=o0]')")
+        self.pick(b, 0)
+        b.wait_for(start)
+        b.evaluate(SAY % "分工做：Codex 写丁，Claude 写戊")
+        b.wait_for("!!document.querySelector('#reply [data-f=o0]')")
+        b.evaluate("document.getElementById('who').click()")
+        b.wait_for("!!document.querySelector('[data-f=rev-none]')")
+        b.evaluate("document.querySelector('[data-f=rev-none]').click()")
+        self.pick(b, 0)
+        b.wait_for(start)
+        wishes = "(()=>{dispatchEvent(new Event('pagehide'));return JSON.parse(sessionStorage.getItem('ccx-chat-left')).queued.map(x=>[x.text.slice(0,2),!!x.pick.no_review])})()"
+        self.assertEqual(b.evaluate(wishes), [["写戊", True], ["写乙", False]])
+        b.evaluate(never)
+        b.wait_for("!" + start)
+        self.assertEqual(b.evaluate(wishes), [["写乙", False]])
+        # a later part that is put off keeps what was clicked for it
+        b.evaluate("(()=>{const s=document.getElementById('say');s.value='';s.dispatchEvent(new Event('input'))})()")
+        b.wait_for("!!document.querySelector('#reply [data-f=restnext]')")
+        b.evaluate("document.querySelector('#reply [data-f=restnext]').click()")
+        b.wait_for(FREE)
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(start)
+        self.assertIn("Claude", b.evaluate(line))
+        b.evaluate(never)
+        b.wait_for("!" + start)
+        self.assertIn("写乙", b.evaluate("document.getElementById('say').value"))
 
     @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
     def test_later_wipe_and_going_on(self):

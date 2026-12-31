@@ -330,7 +330,7 @@ def test_only_one_of_them(text, task):
 
 @pytest.mark.parametrize("text, task", [
     ("今晚十二点再开始做，给首页加个页脚", "给首页加个页脚"), ("给首页加个页脚，明天早上八点再做", "给首页加个页脚"), ("明天再把首页改一下", "把首页改一下"), ("过两个小时再开始，修登录", "修登录"), ("Codex 写，23:30 开始做，修登录", "修登录"),
-    ("今天下午三点再开始做，改首页", "改首页"), ("今晚十二点，给首页加个页脚", "给首页加个页脚"), ("今晚十二点再给页脚加一行", "给页脚加一行"), ("明早八点把首页改一下", "把首页改一下"), ("把标题改成绿色，明天做", "把标题改成绿色"),
+    ("今天下午三点再开始做，改首页", "改首页"), ("明天，下午三点，把标题改了", "把标题改了"), ("今晚十二点，给首页加个页脚", "给首页加个页脚"), ("今晚十二点再给页脚加一行", "给页脚加一行"), ("明早八点把首页改一下", "把首页改一下"), ("把标题改成绿色，明天做", "把标题改成绿色"),
     ("Tonight at twelve, add a footer", "add a footer"), ("Later today, fix the login", "fix the login"), ("Tomorrow fix the login", "fix the login"),
     ("Start tonight at 11 pm. Add a footer", "Add a footer"), ("Add a footer, start at midnight", "Add a footer"), ("Wait until tomorrow, fix the login", "fix the login")])
 def test_a_job_for_later_is_not_started_now_without_a_word(text, task):
