@@ -77,9 +77,10 @@ something in the end, the other reviews that once both can work again, and it st
 piece goes on from it, and `ccx q accept --all-ready` takes it with the others. The price: no third company saw the whole. `ccx q ls` and the answer of
 `ccx q accept` say so in its line (`each part was reviewed by a company that did not write it, no third company saw the whole`), and the receipt of the run names who
 wrote and who reviewed each part. Every part has to be reviewed by a company that did not write it, a fix after such a review too: one that nobody
-reviewed again, or of which the record does not say who reviewed what, waits for you. So does a piece without a check, one that builds on earlier changes
-which were not in that review, one you changed or turned down, every piece of a list you stopped, took your yes back from or run with `--gate`, and one that was
-reviewed like that before you said yes. Without a yes nothing changes: such work waits for your word.
+reviewed again, or of which the record does not say who reviewed what, waits for you. So does a piece without a check, one of which an earlier
+run left changes that nobody reviewed (ccx commits after each run in a copy, so a review begins after them), one you changed or turned down, every piece that was not
+done yet when you stopped the list or took your yes back, every piece of a list run with `--gate`, and one that was finished before you said yes, also when only its
+review was still to come and you say yes anew meanwhile. Accept those by name. What was done before you took the yes back stays done; no other piece goes on from it. Without a yes nothing changes: such work waits for your word.
 
 **Limits**
 

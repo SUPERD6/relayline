@@ -57,8 +57,8 @@ review_word(review) -> str            the same for a line of text: such a pass k
     count, "pass (not independent: counts as not reviewed)"; "not reviewed yet" and "reviewed by each other" are whole
 
 each_by_another(record) -> bool        a "mutual" review whose record names for each part who wrote it and who reviewed it, never the
-    same one; each part passed, or its problems were fixed and the fix passed with somebody who did not write that (`fixed_in`). Not when
-    earlier runs left files changed that were not in it
+    same one; each part passed, or its problems were fixed and the fix passed with somebody who did not write that (`fixed_in`). Only
+    when nothing that earlier runs of the same work did is left out (`all_of_it`, latereview._all_of_it)
 
 given_up(record) -> bool               the work was rejected or put aside (a soft verdict does not count)
 
@@ -372,7 +372,7 @@ def each_by_another(record: object) -> bool:
     """See the module docstring."""
     if review_status(record) != "mutual" or record.get("files_before_error") or files_before(record):
         return False
-    parts = record["review"].get("parts")
+    parts = record["review"].get("parts") if record["review"].get("all_of_it") is True else None
 
     def seen(x: object) -> bool:
         if not isinstance(x, dict) or not all(isinstance(x.get(k), str) and x[k] for k in ("wrote", "by", "run_id")):

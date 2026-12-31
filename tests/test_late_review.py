@@ -1397,7 +1397,7 @@ class TestOneCompanyWroteIt(Late):
                         self.assertEqual(self.accept_all(), [one, "q3"] if beside else [])
 
     def test_the_parts_of_a_fix_are_named_only_when_all_are_known(self):
-        first = {"mutual": True, "verdict": "issues", "parts": [{"wrote": "codex", "by": "claude:x", "verdict": "issues", "run_id": "a"}]}
+        first = {"mutual": True, "verdict": "issues", "all_of_it": True, "parts": [{"wrote": "codex", "by": "claude:x", "verdict": "issues", "run_id": "a"}]}
         rec = {"run_id": "f", "written": [{"agent": "claude", "vendor": "anthropic"}]}
         passed = {"verdict": "pass", "by": "codex:x", "run_id": "b"}
         both = {"verdict": "pass", "mutual": True, "independent": False, "parts": [
@@ -1410,23 +1410,89 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual(runs(rec, first, merged), ["a", "c", "d"])                     # not twice
         for name, args in (("own vendor", (rec, first, {**passed, "independent": False})), ("not all seen", (rec, first, {**passed, "status": "partial"})),
                            ("no writer", ({"run_id": "f"}, first, passed)), ("first not all seen", (rec, {**first, "status": "partial"}, passed)),
-                           ("an older record", (rec, {"mutual": True, "verdict": "issues"}, passed)), ("fix has no parts", (rec, first, {**both, "parts": None}))):
+                           ("an older record", (rec, {"mutual": True, "verdict": "issues"}, passed)), ("fix has no parts", (rec, first, {**both, "parts": None})),
+                           ("work before it", (rec, {**first, "all_of_it": None}, passed)), ("its reviewer wrote the fix", ({**rec, "review_void": "x"}, first, passed))):
             self.assertEqual(runs(*args), [], name)
+        for damaged in ({"written": ["x"]}, {"written": 3}):           # it stays one by each other, never an independent one
+            got = latereview._as_the_whole(self.p, {**rec, **damaged, "first_review": first}, passed)
+            self.assertEqual((assessment.review_status({"review": got}), assessment.each_by_another({"review": got})), ("mutual", False))
 
     def test_which_reviews_by_each_other_count(self):
         def part(wrote="codex", by="claude:x", **kw):
             return {"wrote": wrote, "by": by, "verdict": "pass", "run_id": "r", **kw}
 
         def counts(*parts, rec=(), **review):
-            return assessment.each_by_another({"review": {"verdict": "pass", "mutual": True, "independent": False, "parts": list(parts), **review}, **dict(rec)})
+            return assessment.each_by_another({"review": {"verdict": "pass", "mutual": True, "independent": False, "all_of_it": True, "parts": list(parts),
+                                                          **review}, **dict(rec)})
         good = part(), part("claude", "codex:x")
         self.assertTrue(counts(*good) and counts(part()) and counts(part(verdict="issues", fixed_in="f"), part("claude", "codex:x")))
-        for name, got in {"its own half": counts(part(), part("claude")), "problems left": counts(part(verdict="issues"), good[1]), "no parts": counts(),
+        for name, got in {"its own half": counts(part(), part("claude")), "problems left": counts(part(verdict="issues"), good[1]), "no parts": counts(), "more before it": counts(*good, all_of_it=None),
                           "not all seen": counts(*good, status="partial"), "found something": counts(*good, issues=["x"]), "unclear": counts(part(verdict="unclear")),
                           "work before it": counts(*good, rec={"files_before": {"files": ["a.py"]}}), "not known": counts(*good, rec={"files_before_error": "x"}),
                           "damaged": counts(None, "x", 3), "who": counts(part(by=None)), "one company": counts(*good, mutual=False)}.items():
             self.assertFalse(got, name)
         self.assertFalse(any(map(assessment.each_by_another, (None, {}, {"review": None}, {"review": {"verdict": "pass", "independent": True}}))))
+
+    def test_under_a_yes_what_an_earlier_run_of_the_piece_left_has_to_be_reviewed_too(self):
+        """ccx commits after each run in a copy, so the review of the next one does not see what the first wrote."""
+        started = {"files": {"zero.py": "zero = 0\n"}, "quota": True}
+        one, after, it = self.under_a_yes(started, started, *[{"files": {"one.py": ONE}}] * 2, claude=[{"quota": True}] * 2 + [{"files": {"two.py": TWO}, "quota": True}] * 2,
+                                          beside=True)
+        first = it(one)["run"]
+        self.assertEqual((it(one)["status"], (Path(it(one)["worktree"]) / "zero.py").exists()), ("todo", True))
+        self.quota("codex", 0.1)
+        self.quota("claude", 0.1)
+        self.run_list()
+        self.assertNotEqual(it(one)["run"], first)
+        self.quota("claude", 0.1)
+        self.pay()
+        rec = self.rec(it(one)["run"])
+        self.assertEqual((assessment.review_status(rec), [x["wrote"] for x in rec["review"]["parts"]]), ("mutual", ["claude", "codex"]))
+        self.assertFalse(any("def zero" in x["prompt"] or "+zero" in x["prompt"] for x in self.reviews()))
+        self.assertNotIn("all_of_it", rec["review"])
+        self.assertEqual((it(one)["status"], self.accept_all()), ("unverified", []))
+        self.assertNotIn(assessment.EACH_OTHER, self.line(one))
+        self.run_list()
+        self.assertEqual(it(after)["status"], "todo")
+
+    def test_whether_all_that_the_runs_before_did_was_reviewed(self):
+        good = {"verdict": "pass", "independent": True}
+        each = {"verdict": "pass", "mutual": True, "independent": False, "all_of_it": True, "parts": [{"wrote": "codex", "by": "claude:x", "verdict": "pass", "run_id": "r"}]}
+        names = [f"2026010{n}-000000-aaaa" for n in range(1, 5)]
+
+        def seen(*runs):
+            """`runs`: the oldest first, each (does it go on from exactly what the one before left?, what its record says)."""
+            shutil.rmtree(self.p.runs, ignore_errors=True)
+            first = None
+            for i, (joined, rec) in enumerate(runs):
+                (self.p.runs / names[i]).mkdir(parents=True)
+                first = first if joined else names[i]
+                ledger.write_record(self.p.runs / names[i], {"run_id": names[i], "mode": "write", "state": "finished", "ok": True, "kind": "ok", "result": {"status": "done"},
+                                                             "attempts": [{"agent": "codex"}], "resumed_from": names[i - 1] if i else None, "ts": i, **rec})
+                (self.p.runs / names[i] / "undo.json").write_text(json.dumps({"tree": "t", **({"chain_from": first} if joined else {})}), encoding="utf-8")
+            return latereview._all_of_it(self.p, self.rec(names[len(runs) - 1]))
+        nobody, now = (False, {}), (False, {"review": each})
+        for name, runs, want in (
+                ("alone", [now], True), ("one that nobody reviewed, in this review", [nobody, (True, {})], True), ("and not in it", [nobody, now], False),
+                ("reviewed", [(False, {"review": good}), now], True), ("by its own vendor", [(False, {"review": {**good, "independent": False}}), now], False),
+                ("problems", [(False, {"review": {"verdict": "issues"}}), now], False), ("each other", [(False, {"review": each}), now], True),
+                ("each other, not all", [(False, {"review": {**each, "all_of_it": None}}), now], False), ("accepted", [(False, {"verdict": {"ok": True}}), now], True),
+                ("turned down", [(False, {"review": good, "verdict": {"ok": False}}), now], False), ("only looked", [(False, {"mode": "read"}), now], True),
+                ("further back", [nobody, (False, {"review": good}), now], False), ("further back, in that review", [nobody, (True, {"review": good}), now], True),
+                ("further back, all reviewed", [(False, {"review": good}), (False, {"mode": "read"}), (True, {})], True)):
+            self.assertEqual(seen(*runs), want, name)
+        seen(nobody, now)
+        shutil.rmtree(self.p.runs / names[0])
+        self.assertFalse(latereview._all_of_it(self.p, self.rec(names[1])))        # its record is gone
+
+    def test_what_was_done_before_the_yes_was_taken_back_stays_done(self):
+        one, after, it = self.under_a_yes(*self.BOTH, claude=[{"files": {"two.py": TWO}}] * 2, beside=True)
+        self.quota("codex", 0.1)
+        self.pay()
+        self.j("q", "--cwd", str(self.repo), "nod", "--off")
+        self.run_list()
+        self.assertEqual((it(one)["status"], it(after)["status"]), ("done", "todo"))         # and nothing goes on from it
+        self.assertEqual(self.accept_all(), [one, "q3"])
 
     def test_a_restart_that_finds_the_piece_reviewed_already_writes_it_down_as_done(self):
         one, after, it = self.under_a_yes(*self.HALVES, claude=({"files": {"two.py": TWO}},))

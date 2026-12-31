@@ -27,8 +27,8 @@ from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import beside, diskroom, holds, jobcost, joblimits, ledger, oslock, owed, waitlist, wholejob
-from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
+from . import beside, diskroom, holds, jobcost, joblimits, ledger, notin, oslock, owed, waitlist, wholejob
+from .assessment import check_status, each_by_another, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config, require_hub
 from .gitpaths import worktree_repo, z_names
@@ -373,7 +373,7 @@ def _said_there(p: Paths, later: dict) -> dict | None:
             or time.time() - (p.runs / rid / "run.json").stat().st_mtime > AGAIN_S):         # its fix may be starting
         raise NotNow(f"run {rid} went on with this work, and the review of that one is of all of it",
                      by_hand=owed.left_to_you(later))
-    return {**{k: said[k] for k in ("verdict", "by", "summary", "independent", "mutual", "note", "parts", "run_id",
+    return {**{k: said[k] for k in ("verdict", "by", "summary", "independent", "mutual", "note", "parts", "all_of_it", "run_id",
                                     "reviewer_not_proven") if k in said},
             "issues": said.get("issues") or [], "in_run": rid}
 
@@ -489,6 +489,7 @@ def _each_other(p: Paths, cfg: dict, rec: dict, note: dict, at: _Copy, cost: lis
            "notes": list(dict.fromkeys(x for r in said for x in r.get("notes") or [])),
            "summary": cut(" / ".join(r.get("summary") or "" for r in said), 400),
            "reviewer_not_proven": "; ".join(dict.fromkeys(filter(None, (r.get("reviewer_not_proven") for r in said)))) or None,
+           "all_of_it": _all_of_it(p, rec) or None,
            "parts": [{k: r.get(k) for k in ("wrote", "by", "verdict", "run_id", "from", "to")} for r in said], **_together(said)}
     if any(r.get("status", "done") != "done" for r in said):
         out["status"] = "partial"
@@ -732,17 +733,47 @@ def _as_the_whole(p: Paths, rec: dict, review: dict) -> dict:
     first = rec.get("first_review") or {}
     if review.get("verdict") != "pass" or not first.get("mutual") or (run_snapshot(p, rec) or {}).get("chain_from"):
         return review
-    out = {k: v for k, v in review.items() if k != "parts"} | {"mutual": True, "independent": False, "note": first.get("note") or MUTUAL_NOTE}
-    parts = _parts_with_fix(rec, first, review)
-    return {**out, "parts": parts} if parts else out
+    out = {k: v for k, v in review.items() if k not in ("parts", "all_of_it")} | {
+        "mutual": True, "independent": False, "note": first.get("note") or MUTUAL_NOTE}
+    with suppress(Exception):                             # a damaged record: then nobody can say who reviewed what
+        if parts := _parts_with_fix(rec, first, review):
+            out.update(parts=parts, all_of_it=True)
+    return out
+
+
+def _all_of_it(p: Paths, rec: dict) -> bool:
+    """Has somebody looked at all that the runs before this one did in the same work? The review of this one begins where the runs
+    do that go on from exactly what the one before left (run_snapshot). What came before that, committed since by ccx or by a person, is
+    not in it: each run that left a change there has to have a review of its own, of all of it, or the person's yes."""
+    from .workspace import run_snapshot
+    whole, run, seen = wholejob.Earlier(p), rec, {rec["run_id"]}
+    first = (run_snapshot(p, rec) or {}).get("began_in")
+    inside = first != rec["run_id"]                       # not yet back at the run where that review begins
+    while first and (rid := wholejob.went_on_from(run)):
+        run = ledger.look_record(p.runs / str(rid) / "run.json")[0]
+        if not run or rid in seen:
+            return False
+        seen.add(rid)
+        if inside or not notin.stands(p.runs / rid, run):
+            inside = inside and rid != first
+        elif wholejob.said(run) is not None or each_by_another(run):
+            return wholejob.said(run) is not False
+        elif review_status(whole(run)) != "passed":
+            return False
+        else:
+            first = (run_snapshot(p, run) or {}).get("began_in")
+            inside = first != rid
+    return bool(first) and not inside
 
 
 def _parts_with_fix(rec: dict, first: dict, review: dict) -> list[dict]:
     """The parts of `first`, a review by each other, and those of the fix `rec` that `review` passed; [] when one of them is not known,
-    or was not all seen."""
+    was not all seen, or was reviewed by one that then went on with the work itself (`review_void`)."""
     had, new = first.get("parts") or [], review.get("parts") if review.get("mutual") else None
     if any(x.get("fixed_in") for x in new or []):
         return new                                        # they are in there already
+    if not first.get("all_of_it") or rec.get("review_void"):
+        return []
     if new is None and own_review({"review": review}) == "passed":                 # by somebody who wrote nothing of the fix
         who = " + ".join(dict.fromkeys(x["agent"] for x in rec.get("written") or []))
         new = [{"wrote": who, "by": review.get("by"), "verdict": "pass", "run_id": review.get("run_id")}] if who else None
