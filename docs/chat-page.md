@@ -38,7 +38,7 @@ operates the computer), `ccx ui` goes on opening the overview.
   in the job list or page header leaves your plan and selections intact.
 - **Some sentences are asked about first, not guessed:**
   - "Split it: Codex writes the export, Claude the docs": ccx cannot divide one job between several AIs yet. The page lists the parts it heard and asks which goes
-    out first; after that one, the next is put into the box and waits for your click. Files you added, what you clicked, and what was said for all ("no review", "not Gemini") go with each part. You can also keep it one job for one AI. Asked to split it without saying how, it says that ccx cannot do that yet.
+    out first; after that one, the next is put into the box and waits for your click. Files you added, the project and whatever else you clicked before that, and what was said for all ("no review", "not Gemini") go with each part, and parts that are left stay listed, also over a reload. You can also keep it one job for one AI. Asked to split it without saying how, it says that ccx cannot do that yet.
   - "Only Claude: make the title green": Claude does it, and no other is used.
   - "Tonight at twelve, add a footer": ccx cannot start a job at a set time yet, so it asks whether to do it now or to leave it.
   - "Go on with yesterday's job": it lists the latest jobs that can go on, to click one, or to say that this is a new one.

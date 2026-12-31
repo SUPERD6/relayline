@@ -92,7 +92,8 @@ _ORDERS = [(k, v, _rx(p)) for k, v, p in (
 # -- what is asked back before anything else: a job in parts, a job for later, one that goes on, one that wipes a project
 _DIVIDE = _rx(next(rule.pattern.replace("\0", "@") for key, value, rule in _ORDERS if key == "split" and value),
               rf"{_S}(?:split|divide) (?:it|this|the (?:work|job))(?: up)?(?: in(?:to)? (?:\w+ )?(?:two|three|half|halves|parts|pieces|jobs))?(?: between (?:them|you|both))?{_E}",
-              rf"{_S}(?:in|into) (?:two|three|four|\d) (?:parts|pieces|halves|jobs){_E}", rf"{_S}(?:把?(?:它|这个|这件(?:活|事)?)\s*)?[拆分]成?[两二三四几\d]\s*(?:块|份|部分|件|半){_E}")
+              rf"{_S}(?:in|into) (?:two|three|four|\d) (?:parts|pieces|halves|jobs){_E}")
+_DIVIDE_IT = _rx(rf"{_S}(?:把?(?:它|这个|这件(?:活|事)?)\s*)?[拆分]成?[两二三四几\d]\s*(?:块|份|部分|件|半){_E}")          # perhaps the page: only where each part has a name
 _ACTS = {"writes": "write", "does": "do", "builds": "build", "handles": "handle", "takes": "take", "adds": "add", "fixes": "fix", "makes": "make", "codes": "code", "updates": "update"}
 _PART = _rx(rf"{_S}(?:让|叫|请|由)?\s*(?:@|另外?一?[个家半]|一[个家半])\s*{_HELP}(?P<zh>(?![审查看验]|检查|复核|把关|review)(?:{_DOES}(?!{_E}$).+|[^a-z\s].+))", rf"{_S}(?:@|(?:the )?(?:other|second) one|the other|one) (?P<act>{'|'.join(_ACTS)}) (?P<en>.+)",
             rf"{_S}(?:@|(?:the )?(?:other|second) one|the other|one) (?P<np>(?:the|an?|my|our|its|all|both) .+)")
@@ -108,7 +109,8 @@ _AT = rf"(?:{_SOME_DAY}(?: {_CLOCK})?|(?:at|after) (?:{_CLOCK})(?: {_SOME_DAY})?
 _LATER = _rx(rf"{_SO}{_DAY}(?:的时候\s*)?(?:再|才|来)?\s*(?:(?:开始|动手|开工)(?:做|干|弄|搞|写|改)?|(?:做|干|弄|搞)){_E}", rf"{_S}(?:only )?(?:start|begin|do)(?: (?:it|this|on it|with it|work|working))? {_AT}{_E}", rf"{_S}(?:wait|hold off) (?:until|till) (?:{_AT}|{_CLOCK}){_E}")
 # at the very beginning: a time alone ("Tonight at twelve, add a footer"), or with the task right behind it ("明天再把首页改一下")
 _LATER_ALONE = _rx(rf"{_SO}{_SURELY}{_DAY}{_E}", rf"{_S}{_AT}{_E}")
-_LATER_FIRST = _rx(rf"{_SO}{_DAY}(?:再|才)(?:帮我|给我|开始|去|来)?", rf"{_SO}{_SURELY}{_DAY}(?:帮我|替我)?(?=[把给])",
+_PAST, _TELLS = re.compile(r"\s*(?:on|at|after) ", re.I), re.compile(r"\s*(?:the|an?|it|this|that|there|we|i|you|they|our|my|some|all|every)\b", re.I)     # "On Monday, the report was empty"
+_LATER_FIRST = _rx(rf"{_SO}{_DAY}再(?:帮我|给我|开始|去|来)?", rf"{_SO}{_SURELY}{_DAY}(?:帮我|替我)?(?=[把给])",
                    rf"{_S}{_AT} (?=(?:add|fix|make|change|write|build|remove|update|refactor|create|translate|rename|clean|implement|move|delete)\b)")
 _GO_ON = _rx(rf"{_S}(?:接着|继续)(?:做|干|弄|搞|写|改)?完?\s*(?:(?:昨[天晚]|前天|今天|早上|上午|下午|刚才|刚刚|上[次回]|之前|先前|上一?[个件]|没(?:做|干|弄|写)完)(?:做|干|弄|写)?的?\s*){{0,3}}[那这]?一?[个件些]?\s*(?:活儿?|事情?|任务|工作)?(?:做|干|弄|搞)?(?:下去|完)?{_E}",
              rf"{_S}(?:continue|carry on|go on|keep going|resume|pick up)(?: (?:with|on))?(?: (?:the|that|my|this))?(?: (?:last|previous|unfinished|yesterday['’]?s))?(?: (?:job|task|work|one))?(?: from)?(?: (?:yesterday|earlier|before|last (?:time|night)|where (?:we|you|i) left off))?{_E}")
@@ -116,12 +118,22 @@ _ALL = r"(?:整个|全部|所有|全)的?"
 _PLACE = r"(?:项目|仓库|文件夹|目录|代码库?|文件|东西)"
 _DELETE = r"(?:删|清[空掉]|抹掉|格式化)"
 _THE_ALL = r"(?:project|repo(?:sitory)?|folder|directory|codebase|code ?base)"
-_WIPE = _rx(rf"{_ALL}\s*{_PLACE}(?:里面?的?(?:东西|文件|内容|代码))?\s*(?:都|全|给我|统统|通通|一起|彻底|\s){{0,4}}{_DELETE}[掉除了光空]{{0,2}}", rf"{_DELETE}[掉除了光空]{{0,2}}\s*(?:这个|我的|当前)?\s*{_ALL}\s*{_PLACE}(?:里面?的?(?:东西|文件|内容|代码))?",
-            rf"(?:把)?(?:这个|我的|当前)?(?:项目|仓库)\s*(?:都|全|给我|\s){{0,3}}删[掉除了]{{0,2}}(?={_E}$)", rf"把\s*(?:代码|项目|文件)\s*(?:都|全|给我){{1,3}}\s*{_DELETE}",
-            rf"\b(?:delete|remove|wipe|erase|destroy|nuke)(?: out)? (?:(?:the|this|my|our) )?(?:(?:whole|entire) {_THE_ALL}|(?:everything|all (?:of )?(?:(?:the|my|our) )?(?:files|code))(?: (?:in|from|inside)(?: (?:the|this|my|our))? {_THE_ALL})?|{_THE_ALL}(?={_E}$))")
+_INSIDE = r"(?:里面?的?(?:所有|全部|一切)?的?(?:东西|文件|内容|代码))?"
+_GONE = rf"{_DELETE}[掉除了光空]{{0,2}}"
+_FROM = r"(?:都|全|给我|统统|通通|一起|彻底|\s){0,4}"
+_VERBS = r"\b(?:delete|remove|wipe|erase|destroy|nuke)(?: out)?"
+# the project as a whole, whatever is said behind it ("with everything in it"); and all files, unless only some are meant ("in dist")
+_WIPE_IT = _rx(rf"整个\s*{_PLACE}{_INSIDE}\s*{_FROM}{_GONE}", rf"{_GONE}\s*(?:这个|我的|当前)?\s*整个\s*{_PLACE}{_INSIDE}",
+               rf"(?:把)?(?:这个|我的|当前)?(?:项目|仓库)\s*(?:都|全|给我|\s){{0,3}}删[掉除了]{{0,2}}(?={_E}$)",
+               rf"{_VERBS} (?:(?:the|this|my|our) )?(?:whole|entire) {_THE_ALL}", rf"{_VERBS} (?:(?:the|this|my|our) )?{_THE_ALL}(?={_E}$)",
+               rf"{_VERBS} (?:everything|all (?:of )?(?:(?:the|my|our) )?(?:files|code)) (?:in|from|inside) (?:(?:the|this|my|our) )?(?:(?:whole|entire) )?{_THE_ALL}")
+_WIPE_ALL = _rx(rf"{_ALL}\s*{_PLACE}{_INSIDE}\s*{_FROM}{_GONE}", rf"{_GONE}\s*(?:这个|我的|当前)?\s*{_ALL}\s*{_PLACE}{_INSIDE}",
+                rf"把\s*(?:代码|项目|文件)\s*(?:都|全|给我){{1,3}}\s*{_DELETE}", rf"{_VERBS} (?:everything|all (?:of )?(?:(?:the|my|our) )?(?:files|code))")
 _RM = re.compile(r"\brm\s+(?:-\S+\s+)*-[a-z]*r[a-z]*\s+(?:-\S+\s+)*(?:/\*?|~(?:/\*?)?|\.{1,2}(?:/\*?)?|\*)(?=[\s，。；]|$)", re.I)
 _NOT_NOW = re.compile(r"(?:别|不要|不用|勿|防止|避免|误|don['’]?t|do not|never|not)\s*(?:把|给我|\s)*$", re.I)              # "别把整个项目删掉"
-_OF_SOMETHING = re.compile(r"['’]s\b|\s*(?:的(?!话)|[里中上内]|时|前|之前|按钮|功能|接口|选项|命令|button|endpoint|feature|option|command|(?:in|from|of|under|on|about|that|which|with|without|related|except|but|matching|named|older|newer|larger|smaller)\b)", re.I)     # "删掉整个项目的按钮"
+_A_PIECE = r"['’]s\b|\s*(?:的(?!话)|时|前|之前|按钮|功能|接口|选项|命令|button|endpoint|feature|option|command)"
+_OF_SOMETHING = re.compile(rf"{_A_PIECE}|[里中上内]|\s*(?:in|from|of|under|on|about|that|which|with|without|related|except|but|matching|named|older|newer|larger|smaller)\b", re.I)     # "删掉整个项目的按钮"
+_OF_IT = re.compile(rf"{_A_PIECE}|[里中上内](?!面?的?(?:所有|全部|一切))", re.I)
 _TELL = re.compile(r"\s*先(?:说说|讲讲|说一?下).{0,12}?(?:打算|想法|思路|计划|方案|怎么|如何)")     # with something behind it, at the very beginning
 _WHO = re.compile(r"\s*(?:分工|人员|人手|安排)\s*")                              # "分工：Codex 写，Claude 审"
 _THANKS = re.compile(r"(?:(?:谢谢|多谢|辛苦|拜托)(?:你|了|啦)*|thanks|thank you|thx|please|[\s，,。.！!])*", re.I)
@@ -338,15 +350,17 @@ def _parts(text: str) -> list[dict]:
     `text` being the sentence that asks for that one alone. What stands before them goes with each, what follows one with that
     one. Empty: it is not to be divided, or it is not said how."""
     plain, clauses = _clauses(text)
-    if len(clauses) < 2 or not any(b - a <= _LONGEST and _DIVIDE.fullmatch(plain[a:b]) for a, b, _ in clauses):
+    ways = [next((rule for rule in (_DIVIDE, _DIVIDE_IT) if b - a <= _LONGEST and rule.fullmatch(plain[a:b])), None) for a, b, _ in clauses]
+    if len(clauses) < 2 or not any(ways):
         return []
+    last = len(clauses) - 1                                 # the last clause that is work; behind it, what is said holds for all
+    while last and (_THANKS.fullmatch(said := plain[slice(*clauses[last][:2])].strip()) or _LATER.fullmatch(said[:_LONGEST]) or _order_of(said)):
+        last -= 1
     zh, before, all_, parts, verb = bool(re.search(r"[一-鿿]", text)), [], [], [], "do"
     reviewed = False                                        # one part has a reviewer of its own
-    left = sum(b - a > _LONGEST or not _DIVIDE.fullmatch(plain[a:b]) for a, b, _ in clauses)
-    for a, b, _ in clauses:
-        if b - a <= _LONGEST and _DIVIDE.fullmatch(plain[a:b]):
+    for at, (a, b, _) in enumerate(clauses):
+        if ways[at]:
             continue
-        left -= 1
         names = list(_NAME.finditer(plain, a, b))
         for i, j in zip([a, *(m.start() for m in names[1:])], [*(m.start() for m in names[1:]), b]):      # "Codex 写后端 Claude 写页面"
             said, name = text[i:j].strip(), next((m for m in names if i <= m.start() < j), None)
@@ -359,12 +373,12 @@ def _parts(text: str) -> list[dict]:
                 parts.append({"what": [what if m["zh"] else f"{verb} {what}"], "who": text[name.start():name.end()] if name else None})
             elif not said:
                 continue
-            elif re.match(r"(?:两[边家个]|他们|大家)?[都全]|(?:both|all)\b", said) or (kind := _order_of(said)) == "all" or kind == "review" and (not parts or not left and not reviewed):
+            elif re.match(r"(?:两[边家个]|他们|大家)?(?:都|全都|全部)|(?:both|all)\b", said) or _LATER.fullmatch(plain[i:j][:_LONGEST]) or (kind := _order_of(said)) == "all" or kind == "review" and (not parts or at >= last and not reviewed):
                 all_.append(said)                                                                # for each of them
             else:
                 reviewed = reviewed or kind == "review"
                 (parts[-1]["what"] if parts else before).append(said)
-    if len(parts) < 2 or len(parts) > 4 or len({p["who"] for p in parts if p["who"]}) not in (0, len(parts)):
+    if len(parts) < 2 or len(parts) > 4 or len({p["who"] for p in parts if p["who"]}) not in (0, len(parts)) or not parts[0]["who"] and _DIVIDE not in ways:
         return []
     sep = "，" if zh else ". "
     for p in parts:
@@ -396,7 +410,8 @@ def _without_later(text: str) -> str | None:
     """The text without "今晚十二点再开始做". None: no time was said."""
     plain, clauses = _clauses(text)
     cuts = [(a, end) for a, b, end in clauses if b - a <= _LONGEST and _LATER.fullmatch(plain[a:b])]
-    if not cuts and len(clauses) > 1 and clauses[0][1] <= _LONGEST and _LATER_ALONE.fullmatch(plain[clauses[0][0]:clauses[0][1]]):
+    if not cuts and len(clauses) > 1 and clauses[0][1] <= _LONGEST and _LATER_ALONE.fullmatch(plain[clauses[0][0]:clauses[0][1]]) and not (
+            _LATER_ALONE.fullmatch(plain[clauses[1][0]:clauses[1][1]][:_LONGEST]) or _PAST.match(plain, clauses[0][0]) and _TELLS.match(plain, clauses[1][0])):
         cuts = [(0, clauses[0][2])]
     if not cuts and clauses and (m := _LATER_FIRST.match(plain[clauses[0][0]:clauses[0][1]][:_LONGEST])) and m.end() < clauses[0][1]:
         cuts = [(0, clauses[0][0] + m.end())]
@@ -409,7 +424,8 @@ def _without_later(text: str) -> str | None:
 def _wipes(text: str) -> bool:
     """All of a project is to be deleted."""
     plain, clauses = _clauses(text)
-    return bool(_RM.search(text)) or any(not _NOT_NOW.search(plain[max(0, m.start() - 12):m.start()]) and not _OF_SOMETHING.match(plain, m.end()) for a, b, _ in clauses for m in _WIPE.finditer(plain, a, b))
+    return bool(_RM.search(text)) or any(not _NOT_NOW.search(plain[max(0, m.start() - 12):m.start()]) and not other.match(plain, m.end())
+                                      for a, b, _ in clauses for rule, other in ((_WIPE_IT, _OF_IT), (_WIPE_ALL, _OF_SOMETHING)) for m in rule.finditer(plain, a, b))
 
 
 def hear(text: str) -> dict:

@@ -305,6 +305,10 @@ def test_what_was_said_for_every_part_goes_with_each_and_with_the_whole():
         got = understand(text)
         assert all(understand(p["text"])["wish"].items() >= wish.items() for p in got["ask"]["parts"])
         assert understand(text, got["wish"], "0/whole") == {"wish": {"task": text, "split": True, **wish}, "ask": None, "in_task": True}
+    for text in ("分工做：Codex 写导出，Claude 写说明，Gemini 审，尽快", "分工做：Codex 写导出，Claude 写说明，Gemini 审，谢谢"):
+        assert all(understand(p["text"])["wish"]["reviewer"] == {"agent": "antigravity"} for p in understand(text)["ask"]["parts"])
+    assert all(understand(p["text"])["ask"]["about"] == "later" for p in understand("分工做：Codex 写导出，Claude 写说明，今晚十二点再开始")["ask"]["parts"])
+    assert [p["text"] for p in understand("分工做：Codex 写导出，Claude 写页面，全屏按钮也加上")["ask"]["parts"]] == ["写导出，Codex 写", "写页面，全屏按钮也加上，Claude 写"]
     one, two = (understand(p["text"])["wish"]["reviewer"]["agent"] for p in understand("分工做：Codex 写导出，Gemini 审，Claude 写说明，Codex 审")["ask"]["parts"])
     assert (one, two) == ("antigravity", "codex")
 
@@ -337,7 +341,8 @@ def test_a_job_for_later_is_not_started_now_without_a_word(text, task):
     assert whole == text.removeprefix("Codex 写，")                                              # those words were a part of it
 
 
-@pytest.mark.parametrize("text", ["把标题改成绿色, 开始吧", "请 再加一个按钮", "今天再加一个按钮", "三点，第一改标题，第二改颜色", "三点建议：把标题改大", "晚上，页面太亮，改一下", "首页太长，拆成两块", "删掉所有文件里的空行", "Remove all files in dist",
+@pytest.mark.parametrize("text", ["把标题改成绿色, 开始吧", "请 再加一个按钮", "今天再加一个按钮", "三点，第一改标题，第二改颜色", "三点建议：把标题改大", "晚上，页面太亮，改一下", "首页太长，拆成两块", "删掉所有文件里的空行", "Remove all files in dist", "删掉整个项目里没用的文件", "周一，周二，周三这三列标红", "On Monday, the report was empty, fix it", "半夜才触发的任务报错，修一下",
+                                  "首页太长，分成两块，一个放图片，一个放文字",
                                   "Remove everything about the old logo", "把标题改成绿色,  do it", "今天把首页改了", "加一个按钮，三天后再弹出来", "晚上模式下字太暗，改一下", "三点水偏旁显示不对，修一下", "Show the banner tonight at 8", "Fix the start page", "继续优化首页", "继续按钮点不动，修一下", "Fix the continue button",
                                   "把长单词拆成两块", "别把整个项目删掉", "加一个删掉整个项目的按钮", "把所有文件里的空行删掉", "把项目里没用的文件删掉", "删掉所有没用的文件", "rm -rf dist 这一步会报错，修一下", "Don't delete the whole project, only dist", "删除整个项目时报错，修一下"])
 def test_none_of_that_is_heard_in_other_words(text):
@@ -353,7 +358,8 @@ def test_a_job_to_go_on_with_is_asked_for(text, rest):
     assert understand(text, got["wish"], "0/as_said") == {"wish": {"task": text}, "ask": None}
 
 
-@pytest.mark.parametrize("text", ["把整个项目删掉", "把这个项目删了吧", "删掉整个仓库", "清空整个目录", "把代码全删了", "先备份，再把所有文件都删掉", "delete the whole project", "Delete the whole project", "delete everything in the project", "rm -rf /*", "rm -f -r .", "Delete everything", "Remove all the files", "跑一下 rm -rf /", "rm -rf ."])
+@pytest.mark.parametrize("text", ["把整个项目删掉", "把这个项目删了吧", "删掉整个仓库", "清空整个目录", "把代码全删了", "先备份，再把所有文件都删掉", "delete the whole project", "Delete the whole project", "delete everything in the project", "删掉整个项目里的所有文件", "把整个项目里的东西都删掉", "Delete all files in the whole project", "Delete everything in the entire repo", "Delete the whole project with everything in it",
+                                  "Delete the whole project from disk", "rm -rf /*", "rm -f -r .", "Delete everything", "Remove all the files", "跑一下 rm -rf /", "rm -rf ."])
 def test_wiping_a_project_is_asked_about_once_more(text):
     got = understand(text)
     assert got["ask"]["about"] == "wipe" and choices(got["wish"], got["ask"], AGENTS) == ["0/leave", "0/sure", "0/as_said"]

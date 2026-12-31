@@ -448,7 +448,7 @@ class TestWhatIsAskedFirst(OnThePage):
     def test_no_part_no_file_and_no_word_is_lost_on_the_way(self):
         b = self.page()
         box, reply = "document.getElementById('say').value", "document.querySelector('#reply').innerText"
-        text = "分工做：Codex 在 a.py 里写 x，Claude 在 b.py 里写 y，Claude 在 c.py 里写 z".replace("Claude 在 c.py", "Gemini 在 c.py")
+        text = "分工做：Codex 在 a.py 里写 x，Claude 在 b.py 里写 y，Gemini 在 c.py 里写 z"
         self.asked(b, text)
         b.evaluate("document.getElementById('who').click()")                 # what is clicked beside it holds for each of them
         b.wait_for("!!document.querySelector('[data-f=rev-none]')")
@@ -499,6 +499,53 @@ class TestWhatIsAskedFirst(OnThePage):
         self.assertEqual(b.evaluate(box), "")
         self.assertIn("n.txt", b.evaluate("document.getElementById('job').innerText"))
         self.assertEqual(b.evaluate("document.getElementById('files').innerText"), "")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_each_part_goes_to_the_project_that_was_picked_and_no_key_is_kept(self):
+        new = self.work.parent / "newproj"
+        new.mkdir()
+        (new / "AGENTS.md").write_text("x", encoding="utf-8")
+        b = self.page()
+        box, reply, start = "document.getElementById('say').value", "document.querySelector('#reply').innerText", "!!document.querySelector('#reply [data-f=start]')"
+        kept = "(()=>{dispatchEvent(new Event('pagehide'));return sessionStorage.getItem('ccx-chat-left')||''})()"
+        b.evaluate("(()=>{const p=document.getElementById('project');p.dispatchEvent(new Event('change'))})()")
+        b.evaluate(SAY % "分工做：Codex 在 a.py 里写 x，Claude 写 newproj 的说明，不用审")
+        b.wait_for("!!document.querySelector('#reply [data-f=o0]')")
+        self.pick(b, 0)
+        b.wait_for(start)
+        b.wait_for(FREE)
+        with writes("a.py=x = 1"):
+            b.evaluate("document.querySelector('#reply [data-f=start]').click()")
+            b.wait_for(f"{box}.includes('newproj')")
+            self.until(lambda: self.ask("look")["jobs"][0]["state"] != "running")
+        b.wait_for(FREE)
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(start)
+        self.assertEqual(b.evaluate("document.querySelector('#reply .line b').innerText"), "work")
+        # what is left of one sentence stays when another one is divided, and only that one's are taken back with it
+        b.evaluate(SAY % "分工做：Codex 写甲，Claude 写乙，Gemini 写丙")
+        b.wait_for("!!document.querySelector('#reply [data-f=o0]')")
+        self.pick(b, 0)
+        b.wait_for(start)
+        b.evaluate(SAY % "分工做：Codex 写丁，Claude 写戊")
+        b.wait_for(f"!!document.querySelector('#reply [data-f=o0]')&&{reply}.includes('还没派：写乙')")
+        self.pick(b, 0)
+        b.wait_for(f"{start}&&['写戊','写乙','写丙'].every(x=>{reply}.includes(x))")
+        b.evaluate("document.querySelector('#reply [data-f=never]').click()")
+        b.wait_for(f"!{start}&&!{reply}.includes('写戊')&&{reply}.includes('还没派：写丙')")
+        self.assertEqual(b.evaluate(box), "分工做：Codex 写丁，Claude 写戊")
+        self.assertIn("写丙", b.evaluate(kept))
+        b.evaluate("document.querySelector('#reply [data-f=restdrop]').click()")
+        # a key in it: refused, and taken out of the box it is not kept by way of the other parts or the whole sentence
+        b.evaluate(SAY % f"分工做：Codex 写导出，Claude 写说明，都用 {KEY}")
+        b.wait_for("!!document.querySelector('#reply [data-f=o0]')")
+        self.pick(b, 0)
+        b.wait_for("!!document.querySelector('#reply [data-f=notsecret]')")
+        b.evaluate(SAY % "写导出，Codex 写")
+        b.wait_for(start)
+        self.assertNotIn(KEY, b.evaluate(kept))
+        b.evaluate("(()=>{const s=document.getElementById('say');s.value='';s.dispatchEvent(new Event('input'))})()")
+        self.assertNotIn(KEY, b.evaluate(kept))
 
     @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
     def test_later_wipe_and_going_on(self):
