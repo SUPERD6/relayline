@@ -85,6 +85,19 @@ def checked_agents() -> list:
             if ad.can_work and (find_bin(ad.name) or not (ad.pay_per_token or ad.needs_tier_model))]
 
 
+def found_line(found: list[str]) -> str:
+    """The end of setup in plain words: which tools are here, which are not, and what works with these (#1586)."""
+    from .agents import get
+    lacks = [ad.display() + ("" if ad.support == "official" else " (optional)") for ad in checked_agents() if ad.name not in found]
+    out = "Found: " + ", ".join(get(a).display() for a in found) + "."
+    if lacks:
+        out += " Not installed: " + ", ".join(lacks) + "."
+    if len({get(a).vendor for a in found}) == 1:
+        out += (f" That is enough to start: ccx gives work to {get(found[0]).display()}, checks it and keeps the record. A review by "
+                "another company's AI, and going on elsewhere when this one's quota is used up, need a second tool.")
+    return out
+
+
 class Wizard:
     def __init__(self, yes: bool, interactive: bool, quick: bool = False):
         # quick: the one-question path already said yes to the recommended steps; ask() then answers them
@@ -326,23 +339,25 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     w.say("  Keep one ledger across tools (API-equivalent costs; subscriptions use quota).")
 
     w.step(1, "Check the tools")
-    from .agents import UNAVAILABLE_SAYS, get, leads, unavailable
+    from .agents import UNAVAILABLE_SAYS, get, get_it, leads, unavailable, wrong_bin
     listed = checked_agents()
     agents = [ad.name for ad in listed if find_bin(ad.name)]
     logged_out: list[str] = []
     for ad in listed:
         a = ad.name
         if a not in agents:
-            w.say(f"  {a:7s} not installed")
+            w.say(f"  {a:7s} not {'found' if wrong_bin(a) else 'installed'}{'' if ad.support == 'official' else ' (optional)'} → to use it, {get_it(a)}")
             continue
         ok = _login_ok(a)
         if ok is False:
             logged_out.append(a)
         w.say(f"  {a:7s} installed, " + {True: "logged in", False: f"NOT logged in → run: {login_hint(a)}",
-                                         None: "login unknown"}[ok])
+                                         None: "login unknown" + ("" if ad.login_argv else ": ccx has no way to check it, "
+                                                                  "its first run will tell")}[ok])
     if not agents:
         names = " nor ".join(get(a).display() for a in leads() if get(a).support == "official")
-        w.say(f"  Neither {names} is installed. Install one or both, then run `ccx setup` again.")
+        w.say(f"\n  Neither {names} is installed. Follow one of the lines above (one tool is enough to start), then run `ccx setup` again.")
+        w.say("  Until then ccx has nobody to give work to; `ccx demo` shows what it does with made-up projects. Nothing was changed.")
         return 2
     if not any(get(a).can_lead for a in agents):
         # #1199: one tool that cannot lead (Gemini CLI alone) still delegates from a terminal; say what it lacks
@@ -514,6 +529,7 @@ def paid_todo(agents: list[str]) -> list[str]:
 
 def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
     """Blocking items first (a CLI not logged in: the first delegation would fail), then the first delegation."""
+    w.say("\n" + found_line(agents))
     todo = _login_todo(logged_out)
     if todo:
         w.say("\nBefore your first delegation:")
@@ -601,6 +617,7 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str],
         w.say(f"    {i}. {t}")
     for line in paid_todo(agents):
         w.say("  " + line)
+    w.say("  " + found_line(agents))
     w.say("  Then your first delegation:")
     for line in first_lines(agents, "    "):
         w.say(line)

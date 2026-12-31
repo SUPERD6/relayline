@@ -408,6 +408,8 @@ ADAPTER = Adapter(
     services=("https://api.anthropic.com",),
     label="Claude Code", long_wait={},           # its own limit: 30 minutes without an answer (docs, 2026-12-23)
     login_files=(".credentials.json",), login_how=("claude", "/login"),
+    install_how=("curl -fsSL https://claude.ai/install.sh | bash", "irm https://claude.ai/install.ps1 | iex",
+                 "https://code.claude.com/docs/en/setup"),        # read 2026-12-31
     lead_env=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),     # set for the commands its Bash tool runs
     session_env=("CLAUDE_CODE_SESSION_ID",),
     # `claude --help` (2.1.316, 2026-12-16): "an alias for the latest model (e.g. 'fable', 'opus', or 'sonnet')";

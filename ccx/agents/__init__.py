@@ -166,7 +166,7 @@ def find_bin(agent: str) -> str | None:
     if override:
         if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
             return which(override)             # a bare program name: PATH decides, never the current directory
-        return override
+        return None if wrong_bin(agent) else override
     found = path_bin(agent)
     if found or os.environ.get("CCX_NO_LOCATE"):     # tests set it: never find a real CLI by itself
         return found
@@ -174,12 +174,46 @@ def find_bin(agent: str) -> str | None:
     return ad.locate() if ad and ad.locate else None
 
 
+def wrong_bin(agent: str) -> str | None:
+    """What CCX_<NAME>_BIN says when no such program is there, else None. It is then not installed for every command
+    alike: setup called it installed, doctor could not start it, and a run stopped halfway (#1586)."""
+    said = os.environ.get(f"CCX_{agent.upper()}_BIN")
+    return said if said and said != "none" and not os.path.exists(said) and not which(said) else None
+
+
+def how_to_get(agent: str) -> dict:
+    """For a tool that was not found, what the person can do: `command` and `page` (its maker's install command for this
+    system, "" where ccx knows none), `set` (the variable that names a program ccx did not find), `wrong` (what that
+    variable says now, when no such program is there), `hidden` (the variable is `none`: ccx was told not to see it).
+    One answer for setup, doctor, `ccx agents --now` and a refused run (#1586)."""
+    ad = _adapter(agent)
+    unix, windows, page = (ad.install_how if ad else ()) or ("", "", "")
+    var = f"CCX_{agent.upper()}_BIN"
+    return {"command": windows if os.name == "nt" else unix, "page": page, "set": var, "wrong": wrong_bin(agent) or "",
+            "hidden": os.environ.get(var) == "none", "powershell": os.name == "nt"}
+
+
+def get_it(agent: str, it: str = "it") -> str:
+    """how_to_get as one line to follow, starting with a verb. `it`: what the text calls the tool."""
+    how = how_to_get(agent)
+    if how["hidden"]:
+        return f"unset {how['set']}: it says `none`, which hides {command_name(agent)} from ccx"
+    if how["wrong"]:
+        return f"correct {how['set']} or unset it: it says {how['wrong']}, and there is no such program"
+    there = f"set {how['set']} to the full path of its program"
+    if not how["command"]:
+        return f"install {it}, or {there}"
+    where = " in PowerShell" if how["powershell"] else ""
+    return f"install {it}{where}: {how['command']}  (from {how['page']}). Already installed? Open a new terminal, or {there}"
+
+
 def missing(agent: str) -> str | None:
     """What to tell the person when this agent's program is not on this machine, else None. delegate.check_listed
     asks here before a run writes, claims or starts anything (#1658)."""
     if find_bin(agent):
         return None
-    return f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN."
+    how = get_it(agent)
+    return f"{command_name(agent)} CLI not found{'' if wrong_bin(agent) else ' on PATH'}. {how[0].upper()}{how[1:]}."
 
 
 def bin_argv(agent: str) -> list[str]:

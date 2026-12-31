@@ -23,6 +23,11 @@ def _absent(agent: str) -> str:
     return "missing" if find_bin(agent) else "skipped"
 
 
+def _wrong_bin(agent: str) -> str:
+    from .agents import wrong_bin
+    return f" (CCX_{agent.upper()}_BIN says {said}: no such program)" if (said := wrong_bin(agent)) else ""
+
+
 HUB_FORMAT = 2   # bump when the hub's on-disk layout changes; `ccx init` migrates
 
 
@@ -88,11 +93,15 @@ def auto_takers(p: Paths) -> tuple[list[str], dict[str, str]]:
 def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
     """What to do, blocking items first: a missing official CLI (install it), a CLI that is not logged in (its login
     command), a hub that is not set up (`ccx init`), then the wiring `ccx sync` adds. A new user read only the last line, which named sync alone."""
-    todo = []
+    from .agents import get_it
+    todo, absent = [], []
     for name, state, detail in rows:
-        if state == "FAIL" and name.endswith(" CLI") and detail == "not on PATH":
+        if state == "FAIL" and name.endswith(" CLI") and detail.startswith("not on PATH"):
             agent = name.split()[0]
-            todo.append(f"install the {agent} CLI (or set CCX_{agent.upper()}_BIN), then run `ccx doctor` again")
+            absent.append(agent)
+    for agent in absent:
+        it = f"the {agent} CLI" + (f" (one of the {len(absent)} is enough)" if len(absent) > 1 else "")
+        todo.append(f"{get_it(agent, it)}; then run `ccx doctor` again")
     for name, state, detail in rows:
         if state == "WARN" and name.endswith(" for --to auto"):
             todo.append(f"or use what is installed: {detail}")
@@ -582,7 +591,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         lay = None
         add("hub layout", "FAIL", str(e))
 
-    from .agents import all_adapters, can_ask, program, self_checks
+    from .agents import all_adapters, can_ask, get_it, program, self_checks
     from .selfcheck import line as selfcheck_line
     workers, unpicked = auto_takers(p)
     # ccx needs one installed tool `--to auto` can pick by itself (#1199; the same question auto_pool asks). With none,
@@ -594,10 +603,10 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         agent, official = ad.name, ad.support == "official"
         if not find_bin(agent):
             if official and (not workers or agent == needed):   # expected when nothing else is picked by itself
-                add(f"{agent} CLI", "FAIL", "not on PATH")
+                add(f"{agent} CLI", "FAIL", "not on PATH" + _wrong_bin(agent))
             elif official:
-                add(f"{agent} CLI (optional)", "info", f"not on PATH; not needed while {', '.join(workers)} can "
-                    "take the work (install it to use it too)")
+                add(f"{agent} CLI (optional)", "info", f"not on PATH{_wrong_bin(agent)}; not needed while "
+                    f"{', '.join(workers)} can take the work. To use it too: {get_it(agent)}")
             continue
         got = ask_cli(agent, _run)                 # the tool's own answers, kept for routing and `ccx agents --now`
         remember(p, agent, got)

@@ -34,9 +34,16 @@ def test_both_installed_matches_the_install_baseline(tmp_path, monkeypatch):
         meant(want)
     got = only_recorded(got, added_since(want))           # a tool added later is not in the recording (#1253)
     look = setup.paid_todo(["codex", "claude"])            # said since quota.paid_overflow came
-    for key, lines in (("setup_yes", [*look, "", ""]), ("setup_plan", [*("  " + x for x in look), ""])):
+    found = setup.found_line(["codex", "claude"])          # and which tools were found, in a line at the end (#1586)
+    for key, lines in (("setup_yes", [*look, "", ""]), ("setup_plan", [*("  " + x for x in look), ""]),
+                       ("setup_yes", [found, "", ""]), ("setup_plan", ["  " + found, ""])):
         assert got[key]["text"].count("\n".join(lines)) == 1, key
         got[key]["text"] = got[key]["text"].replace("\n".join(lines), "")
+    from ccx.agents import get_it
+    how = " (optional) → to use it, " + get_it("gemini")   # the same change: how to get one that is not there
+    for key in ("setup_yes", "setup_plan"):
+        assert got[key]["text"].count(how) == 1, key
+        got[key]["text"] = got[key]["text"].replace(how, "")
     for key in want:
         assert got.get(key) == want[key], key
     assert got == want

@@ -1,0 +1,118 @@
+"""#1586, with #1585, #2151 and #2163 of #2363: what a person reads when a tool is missing.
+
+`ccx setup`, `ccx doctor`, `ccx agents --now` and a refused run look for a tool in one way and give one line to follow
+for each that is missing: its maker's install command, and the variable for a program ccx did not find. Stand-in tools
+and homes of their own only; nothing is installed and no real tool is started."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from test_ccx import FAKES, Env
+
+from ccx import agents
+
+OFFICIAL = ("codex", "claude")
+COMMAND = {name: agents.get(name).install_how[1 if os.name == "nt" else 0] for name in agents.NAMES if agents.get(name).install_how}
+
+
+class Missing(Env):
+    def with_only(self, *names, **more):
+        """Every tool this test does not name is not there. A name ccx was told to hide (`none`) would read otherwise,
+        so nothing is set for it and PATH has no tool."""
+        env = {f"CCX_{a.upper()}_BIN": str(FAKES / f"fake_{a}.py") if a in names else "" for a in agents.NAMES}
+        empty = Path(self.tmp.name) / "no-tools"
+        empty.mkdir(exist_ok=True)
+        path = [str(empty)] + [d for d in os.environ["PATH"].split(os.pathsep)
+                               if d and not any(shutil.which(agents.command_name(a), path=d) for a in agents.NAMES)]
+        return {**env, "PATH": os.pathsep.join(path), "CCX_NO_LOCATE": "1", **more}
+
+    def said(self, *args, env):
+        r = self.ccx(*args, env=env)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_every_combination_reads_the_same_in_setup_doctor_and_agents(self):
+        for here in (("codex", "claude"), ("claude",), ("codex",), ()):
+            env = self.with_only(*here)
+            code, setup = self.said("setup", env=env)
+            _, doctor = self.said("doctor", env=env)
+            _, now = self.said("agents", "--now", env=env)
+            self.assertEqual(code, 0 if here else 2, setup)
+            for name in OFFICIAL:
+                with self.subTest(here=here, name=name):
+                    for text in (setup, doctor, now):
+                        self.assertEqual(COMMAND[name] in text, name not in here, text)
+                        self.assertEqual(f"CCX_{name.upper()}_BIN" in text, name not in here, text)
+
+    def test_one_tool_is_enough_and_setup_says_what_it_lacks(self):
+        code, out = self.said("setup", env=self.with_only("claude"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("Found: Claude Code. Not installed: Codex, Gemini CLI (optional). That is enough to start", out)
+        self.assertIn("another company's AI", out)
+        code, out = self.said("setup", env=self.with_only("codex", "claude"))
+        self.assertIn("Found: Codex, Claude Code. Not installed: Gemini CLI (optional).", out)
+        self.assertNotIn("enough to start", out)
+
+    def test_with_none_setup_changes_nothing_and_asks_for_one_only(self):
+        before = sorted(self.hub.rglob("*"))
+        code, out = self.said("setup", "--yes", env=self.with_only())
+        self.assertEqual(code, 2, out)
+        self.assertIn("one tool is enough to start", out)
+        self.assertIn("Nothing was changed", out)
+        self.assertEqual(sorted(self.hub.rglob("*")), before)
+        self.assertIn("one of the 2 is enough", self.said("doctor", env=self.with_only())[1])
+
+    def test_gemini_is_never_needed_and_its_unknown_login_is_said_to_be_unchecked(self):
+        _, out = self.said("setup", env=self.with_only("claude"))
+        self.assertIn("not installed (optional)", next(x for x in out.splitlines() if x.strip().startswith("gemini")))
+        _, out = self.said("doctor", env=self.with_only("claude"))
+        self.assertNotIn("gemini", out)
+        _, out = self.said("setup", env=self.with_only("claude", "gemini"))
+        self.assertIn("ccx has no way to check it", next(x for x in out.splitlines() if x.strip().startswith("gemini")))
+
+    def test_a_variable_that_names_no_program_is_not_an_installed_tool(self):
+        """setup said "installed", doctor could not start it, and a run stopped halfway."""
+        gone = str(Path(self.tmp.name) / "gone" / "claude")
+        env = self.with_only("codex", CCX_CLAUDE_BIN=gone)
+        for args in (("setup",), ("doctor",), ("agents", "--now"), ("run", "--to", "claude", "--mode", "read", "look")):
+            with self.subTest(args=args):
+                _, out = self.said(*args, env=env)
+                self.assertIn("CCX_CLAUDE_BIN", out)
+                self.assertTrue(gone in out or json.dumps(gone)[1:-1] in out, out)
+                self.assertNotIn(COMMAND["claude"], out)              # it is there, somewhere else
+        self.assertIn("claude  not found", self.said("setup", env=env)[1])
+        self.assertFalse([c for c in self.calls() if c.get("prompt")])
+
+    def test_a_refused_run_says_how_to_get_the_tool(self):
+        _, out = self.said("run", "--to", "codex", "--mode", "read", "look", env=self.with_only("claude"))
+        self.assertIn("codex CLI not found on PATH", out)
+        self.assertTrue(COMMAND["codex"] in out or json.dumps(COMMAND["codex"])[1:-1] in out, out)
+
+
+# ---- what every adapter gives
+class Commands(unittest.TestCase):
+    def test_each_shipped_command_comes_with_the_page_it_is_from(self):
+        for name in OFFICIAL:
+            self.assertTrue(agents.get(name).install_how, name)
+        for name in COMMAND:
+            unix, windows, page = agents.get(name).install_how
+            self.assertTrue(unix and windows and page.startswith("https://"), name)
+
+    def test_the_command_is_the_one_for_this_system(self):
+        for system, at in (("nt", 1), ("posix", 0)):
+            with mock.patch.object(agents.os, "name", system), \
+                    mock.patch.dict(os.environ, {"CCX_CLAUDE_BIN": ""}):
+                self.assertEqual(agents.how_to_get("claude")["command"], agents.get("claude").install_how[at])
+                self.assertEqual("PowerShell" in agents.get_it("claude"), system == "nt")
+
+    def test_a_tool_without_a_known_command_still_gets_a_line(self):
+        with mock.patch.dict(os.environ, {"CCX_DSH_BIN": ""}):
+            self.assertEqual(agents.get_it("dsh"), "install it, or set CCX_DSH_BIN to the full path of its program")
+
+
+if __name__ == "__main__":
+    unittest.main()
