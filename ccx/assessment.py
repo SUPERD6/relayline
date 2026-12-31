@@ -407,6 +407,15 @@ def in_words(verdict: object, shown: str) -> str:
     return shown if verdict != "pass" or shown == "pass" else "pass" + NOT_COUNTED.get(shown, NOT_CERTAIN)
 
 
+def not_reviewed(record: object) -> str:
+    """Why nobody else has looked at this work though a review was due, in one line; "" when there was one or none was asked for."""
+    review = record.get("review") if isinstance(record, dict) else None
+    if not isinstance(review, dict) or review_status(record) not in ("not-run", "missing", "owed"):
+        return ""
+    why = " ".join(str(review.get("error") or review.get("summary") or NOT_YET).split())
+    return (why if why.startswith("not reviewed") else f"not reviewed: {why}")[:200]
+
+
 def _text(value: object) -> str:
     return value if isinstance(value, str) and value else "unknown"
 

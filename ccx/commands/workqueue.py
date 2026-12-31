@@ -14,10 +14,10 @@ from contextlib import ExitStack
 from contextvars import copy_context
 from pathlib import Path
 
-from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, joblimits, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
+from .. import cliparts, decisions, diskroom, firstchange, gitconfig, grants, handdown, holds, jobcost, joblimits, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
     own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, testcmd, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
-from ..assessment import assess, late_problems, not_seen_to_run, open_issues, review_of, review_status
+from ..assessment import assess, late_problems, not_reviewed, not_seen_to_run, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
 from ..config import LimitWrong, load_config, paths, require_hub
@@ -300,12 +300,14 @@ def _nod(a, root: Path) -> int:
         said["first"] = yes.ask(held)
     if waits := wq.to_confirm(root):
         said["to_confirm"] = {"items": [w["id"] for w in waits], "next": "ccx q confirm, then `ccx q nod` again"}
+    # else the first piece that changes files is held back in the background, where nobody sees it
+    first = firstchange.stop(root) if any(_writer(q["items"][i]) for i in said["nod"]) and firstchange.needed(root) else ""
     limit = wq.failure_limit(load_config(paths()))
     _out({**said, "how": f"an AI is called at most {limit} times for each, a stronger model too, and not again after the same error twice running; one that lacks "
           "something only the person knows asks and waits, the others go on. It stays, also after a "
           "restart: a piece that is added or changed later, and all after a `ccx stop`, waits for a new `ccx q nod`; "
           "`ccx q nod --off` takes it back, and the queue goes on without asking",
-          "next": "ccx q run --bg"})
+          "next": f"{first}; then ccx q run --bg" if first else "ccx q run --bg"})
     return 0
 
 
@@ -519,7 +521,9 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif unm and it.get("verdict") is None and i not in loose:
             # one order, the same as ccx ui: your verdict on the run first, then the merge (#1219)
             counts = wq.run_that_counts(it)
-            if counts and assess(rec if counts == it["run"] else _run_record(p, counts))["decision"] != "accepted":
+            its = rec if counts == it["run"] else _run_record(p, counts) if counts else None
+            row += f" {unseen};" if (unseen := not_reviewed(its)) else ""
+            if counts and assess(its)["decision"] != "accepted":
                 row += f" next: read its changes, ccx verify {counts} --ok 1, then ccx q accept {i}"
             else:
                 row += f" next: ccx q accept {i}"
@@ -529,6 +533,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" its worktree is gone: ccx q accept {i} says how to go on"
         elif unm:
             row += f" next: ccx q accept {i}"
+        elif st == "done" and it.get("verdict") is None and (unseen := not_reviewed(rec)):       # it worked in the project folder
+            row += f" {unseen}"
         elif st == "needs_write" and it.get("run"):
             if on := rec and that_wrote(it, {rid: _run_record(p, rid) or r for rid, r in jobcost.runs(p, rec)[0].items()}):
                 row += f" run {on['run_id']} went on with it: once that is right, ccx verify {on['run_id']} --ok 1 finishes {i}"

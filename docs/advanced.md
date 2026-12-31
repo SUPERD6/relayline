@@ -138,7 +138,8 @@ under a yes none of them runs beside a piece that only reads and has a check. A
 usage limit counts as no try, with a yes or without. The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
 later, and everything after a `ccx stop` on the batch, waits for a new `ccx q nod`; `ccx q nod --off` takes the yes back, and
 the queue runs whatever is ready again. `ccx stop --all` stops the batches that run at that moment: one that waited
-keeps its yes and goes on with your next `ccx q run` after `ccx stop --lift`. Not part of it: landing in the main branch, a higher cap, deleting, and, in a project
+keeps its yes and goes on with your next `ccx q run` after `ccx stop --lift`. Where no AI may change files yet, the answer of `ccx q nod` says so at once, with the line you type. A piece whose review was due but could not
+be made (every reviewer at its limit) is shown as `not reviewed: ...` by `ccx q ls` and by `ccx q accept`; it can still be accepted. Not part of it: landing in the main branch, a higher cap, deleting, and, in a project
 at L0, changing files. With `run.go_on`, ccx starts `ccx q run` again itself ([go-on.md](go-on.md), Windows). Experimental: run
 with fake CLIs only.
 

@@ -28,7 +28,7 @@ from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
                printed, queue as wq, staging, stillthere, testcmd, unfinished, wholejob)
-from .assessment import assess, late_problems, not_seen_to_run, open_issues
+from .assessment import assess, late_problems, not_reviewed, not_seen_to_run, open_issues
 from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
@@ -1100,6 +1100,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             halt = (f"stopped: the joint check, a hook or somebody left changes in tracked files "
                     f"({', '.join(dirty[:5])}); commit or discard them, then accept the rest")
             out.setdefault("dirty_after", []).append({"id": i, "files": dirty})
+    for x in out["accepted"]:
+        if why := not_reviewed(_rec(p, wq.run_that_counts(items[x["id"]]))):
+            x["not_reviewed"] = why
     if out["accepted"]:
         out.update({k: v for k, v in wq.settle(root).items() if k in ("unblocked", "not_updated")})
         if "not_updated" not in out and wq.ready(wq.judged(p, wq.load(root))):
