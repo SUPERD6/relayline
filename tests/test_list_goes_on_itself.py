@@ -7,10 +7,11 @@ import os
 import subprocess
 import sys
 import time
+import unittest
 from unittest import mock
 
 from _own_procs import end_own, noted
-from ccx import cli, firstchange, nod, queue as wq
+from ccx import cli, firstchange, listwake, nod, queue as wq, runners, waitlist
 from ccx.commands import list_on, workqueue
 from ccx.config import load_config
 from ccx.runners import unreaped
@@ -318,6 +319,46 @@ class TheWholeWay(ItsRuns, _Late):
         review = self.rec(item(one)["run"])["review"]
         self.assertEqual((review["by"], review["late"], review["verdict"]), ("antigravity:gemini-x-high:default", True, "pass"))
         self.is_over()
+
+
+@its_own
+@unittest.skipIf(os.name == "nt", "it would set a real alarm in this Windows")
+class SomebodyComes(ItsRuns, _Late):
+    """No alarm: the computer went down, and the person begins a new conversation. Each in processes of their own."""
+
+    def test_a_restart_and_then_a_new_conversation(self):
+        self.env.pop("CCX_NO_ALARM", None)
+        (self.plan / "tmp").mkdir()
+        self.env.update(CCX_NO_NET_LOOK="1", CCX_NO_LATE_REVIEW="1", TMPDIR=str(self.plan / "tmp"))      # so this hub is no throwaway one
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nmode = "off"\n[run]\ngo_on = "lists"\n', encoding="utf-8")
+        q, ids = ("q", "--cwd", str(self.repo)), []
+        for name in ("one", "two"):
+            ids.append(self.j(*q, "add", name, "--brief", f"write {name}.py", "--mode", "write", "--to", "claude", "--check", "python -c 1")["id"])
+        self.steps("claude", {"files": {"half.py": "half = 1\n"}, "hang": True}, {"files": {"half.py": None, "one.py": ONE}}, {"files": {"two.py": TWO}},
+                   {"files": {"twice.py": "x = 1\n"}})
+        self.ccx(*q, "nod")
+
+        def items():
+            return wq.load(self.repo)["items"]
+        run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), *q, "run", "--from", "user", "--max", "1"], cwd=self.repo, env=self.env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(wait_for(lambda: list(self.repo.parent.rglob("half.py")), 60))
+        finally:
+            run.kill()
+            run.wait(30)
+        rec = self.rec(items()[ids[0]]["live"])
+        end_own(rec["pid"], rec.get("pid_start"))
+        self.ccx("mem", "delta", "--as", "claude")
+        time.sleep(2)
+        self.assertEqual([items()[i]["status"] for i in ids], ["doing", "todo"], "only its window was closed")
+        beat = waitlist.beat(self.p, listwake.key(self.repo))
+        os.utime(beat, (runners.clock_base() - 60,) * 2)                                    # as if the computer had begun anew since
+        self.ccx("mem", "delta", "--as", "claude")
+        self.assertTrue(wait_for(lambda: all(items()[i]["status"] in ("done", "unverified", "failed") for i in ids), 90), items())
+        self.assertEqual([items()[i]["status"] for i in ids], ["done", "done"])
+        self.is_over()
+        self.assertFalse(list(self.repo.parent.rglob("twice.py")), "each was done once")
 
 
 @its_own

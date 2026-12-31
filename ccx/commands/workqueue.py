@@ -935,16 +935,15 @@ def _no_place(a, p, root: Path) -> dict | None:
     """Why none of the pieces that would start first can: each needs a worktree, and the folder for those is not there. Like
     `_none_here`, before a one-time yes is used up."""
     cfg = load_config(p)
-    q = wq.with_parents_closed(wq.judged(p, wq.load(root)))
-    standing = nod.standing(q, left_alone(root))
-    q = wq.view(handon.mark(p, root, q, standing), wq.failure_limit(cfg))
+    gate = bool(getattr(a, "gate", False))
+    standing = nod.standing(wq.load(root), left_alone(root))
+    q = wq.view(wq.with_parents_closed(_marked(a, p, root, standing, gate)), wq.failure_limit(cfg))
     said = {}
     for it in q["items"].values() if a.q_cmd == "resume" else ():
         if it["status"] == "doing":                    # as there: a run that has finished is taken first, where it can be looked at
             if not (why := place_away(_copy_of((item_runs(p, root, it) or [{}])[-1], root).get("worktree"))):
                 return None
             said.setdefault(why, []).append(it["id"])
-    gate = bool(getattr(a, "gate", False))
     try:
         ready = _ready(a, q, gate, root)
     except ValueError:                                 # `--retry` of one that cannot be: said where it starts
@@ -981,7 +980,7 @@ def _limit_line(root: Path, yes, goes_on: bool) -> list[str]:
         return []
     until = f"until {clock(now['named'])}" if now.get("named") else "nobody said until when" + (f", worth a try at {clock(now['at'])}" if now.get("at") else "")
     then = "" if goes_on else f". Then: ccx q{in_folder(root)} run --bg"
-    return [f"{', '.join(i for i in now['ids'] if i in now.get('limited', now['ids']))} waits for a usage limit to end ({until}){then}. {now.get('say') or ''}".rstrip()]
+    return [f"{', '.join([i for i in now['ids'] if i in now.get('limited', ())] or now['ids'])} waits for a usage limit to end ({until}){then}. {now.get('say') or ''}".rstrip()]
 
 
 def _none_here(a, p, root: Path) -> dict | None:
@@ -991,14 +990,15 @@ def _none_here(a, p, root: Path) -> dict | None:
     from ..agents import gone
     from ..available import why_not_paid
     cfg = load_config(p)
-    q = wq.with_parents_closed(wq.judged(p, wq.load(root)))
-    q = wq.view(handon.mark(p, root, q, nod.standing(q, left_alone(root))), wq.failure_limit(cfg))
+    gate = bool(getattr(a, "gate", False))
+    q = _marked(a, p, root, nod.standing(wq.load(root), left_alone(root)), gate)
+    q = wq.view(wq.with_parents_closed(q), wq.failure_limit(cfg))
     if a.q_cmd == "resume" and any(it["status"] == "doing" for it in q["items"].values()):
         return None                                    # its run may have finished: no program is needed to take that
     if getattr(a, "retry", None) is not None:
         items = [it] if (it := q["items"].get(wq.norm_id(a.retry, q["items"]))) else []
     else:
-        items = wq.ready(q, bool(getattr(a, "gate", False)))
+        items = wq.ready(q, gate)
     said, refused, seen = {}, "", {}
     for it in items:
         run_id = it.get("run") if it.get("resume") else None
