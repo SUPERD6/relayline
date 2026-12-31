@@ -2197,6 +2197,10 @@ def _end_shape_ok(snap: dict) -> bool:
     return after is None or (isinstance(after, dict) and isinstance(after.get("untracked"), list))
 
 
+class HalfMoved(ValueError):
+    """An undo or an accept was killed while a file of the project was moved away, and only a preview was asked for."""
+
+
 class UndoRecordError(ValueError):
     """A record `ccx undo` has to read cannot be used (#964, #978). Raised before any file is touched."""
 
@@ -3402,11 +3406,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     beside = undoback.beside(repo, base, [*sorted(before_untracked), *changed], untracked) if not git_failed else []
     # A confirmation preview must neither repair an interrupted swap nor
     # interpret its missing file as the user's edit. The CLI can recover it.
-    if beside and not recover_files:
-        raise ValueError(f"an interrupted file change needs attention. Inspect the files first. "
+    if not recover_files and any(not os.path.lexists(undoback.far(repo) / n) for n in beside):
+        raise HalfMoved(f"an interrupted file change needs attention. Inspect the files first. "
                          f"The terminal command ccx undo {run_id} can restore a missing file before previewing. "
                          f"（上次文件变更中断，请先检查文件。终端里的 ccx undo {run_id} 可能在预览前放回缺失的文件。）")
-    if beside and _recovered(p, repo, beside, apply):
+    if beside and recover_files and _recovered(p, repo, beside, apply):
         rc_d, changed, added = _added_since(repo, base, snap.get("head"), snap.get("start_index"))
         rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
         git_failed = rc_d != 0 or rc_u != 0

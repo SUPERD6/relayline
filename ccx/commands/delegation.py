@@ -120,7 +120,7 @@ def _run_label(a) -> str:
 
 def _hidden_start(a, prev=None, *, after=None) -> bool:
     if prev is not None:  # a resume keeps the original label and route
-        return ledger.hidden_on_list(prev)
+        return ledger.hidden_on_list({**prev, "dismissed": None})      # that one was put away, not what goes on from it
     from .. import handover
     label = _run_label(a) or handover.label(after or {})
     # --no-ab is still a command-line switch here. The run stores it in its route.

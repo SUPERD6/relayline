@@ -58,6 +58,10 @@ def shown_root(cwd: str | None) -> Path | None:
     return home and shown_project(home)
 
 
+class UnknownStart(ValueError):
+    """Something was started just now, and its marker does not tell for which project."""
+
+
 class BackgroundStart(NamedTuple):
     root: Path
     at: float
@@ -71,7 +75,8 @@ class BackgroundStart(NamedTuple):
 
 def record_or_start(folder: Path, now: float, since: float, scratch: list):
     """Return (stat of run.json, pending start). Recheck a missing record once: its publication
-    while we looked for the marker beats even a damaged marker, without waiting for a child."""
+    while we looked for the marker beats even a damaged marker, without waiting for a child.
+    A marker that tells nothing is an UnknownStart; a record the system refuses is its own OSError."""
     file = folder / "run.json"
     try:
         return file.stat(), None
@@ -81,10 +86,11 @@ def record_or_start(folder: Path, now: float, since: float, scratch: list):
         pass
     try:
         start = background_start(folder, now, since, scratch)
-    except (OSError, ValueError, RuntimeError):
-        if not file.exists():
-            raise
-        return file.stat(), None
+    except (OSError, ValueError, RuntimeError) as e:
+        try:
+            return file.stat(), None
+        except FileNotFoundError:
+            raise UnknownStart(str(e)) from e
     try:
         return file.stat(), None
     except FileNotFoundError:

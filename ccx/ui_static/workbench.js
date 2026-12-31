@@ -241,6 +241,9 @@
       t("有 "+data.incomplete+" 条记录无法读取。请刷新后核对。",data.incomplete+" record(s) could not be read. Refresh and verify.") : "";
   }
   const projectOf = p => data.projects.find(proj => proj.key === p);
+  // A start has no task text yet. Its line is in the language of the page, not of the settings.
+  const titleOf = r => !r.start_project ? r.title : r.status==="stale" ? t("后台进程已退出，未找到运行记录","Background process gone without a run record")
+    : t("后台任务准备中，等待首条运行记录","Background start awaiting its first run record");
   const taskProject = r => projectOf(r.project) || {name:r.start_project, path:r.home};
   const filterNames = () => ({
     all:[t("所有任务","All tasks"),"grid"], attention:[t("待我处理","Needs me"),"inbox"],
@@ -470,7 +473,7 @@
     seenBar(rows);
     renderHealthBar();
     const q = $("query").value.trim().toLowerCase();
-    const shown = rows.filter(r => matches(r,filter) && (!q || [r.title,r.worker,r.model,r.run_id,r.thread,r.queue_id,
+    const shown = rows.filter(r => matches(r,filter) && (!q || [titleOf(r),r.worker,r.model,r.run_id,r.thread,r.queue_id,
       taskProject(r).name,taskProject(r).path].join(" ").toLowerCase().includes(q)));
     const asks = ["all","attention"].includes(filter) && !q ? asksHere() : [];
     const title = filterNames()[filter][0];
@@ -499,7 +502,7 @@
           const b = button("","task",() => select(r));
           b.dataset.key = r.key; b.setAttribute("aria-current",r===active);
           const head = span(null,"rowtop"); head.append(badge(r),dom("time","",date(r.at)));
-          b.append(head,dom("b","",r.title),span(taskProject(r).name+" · "+name(r.worker),"small"));
+          b.append(head,dom("b","",titleOf(r)),span(taskProject(r).name+" · "+name(r.worker),"small"));
           if (r.changed?.length) b.append(tags(r.changed));
           list.push(b);
         }
@@ -911,7 +914,7 @@
     if (r.model) by.append(span(r.model,"mono"));
     if (r.mode) by.append(span(label(r.mode)));
     if (r.caller) by.append(span(t("由 ","From ")+name(r.caller)+t(" 派发","")));
-    const headNodes = [back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):r.title),by];
+    const headNodes = [back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):titleOf(r)),by];
     if (r.start_project) {
       const note = r.status==="stale" ? t("后台进程已退出，未找到运行记录。","The background process exited before a run record appeared.") : t(
         "正在等首条运行记录，还不能确认 AI 是否已经开工。",

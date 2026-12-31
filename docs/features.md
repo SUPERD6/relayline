@@ -189,7 +189,7 @@ does not confirm execution or a queue entry. The API flags `jobs` as incomplete 
 can be listed. If the local process has gone, check the ID before retrying. A recent start
 that cannot be assigned to a project counts towards `incomplete` without exposing its ID. The start marker
 contains no task text. The marker is written only after launch succeeds, including for runs started on the
-page or resumed automatically. A log alone does not prove a launch. Once the run record exists, it takes precedence.
+page or resumed automatically. A resume started with a button of the page has none yet. A log alone does not prove a launch. Once the run record exists, it takes precedence.
 
 Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
 running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI

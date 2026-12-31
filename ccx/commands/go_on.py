@@ -40,7 +40,7 @@ def _start(p, one: dict):
     except Exception:
         standby.not_started(p, rec["run_id"])
         raise
-    ledger.note_background(p.runs / rid, rec.get("cwd"), ledger.hidden_on_list(rec), getattr(proc, "pid", None))
+    ledger.note_background(p.runs / rid, rec.get("cwd"), ledger.hidden_on_list({**rec, "dismissed": None}), getattr(proc, "pid", None))
     return rid, proc
 
 

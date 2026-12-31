@@ -2107,8 +2107,8 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
         return {"ok": False, "error": str(exc)[:600]}
     if rid:
         flags = argv[:argv.index("--")] if "--" in argv else argv
-        label = next((v for k, v in zip(flags, flags[1:]) if k == "--label"), "")
-        ledger.note_background(log.parent, root, ledger.hidden_on_list({"label": label}), proc.pid)
+        said = dict(zip(flags, flags[1:]))      # a button's command runs beside the hub's state and names its project here
+        ledger.note_background(log.parent, said.get("--cwd", root), ledger.hidden_on_list({"label": said.get("--label")}), proc.pid)
     ledger.append_event(p, {"type": "ui_command", "via": "ui", "ts": time.time(), "run_id": rid,
                             "command": argv[1], "pid": proc.pid, "log": str(log)})
 

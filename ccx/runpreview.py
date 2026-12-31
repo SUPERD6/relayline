@@ -16,7 +16,7 @@ from .config import Paths
 from .outlived import outlived
 from .runners import git_exe, real_objects
 from .viewdata import JUDGE_FILES_MAX, UNDO_LIST_MAX, check_view, clip, resolved
-from .workspace import UndoRecordError, _names_of
+from .workspace import HalfMoved, UndoRecordError, _names_of
 
 
 class RunUnreadable(FileNotFoundError):
@@ -256,6 +256,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False, read_change=judge) -> dic
         dry = proposed_undo(p, run_id)
     except UndoRecordError as e:                # the reason and the ways out are long: the terminal shows them
         raise LookupError(record_unreadable(run_id)) from e
+    except HalfMoved as e:
+        raise LookupError(str(e)) from e
     except (OSError, ValueError, KeyError) as e:
         raise LookupError(f"ccx undo could not read this run's snapshot: {e}") from e
     if dry.get("git_error"):

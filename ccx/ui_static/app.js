@@ -442,16 +442,17 @@
     // Only what can be given work: a start without a record is no project yet, a board's project may have no map.
     const able = D.projects.filter(x => hasTask(x.tasks));
     const shown = id => able.find(x => x.id === id) || chatProject(id);
-    const pr = shown(pid || history.state?.mapProject) || shown(MAPPID)
-      || (ms.length ? findProject(busiest(ms).id) : able[0]);
+    const pr = able.length && (shown(pid || history.state?.mapProject) || shown(MAPPID)
+      || (CHATDRAFT && shown(CHATPROJECT))            /* a first run elsewhere does not take the text away */
+      || (ms.length ? findProject(busiest(ms).id) : able[0]));
     if (!pr) return renderOverview();                 /* nothing worked on yet: the overview's first steps */
     const m = ms.find(x => x.id === pr.id);
     MAPPID = pr.id;                                   /* the next poll keeps this project, it never jumps */
     if (!SNAP) {
       // Back to #/ must restore the map that was there before the first project switch.
       if (!pid && history.state?.mapProject !== pr.id) history.replaceState({...history.state, mapProject: pr.id}, "");
-      // A window for one folder has one target. Text whose project is gone waits until the person names another.
-      if (CHATPROJECT !== "" || !CHATDRAFT) selectChatProject(D.start?.chat?.scoped ? D.start?.chat.id : pr.id);
+      const only = D.start?.chat?.scoped && D.start.chat;      /* a window for one folder has one target */
+      selectChatProject((only || pr).id);
     }
     let h = banner() + `<h1 data-map-project="${esc(pr.id)}">${t("map_title", {p: pr.name})}</h1>` + todayHTML() + unreadHTML();
     if (m) h += `<p class="lead">${t("map_intro")}</p>`;
@@ -1596,7 +1597,7 @@
     return "/#/all";
   }
   function chatProjects() {
-    if (D.start?.chat?.scoped) return TESTS || !D.start?.chat.test ? [D.start?.chat] : [];
+    if (D.start?.chat?.scoped) return TESTS || !D.start.chat.test ? [D.start.chat] : [];
     const projects = (D.projects || []).filter(pr => hasTask(pr.tasks));
     // A board can precede the first run. Only its dispatch target belongs in this picker.
     const ids = new Set(projects.map(p => p.id));
@@ -1610,6 +1611,7 @@
   function chatProject(id) { return chatProjects().find(p => p.id === id); }
   /* `null` before the first visit chooses, "" when the person has to choose again. Text no project holds stays in the box. */
   function selectChatProject(pid, retarget = false) {
+    if (CHATPROJECT === "" && CHATDRAFT && !retarget) return;      /* looking at another page is no choice */
     if (pid && !chatProject(pid)) pid = "";
     if (pid !== CHATPROJECT) {
       const gone = !pid && CHATPROJECT && !chatProject(CHATPROJECT), loose = !CHATPROJECT && CHATDRAFT;

@@ -155,7 +155,6 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
     starts, now = {}, time.time()
     for f in ledger.record_files(rd.p):
         rid = f.parent.name
-        st = None
         try:
             st, start = viewdata.record_or_start(f.parent, now, float("-inf"), scratch)
             if st is None:
@@ -172,11 +171,10 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             if found := viewdata.visible_run(rd, rid, scratch, demo, places, rec):
                 root = homes.get(found[0]) or homes.setdefault(found[0], _group(found[0]))
                 seen[rid] = root, found[1]
+        except viewdata.UnknownStart:
+            starts[rid] = Job(rid, None, unreadable=True, unknown_start=True)
         except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
-            if st is None:
-                starts[rid] = Job(rid, None, unreadable=True, unknown_start=True)
-            else:
-                broken.append(rid)
+            broken.append(rid)
     jobs: dict[str, Job] = {}
     depth: dict[str, int] = {}
     for rid, (root, rec) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):

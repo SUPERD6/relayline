@@ -9,3 +9,6 @@
   before its first record. Starts follow the task's seat or inherited label. They do not add or reorder
   project choices, expose a queue or board, or change the handoff folder. If the selected project disappears,
   the page keeps the draft and asks for a new selection before previewing another command (#2167).
+- The task box on a conversation page of a linked worktree now sends to the repository, as the project list and the
+  note in the preview say. Before, it ran in that worktree while the list showed another name. To work in a worktree,
+  open the page with `ccx ui --project FOLDER` or name `--cwd` in a terminal.
