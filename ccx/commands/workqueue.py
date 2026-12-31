@@ -1603,8 +1603,11 @@ def _limited(standing: nod.Nod | None, it: dict, rec: dict | None) -> dict | Non
     if not standing or rec.get("git_held") or rec.get("offline"):
         return stop
     met = [x for x in rec.get("attempts") or [] if x.get("kind") in PRESSURE_KINDS]
-    if kind == "quota" and (who := ", ".join(dict.fromkeys(x["agent"] for x in met if x.get("agent")))):
-        stop["ask"] = f"{who} met a usage limit (see `ccx show {rec.get('run_id')}`): `ccx q run` goes on when it has reset"
+    who = {k: ", ".join(dict.fromkeys(x["agent"] for x in met if x["kind"] == k and x.get("agent"))) for k in PRESSURE_KINDS}
+    if kind == "quota" and who["quota"]:       # the one that would have gone on may need the person, not time
+        also = [who["auth"] and f"{who['auth']} is not signed in", who["env"] and f"{who['env']} could not work on this computer"]
+        stop["ask"] = "; ".join(filter(None, [f"{who['quota']} met a usage limit", *also])) + (
+            f" (see `ccx show {rec.get('run_id')}`): `ccx q run` goes on when that limit has reset")
     standing.limited(it, stop, _held_up(rec), all(type(x.get("retry_after")) in (int, float) for x in met))
     return None
 

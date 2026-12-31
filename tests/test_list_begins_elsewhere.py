@@ -4,6 +4,7 @@ there had the limit come while it was at work; and `ccx q ls` says which limit i
 from unittest import mock
 
 from ccx import delegate, ledger, quotaprobe
+from ccx.commands import workqueue
 from ccx.config import load_config, paths
 from ccx.plan import NoRungLeft
 from ccx.request import Request
@@ -77,6 +78,25 @@ class TestBeginsElsewhere(NodEnv):
         self.run_list(2)
         self.assertRegex(self.ccx("q", "ls").stdout, r"waits for a usage limit to end .*claude.* met a usage limit")
 
+    def test_one_met_at_work_and_one_not_started_are_both_named(self):
+        claude_quota(1.0, paid=False)
+        self.nobody_else()
+        self.answers(one=[DONE], two=[{"quota": 3 * 3600}, DONE])
+        for word, to in ("one", "codex"), ("two", "claude"):
+            self.q("add", word, "--brief", f"look at <{word}>", "--to", to, "--mode", "read")
+        self.q("nod")
+        self.run_list(2)
+        self.assertEqual(self.asked("one"), [])
+        said = self.ccx("q", "ls").stdout.split("waits for a usage limit")[1]
+        self.assertRegex(said, r"claude.* met a usage limit.*codex: not started")
+
+    def test_a_tool_that_is_not_signed_in_is_not_said_to_be_at_a_limit(self):
+        rec = {"run_id": "r", "kind": "auth", "attempts": [{"agent": "claude", "kind": "quota", "retry_after": 9.0}, {"agent": "codex", "kind": "auth"}]}
+        noted = []
+        yes = mock.Mock(limited=lambda it, stop, *a: noted.append(stop["ask"]))
+        workqueue._limited(yes, {"id": "q1"}, rec)
+        self.assertIn("claude met a usage limit; codex is not signed in", noted[0])
+
     def test_nobody_else_can_and_the_list_says_what_it_waits_for(self):
         claude_quota(1.0, paid=True)
         i = self.piece()
@@ -112,8 +132,14 @@ class TestWhoIsAsked(NodEnv):
 
     def test_one_that_would_be_stopped_before_it_begins_is_not_asked(self):
         """The piece would count as failed, and it only waits."""
-        with mock.patch.object(delegate.repofiles, "why_not", lambda kind, *a, **k: delegate.repofiles.Stop("look first") if kind == "claude" else None):
+        noted = []
+
+        def why_not(kind, *a, note=True, **k):
+            noted.append(note)
+            return delegate.repofiles.Stop("look first") if kind == "claude" else None
+        with mock.patch.object(delegate.repofiles, "why_not", why_not):
             self.assertEqual(self.first(), "waits")
+        self.assertEqual(set(noted), {False})                   # only considered: nothing is put before the person for it
         with mock.patch.object(delegate, "_module_refused", lambda req, to, *a: "no" if to == "claude" else None):
             self.assertEqual(self.first(), "waits")
 

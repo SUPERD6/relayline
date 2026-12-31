@@ -601,8 +601,10 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
     if now["next"] != "now" or stands != before and (once or not kind):      # further, and then a limit: that holds
         return now
     left = [r for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]]
-    skipped = list(dict.fromkeys(r["skipped"] for r in left))         # several tools: a part of each, not all of the first
-    say = say or stop.get("ask") or stop.get("stopped") or "; ".join(one_line(x, 280 // len(skipped)) for x in skipped)
+    # each tool it waits for, at a limit it met at work or not started: a part of each, not all of the first
+    met = [s["ask"] for s in (stop, *yes.stops) if limit and s.get("kind") == "quota" and s.get("ask")]
+    waits = list(dict.fromkeys([*met, *(r["skipped"] for r in left)]))
+    say = say or not limit and (stop.get("ask") or stop.get("stopped")) or "; ".join(one_line(x, 280 // len(waits)) for x in waits)
     dated = yes.dated if limit else set(now["ids"]) <= {        # one for any tool: another may be back sooner
         i for i in back if q["items"][i].get("resume") or q["items"][i].get("to") not in (None, "auto")}
     no_money = not kind and set(now["ids"]) <= {r["id"] for r in left if r.get("refused") == "day_money"}
