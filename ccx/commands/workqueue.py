@@ -167,7 +167,7 @@ def _cmd_q(a) -> int:
             why = _record_done(p, root, it, known.get(i), notes[i], fields)
             if why:
                 skipped[i] = why
-        out = finish_done(root, ids, loose)
+        out = finish_done(root, ids, loose, q["items"])
         _out({**out, "learn_skipped": skipped} if skipped and isinstance(out, dict) else out)
     elif a.q_cmd == "accept":
         if not a.ids and not a.all_ready:
@@ -185,7 +185,7 @@ def _cmd_q(a) -> int:
         answer_out(out)
         return code
     elif a.q_cmd in ("run", "resume"):
-        _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root))
+        _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root), getattr(a, "if_run", None))
         nod.note_stop(root)
         # a yes for this call is asked first; without one, the yes to the whole list, if there is one
         yes = None if a.grant is not None or a.approved or getattr(a, "retry", None) is not None else nod.standing(wq.load(root), left_alone(root))
@@ -512,6 +512,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += (f" {lacks};" if lacks else "") + f" next: ccx q accept {i}"
         elif st == "todo" and i in on_rejected:
             row += f" blocked: {','.join(on_rejected[i])} judged wrong (see its line)"
+        elif it.get("newer_run") and (it.get("verdict") is True or gate):
+            row += f" next: {wq.look_again(it)}"
         elif wq.repair_to_judge(it):
             row += f" next: {wq.repair_next(it)}"
         elif unm and rec and late_problems(rec):
@@ -519,8 +521,9 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
                     "it is")
         elif unm and it.get("verdict") is None and i not in loose:
             # one order, the same as ccx ui: your verdict on the run first, then the merge (#1219)
-            if it.get("run") and assess(rec)["decision"] != "accepted":
-                row += f" next: read its changes, ccx verify {it['run']} --ok 1, then ccx q accept {i}"
+            counts = wq.run_that_counts(it)
+            if counts and assess(rec if counts == it["run"] else _run_record(p, counts))["decision"] != "accepted":
+                row += f" next: read its changes, ccx verify {counts} --ok 1, then ccx q accept {i}"
             else:
                 row += f" next: ccx q accept {i}"
         elif unm and it.get("verdict") is False:
@@ -967,7 +970,7 @@ def _one(*a, **k) -> dict:
 
 def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
          worktree: bool = False, user_force: bool = False, max_usd: float | None = None,
-         cap_since: float | None = None, no_lift: bool = False, cap_line: str | None = None) -> dict:
+         cap_since: float | None = None, no_lift: bool = False, cap_line: str | None = None, gate: bool = False) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
@@ -1112,7 +1115,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 if got is not None:
                     got["stop"] = stop
                 raise wq.StartRefused(stop["stopped"])
-            if gone := wq.not_accepted(q, current) and wq.not_accepted(wq.judged(p, q), current):    # taken out since the round began
+            if gone := ((wq.waits_for(q, current) if gate else wq.not_accepted(q, current))        # taken out since the round began,
+                        and wq.not_accepted(wq.judged(p, q, only=wq.prerequisites(q, current["id"])), current, gate)):                      # or, with --gate, gone on with
                 raise wq.StartRefused(f"it waits for {', '.join(gone)} again")
             if batch and not batch.allows(current):
                 return False
@@ -1660,7 +1664,7 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     it = q["items"].get(i)
     if batch and it and not batch.allows(it):
         return []
-    _check_retry(q, i, gate)
+    _check_retry(q, i, gate, getattr(a, "if_run", None))
     return [{**anew(it), "_retry_reason": (a.reason or "named by the person after a stop").strip()}]
 
 
@@ -1672,7 +1676,7 @@ def _queue_stop(a) -> dict | None:
 
 def _of_command(a) -> dict:
     """What this `ccx q run` says about every piece it starts."""
-    said = {"user_force": getattr(a, "_user_force", False) or None, "max_usd": getattr(a, "max_usd", None),
+    said = {"user_force": getattr(a, "_user_force", False) or None, "gate": getattr(a, "gate", False) or None, "max_usd": getattr(a, "max_usd", None),
             "cap_since": getattr(a, "cap_since", None), "cap_line": getattr(a, "cap_line", None), "no_lift": getattr(a, "grant", None) is None and getattr(a, "no_lift", False) or None}
     return {k: v for k, v in said.items() if v is not None}
 
@@ -2034,8 +2038,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["waiting"] = waits
         part = list(dict.fromkeys(x for w in waits for x in w.get("partial", [])))
         steps = []
-        repairs = {x: wq.repair_next(q["items"][x]) for w in waits for x in w["on"]
-                   if x not in no and wq.repair_to_judge(q["items"][x])}
+        repairs = {x: wq.look_again(o) if o.get("newer_run") else wq.repair_next(o) for w in waits for x in w["on"]
+                   if x not in no and ((o := q["items"][x]).get("newer_run") or wq.repair_to_judge(o))}
         steps += [f"{x}: {say}" for x, say in repairs.items()]
         failed = list(dict.fromkeys(x for w in waits for x in w["on"] if q["items"][x]["status"] == "failed"))
         if failed:                                     # judged wrong after what waits here was built on it
@@ -2430,6 +2434,8 @@ def register(sub) -> None:
             r.add_argument("--retry", metavar="ID", help="start only this item, once: one that was stopped with "
                            "`ccx stop` (it goes on in its session), or a failed one, which requires --force and "
                            "--reason. --force also bypasses routing.mode=off and self_first")
+            r.add_argument("--if-run", metavar="RUN", help="with --retry: only while RUN is still that item's last run, else "
+                           "nothing is started or changed; the commands that ccx suggests have it")
             r.add_argument("--reason", help="one line explaining the retry, recorded on the item")
         r.add_argument("--max", type=int, help="parallel runs (default: defaults.max_parallel)")
         r.add_argument("--once", action="store_true", help="one round only")

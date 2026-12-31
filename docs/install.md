@@ -398,6 +398,7 @@ ccx q run --gate                      # dependents start only after your yes (`c
                                       # wait for the runner to stop and use ccx q done ID --ok 0 (judges it wrong).
                                       # --retry cannot restore a parked piece. Finish it and use ccx q done ID --ok 1.
 ccx q run --retry ID --force --reason "what changed"  # unparked, at the limit; also bypasses routing.mode=off and self_first
+ccx q run --retry ID --if-run RUN     # only while RUN is still that piece's last run (the commands ccx suggests have it)
 ccx q ls [--long]                     # one line a piece: id, state, agent, seconds, $ (a worktree piece not landed
                                       # yet shows `unmerged` with `next: read its changes, ccx verify RUN --ok 1,
                                       # then ccx q accept qN`, or `next: ccx q accept qN` once judged; an unfinished attempt

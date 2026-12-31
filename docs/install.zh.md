@@ -313,6 +313,7 @@ ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；
                                     # 再用 ccx q done ID --ok 0 停掉自动重试（也会把已有运行记为做错）。
                                     # 停掉后不能用 --retry 放回队列，手动完成后用 ccx q done ID --ok 1。
 ccx q run --retry ID --force --reason "改了什么"  # 未手动停止且达上限后再试一次，也会绕过 routing.mode=off 和 self_first
+ccx q run --retry ID --if-run 运行编号  # 那一块最后一次还是这次运行时才开始（ccx 给出的命令自带）
 ccx q ls [--long]                   # 一块一行：id、状态、智能体、秒数、$（worktree 里做完还没落地的块显示 `unmerged`，
                                     # 附 `next: read its changes, ccx verify RUN --ok 1, then ccx q accept qN`，先给结论
                                     # 再合并；已给结论的只附 `next: ccx q accept qN`；某次派发没做完却在
