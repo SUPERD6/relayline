@@ -7,7 +7,10 @@ import json
 import re
 from pathlib import Path
 
+from ..config import loads_deep_safe
+from ..logfile import WRONG_FORM, log_lines, text_or_none
 from ..sessions import Sessions
+from ..usage import CLAUDE_LOST
 
 ANSWER_FILES, ANSWER_FILES_MAX, ANSWER_TAIL = 5, 20, 256 * 1024     # at most 20 opened to find 5 that say something
 # How the CLI words a quota that is used up for every model (code.claude.com/docs/en/errors, read 2026-12-22, and
@@ -31,9 +34,14 @@ def _read(path):
 
 
 def _events(since, exclude, home=None, skipped=None, unread=None, compressed=False, memo=None):
-    """Claude Code keeps no quota in its files: no samples. `unread` and `compressed` are about Codex's files."""
+    """Claude Code keeps no quota in its files: no samples. `compressed` is about Codex's files."""
     from ..usage import claude_events
-    return claude_events(since, exclude, home, skipped=skipped, memo=memo), []
+    return claude_events(since, exclude, home, skipped=skipped, memo=memo, unread=unread), []
+
+
+def _lost(start, end, exclude, session=None, compressed=False, memo=None):
+    from ..usage import claude_lost
+    return claude_lost(start, end, exclude, session, memo=memo)
 
 
 def _session_file(session, home=None):
@@ -55,7 +63,7 @@ def _latest_user(path: Path) -> str:
     with path.open(encoding="utf-8") as stream:
         for line in stream:
             try:
-                event = json.loads(line)
+                event = loads_deep_safe(line)
             except ValueError:
                 continue
             if not isinstance(event, dict) or event.get("type") != "user":
@@ -122,7 +130,6 @@ def _last_answer(since, home=None):
 
 def _file_answer(f) -> dict:
     """The last answer of a Claude model in this conversation and what was refused after it, as in `last_answer`."""
-    from ..config import loads_deep_safe
     from ..usage import _ts
     try:
         with open(f, "rb") as fh:
@@ -176,18 +183,19 @@ def _skill_loads(home, since):
 def _live_tokens(state, line):
     """Every request's four buckets, each message id once: the numbers of its last line, as the ones before it can be
     from while it was still being written (usage.claude_events counts the same way)."""
-    import json
+    from ..usage import token_count
     if '"assistant"' in line and '"usage"' in line:
         try:
-            e = json.loads(line)
-        except ValueError:
-            return state
-        m = e.get("message") or {}
-        u = m.get("usage") or {}
-        if e.get("type") == "assistant" and u:
-            seen, key = state.setdefault("ids", {}), m.get("id") or e.get("uuid")
-            now = sum(int(u.get(k, 0) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
+            e = loads_deep_safe(line)
+            m = e.get("message") or {}
+            u = m.get("usage") or {}
+            key = text_or_none(m.get("id") or e.get("uuid"))
+            now = sum(token_count(u.get(k)) for k in ("input_tokens", "cache_creation_input_tokens",
                                                       "cache_read_input_tokens", "output_tokens"))
+        except WRONG_FORM:
+            return state
+        if e.get("type") == "assistant" and u:
+            seen = state.setdefault("ids", {})
             state["tokens"] += now - seen.get(key, 0)
             seen[key] = now
     return state
@@ -204,16 +212,16 @@ def _children(session, cwd, since, home=None, kids=None, unread=None):
     return [(c["model"] or None, c["usage"], [c["usage"]]) for c in claude_children(session, cwd, home, since, unread)]
 
 
-SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,
+SESSIONS = Sessions(find=_find, read=_read, events=_events, lost=_lost, session_file=_session_file, last_turn=_last_turn,
                     latest_user=_latest_user, session_id=lambda f: f.stem, stream_floor=_stream_floor,
                     has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads,
-                    live_tokens=_live_tokens, last_answer=_last_answer, by_request=_by_request, children=_children)
+                    live_tokens=_live_tokens, last_answer=_last_answer, by_request=_by_request, children=_children,
+                    lost_words=CLAUDE_LOST)
 
 
 def _claude_usage(lines, short: list | None = None) -> dict:
     """Sum of assistant messages' usage, each message once (one message spans several events/lines): its last line, which
     in a transcript holds the final output count (#818; an early row has the stream's placeholder)."""
-    from ..config import loads_deep_safe
     from ..cliparts import usage_dict
     from .claude import said_usage
     by_id, tot = {}, usage_dict()
@@ -261,7 +269,7 @@ def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
 def claude_stream_floor(stdout: str) -> dict:
     """Claude's assistant events give the input and cache counts as they are; their output_tokens are placeholders
     (#818), so output is left at 0."""
-    u = _claude_usage(stdout.splitlines())
+    u = _claude_usage(log_lines(stdout))
     u["output_tokens"] = 0
     return u if any(u.values()) else {}
 
@@ -283,6 +291,22 @@ def _id_key(m: dict) -> str:
     return hashlib.sha1(repr(m.get("id")).encode("utf-8", "replace")).hexdigest()[:16]
 
 
+def _answer_in(line: str) -> tuple[str, dict, str] | None:
+    """(message id as `_id_key`, usage, model) of a line of the person's own conversation that holds an answer, else None: also
+    for one that is damaged or of a form this ccx does not know, which costs that answer and not the file (#1026)."""
+    from ..usage import claude_used
+    if '"assistant"' not in line or '"usage"' not in line:
+        return None
+    try:
+        e = loads_deep_safe(line)
+        m = e.get("message") or {}
+        if e.get("type") != "assistant" or e.get("isSidechain") or not m.get("usage"):
+            return None
+        return _id_key(m), claude_used(m["usage"]), text_or_none(m.get("model")) or ""
+    except WRONG_FORM:
+        return None
+
+
 STATE_KEEP = 5            # transcripts whose state is kept, newest first
 
 
@@ -296,8 +320,6 @@ def _last_turn_claude_inc(transcript: Path, statef: Path):
     the messages it touched."""
     from .. import tailread
     from ..hookbudget import check
-    from ..cliparts import usage_dict
-    from .claude import said_usage
     key = str(transcript)
     try:
         allst = json.loads(statef.read_text(encoding="utf-8"))
@@ -316,24 +338,17 @@ def _last_turn_claude_inc(transcript: Path, statef: Path):
 
     def feed(text: str, keep: bool):
         nonlocal turns, last
-        for line in text.splitlines():
-            if '"assistant"' not in line or '"usage"' not in line:
+        for line in log_lines(text):         # cut at \n only: a text with U+2028 in it is one line (#1026)
+            if (answer := _answer_in(line)) is None:
                 continue
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            m = e.get("message") or {}
-            if e.get("type") != "assistant" or e.get("isSidechain") or not m.get("usage"):
-                continue
-            k = _id_key(m)
+            k, used, model = answer
             if k in seen:                    # one reply can span several lines with the same id
                 continue
             seen.add(k)
             if keep:
                 ids.append(k)
             turns += 1
-            last = [usage_dict(*said_usage(m["usage"])[0]), m.get("model") or ""]
+            last = [used, model]
 
     def save():
         allst.pop(key, None)
@@ -356,26 +371,15 @@ def _last_turn_claude_inc(transcript: Path, statef: Path):
 
 
 def _last_turn_claude_whole(transcript: Path) -> tuple[dict, str, int] | None:
-    from ..cliparts import usage_dict
-    from .claude import said_usage
     last, turns, seen = None, 0, set()
     try:
-        lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = log_lines(transcript.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return None
     for line in lines:
-        if '"assistant"' not in line or '"usage"' not in line:
+        if (answer := _answer_in(line)) is None or answer[0] in seen:      # one reply can span several lines with the same id
             continue
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        m = e.get("message") or {}
-        if e.get("type") != "assistant" or e.get("isSidechain") or not m.get("usage"):
-            continue
-        if m.get("id") in seen:              # one reply can span several lines with the same id
-            continue
-        seen.add(m.get("id"))
+        seen.add(answer[0])
         turns += 1
-        last = (usage_dict(*said_usage(m["usage"])[0]), m.get("model") or "")
+        last = answer[1:]
     return (last[0], last[1], turns) if last else None

@@ -23,7 +23,6 @@ also needs a higher FOLD_VERSION in ccx/rolloutcache.py."""
 from __future__ import annotations
 
 import re
-import sys
 from typing import Callable, Iterable, Sequence
 
 from ..config import loads_deep_safe
@@ -65,7 +64,7 @@ def byte_matcher(marks: Sequence[bytes]) -> Callable[[bytes], bool]:
 
 
 def _whole(n: object) -> bool:
-    return (type(n) is int or type(n) is float and n.is_integer()) and 0 <= n <= sys.float_info.max   # not True or "12"
+    return (type(n) is int or type(n) is float and n.is_integer()) and 0 <= n < 10 ** 15   # not True or "12"; a larger one breaks every sum
 
 
 def tokens(usage: object) -> dict | None:

@@ -212,6 +212,17 @@ def test_handoff_finds_a_compressed_session_of_this_folder(dec, tmp_path):
     assert transcript.find_session("codex", work, set()) is None and dec.calls == []
 
 
+@pytest.mark.parametrize("odd", [{"cwd": ["/w"]}, {"cwd": 7}, {"id": [1]}, {"source": 5, "originator": [1]}])
+def test_a_compressed_session_with_an_odd_header_does_not_end_the_search(dec, tmp_path, odd):
+    work = tmp_path / "work"
+    work.mkdir()
+    rows = lines_for(work if "id" in odd else tmp_path / "other", UUID.format(2), "not this one")
+    rows[0]["payload"].update(odd)
+    put("sessions", 2, packed=True, rows=rows)
+    mine = put("sessions", 3, packed=True, rows=lines_for(work, UUID.format(3), "made-up goal"), age_days=1)
+    assert find(work)[0] == mine
+
+
 def test_one_handoff_decodes_each_file_once_also_from_a_worktree_and_with_the_notes_after_it(dec, tmp_path):
     root, wt = tmp_path / "main", tmp_path / "main" / "wt"
     wt.mkdir(parents=True)

@@ -426,7 +426,8 @@ _DISPLAY = ContextVar("display_config", default=None)
 
 @contextmanager
 def display_snapshot(p: Paths, cfg: dict):
-    """Nested reads of the same hub see this page's snapshot. Never set for command or write handlers."""
+    """Nested reads of the same hub see this page's snapshot. Never set for command or write handlers. `ccx doctor` sets
+    it while a settings file cannot be read: the settings without that file, for its rows alone."""
     token = _DISPLAY.set((p, cfg))
     try:
         yield

@@ -382,3 +382,26 @@ def test_a_worktree_is_no_word_in_the_printed_entry(home):
     r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "mcp", "config", "cursor"], cwd=home.tmp / "wt", text=True,
                        capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120)
     assert json.loads(r.stdout) and "is a git worktree of" in r.stderr
+
+
+def test_a_mistyped_program_is_named_and_not_left_out_in_silence(home, monkeypatch):
+    """#1586: a path that is not there counts as not installed; the others are connected, and the variable to correct is said."""
+    home.ccx("mcp", "add", "--only", "codex", "--apply")
+    monkeypatch.setenv("CCX_CODEX_BIN", str(home.tmp / "bin" / "codx.py"))
+    said = "correct CCX_CODEX_BIN or unset it"
+    for more in ((), ("--apply",)):
+        out = home.ccx("mcp", "add", *more, code=1 if more else 0)
+        assert f"WARN Codex is not found ({said}" in out and "; nothing was changed there" in out and "Open a new conversation" not in out, out
+    assert mc.ours(home.p, "claude") and mc.ours(home.p, "antigravity")
+    assert said in home.ccx("mcp", "add", "--only", "codex", "--apply", code=1)
+    assert said in home.ccx("mcp", "remove", "--only", "codex", "--apply", code=1)
+    assert mc.ours(home.p, "codex")                                 # its entry stays
+    monkeypatch.setenv("CCX_CODEX_BIN", str(home.tmp / "bin" / "codex.py"))
+    home.ccx("mcp", "remove", "--only", "codex", "--apply")
+    for var in ("CODEX", "CLAUDE", "ANTIGRAVITY"):
+        monkeypatch.setenv(f"CCX_{var}_BIN", str(home.tmp / "bin" / "gone"))
+    assert "Codex: not connected, not found (" + said in home.ccx("mcp", "status")
+    out = home.ccx("mcp", "add", "--apply", code=1)
+    assert all(f"correct CCX_{var}_BIN" in out for var in ("CODEX", "CLAUDE", "ANTIGRAVITY"))
+    monkeypatch.setenv("CCX_CODEX_BIN", "none")                     # hidden on purpose: nothing to say about it
+    assert "CODEX_BIN" not in home.ccx("mcp", "add", "--apply", code=1)

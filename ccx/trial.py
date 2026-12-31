@@ -147,7 +147,7 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
             continue
         why = next((r for d, r in skipped if own in str(d) and r != UNKNOWN_FORM), None)
         if why is None and sessions.lost(agent, a, b, subs, own, compressed=compressed, memo=memo):
-            why = UNKNOWN_FORM             # in this window, by the lead or a sub-agent of its own (#1564)
+            why = sessions.lost_words(agent)             # in this window, by the lead or a sub-agent of its own (#1564)
         if why is None and agent == "claude" and not usage.session_files(own):
             why = "files gone"             # e.g. a temporary scratchpad's conversation, deleted with it
         if why:
@@ -342,6 +342,8 @@ def session_cost(p: Paths, session: str, since: float | None = None, until: floa
     if not evs:
         raise ValueError(f"no Claude turns found for session {session!r} in that window")
     c = {"lead_tokens": 0, "lead_usd": 0.0, "sub_tokens": 0, "sub_usd": 0.0, "turns": 0, "helper_turns": 0}
+    if usage.claude_lost(since or 0.0, float("inf") if until is None else until, set(), session, home):
+        c["unmeasured"] = f"{usage.CLAUDE_LOST}: conversation {session}"         # what is known of it would look cheaper than it was
     helpers, workflows = set(), set()
     for e in evs:
         tok = turn_tokens(e["usage"]) + int(e["usage"].get("output_tokens", 0) or 0)
@@ -508,6 +510,9 @@ def markdown(s: dict) -> str:
         from .agents.codex_log import UNKNOWN_FORM
         lines += ["", f"{n} Codex session file(s) changed since the delegated runs started record {UNKNOWN_FORM}: spend by "
                   "those sessions is missing from the numbers above."]
+    if n := s.get("claude_format_unread"):
+        from .usage import claude_note
+        lines += ["", f"{claude_note(n)}."]
     for arm, label in (("delegated", "Delegated with ccx"), ("native", "Claude Code's own helpers / workflow")):
         c = (s.get("compare") or {}).get(arm)
         if not c or not s["arms"].get(arm, {}).get("n"):

@@ -43,6 +43,7 @@ from typing import Callable
 
 from . import handoff_files, hookbudget, hooktimeout
 from .jsonfile import atomic_json
+from .logfile import text_or_none
 
 TAIL = 256 * 1024           # bytes parsed from the end of a session file
 GLANCE = 16 * 1024          # bytes of it parsed first: most sessions end finished, and that is all there is to know
@@ -595,7 +596,7 @@ def _ago(seconds: float, lang: str) -> str:
 
 def _quote(text: str) -> str:
     from .transcript import redact_words
-    t = " ".join(redact_words(text).split())
+    t = " ".join(redact_words(text_or_none(text)).split())      # half a character in it would end the hook's output
     t = t.translate(str.maketrans({'"': "'", "[": "(", "]": ")", "`": "'", "“": "'", "”": "'"}))
     return t if len(t) <= 100 else t[:99] + "…"
 

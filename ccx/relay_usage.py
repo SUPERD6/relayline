@@ -3,12 +3,12 @@ old lead's session when its usage can be read. Only what a CLI itself reported i
 string "Unknown" (never an estimate), and a failure here never changes the launch result."""
 from __future__ import annotations
 
-import json
 import time
 from datetime import datetime
 from pathlib import Path
 
-from .agents.codex_log import UNKNOWN_FORM
+from .config import loads_deep_safe
+from .logfile import log_lines
 
 OLD_LOOKBACK = 7 * 86400     # the old lead's usage is read from the session files this far before the packet's capture
 
@@ -22,11 +22,11 @@ def child_usage(target: str, stdout: str) -> dict | None:
         used = parse_codex(stdout, "", 0, None).usage
         return used if any(used.values()) else None
     events = []
-    for line in stdout.splitlines():
+    for line in log_lines(stdout):
         line = line.strip()
         if line.startswith("{"):
             try:
-                events.append(json.loads(line))
+                events.append(loads_deep_safe(line))
             except ValueError:
                 continue
     if not any(e.get("type") == "result" and isinstance(e.get("usage"), dict) for e in events):
@@ -74,7 +74,7 @@ def old_lead_usage(packet: dict) -> tuple[dict | None, str, str]:
         return None, "", sessions.not_read(packet["source"])
     w = usage_mod.window_usage(packet["source"], end - OLD_LOOKBACK, end, set(), session)
     if w.get("unread"):
-        return None, "", f"its session file records {UNKNOWN_FORM}"
+        return None, "", f"its session file records {sessions.lost_words(packet['source'])}"
     if not w["messages"]:
         return None, "", "no turns of that session found in the CLI's own session files"
     return w["usage"], w.get("model") or "", ""

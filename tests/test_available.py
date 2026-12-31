@@ -766,8 +766,10 @@ def test_nothing_installed(monkeypatch):
     installed(monkeypatch, ())
     p, cfg = paths(), load_config(paths())
     got = available.survey(p, cfg, ask=True)
-    text = available.text(got, available.pick(p, cfg, rows_=got["agents"]))
-    assert text.splitlines() == ["not installed: " + ", ".join(agents.NAMES), "nobody can take work by itself now"]
+    text = available.text(got, available.pick(p, cfg, rows_=got["agents"])).splitlines()
+    assert (text[0], text[-1]) == ("not installed: " + ", ".join(agents.NAMES), "nobody can take work by itself now")
+    assert [x.split(":")[0] for x in text[1:-1]] == ["codex", "claude"]         # how to get those; the optional ones are only named
+    assert all(agents.how_to_get(x.split(":")[0])["command"] in x for x in text[1:-1])
 
 
 def test_refresh_never_asks_a_tool_that_is_out_or_excluded(monkeypatch):

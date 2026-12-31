@@ -48,7 +48,9 @@ class TestBeginsElsewhere(NodEnv):
     def test_a_tool_that_does_not_start_is_not_given_it(self):
         claude_quota(0.1, paid=False)
         i = self.piece()
-        self.env["CCX_CLAUDE_BIN"] = str(self.work / "gone")
+        broken = self.hub / "broken.py"                    # there, but it does not even say its version
+        broken.write_text("raise SystemExit(1)\n", encoding="utf-8")
+        self.env["CCX_CLAUDE_BIN"] = str(broken)
         self.q("nod")
         self.assertEqual(self.run_list()["results"][0]["refused"], "no_quota")
         self.assertEqual((self.item(i)["status"], self.asked("one")), ("todo", []))

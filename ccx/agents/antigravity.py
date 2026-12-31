@@ -251,6 +251,9 @@ ADAPTER = Adapter(
     # Credentials live in the OS keyring, so there is no login file (login_files=()), and an API key needs
     # modelProvider in settings.json too, so a variable alone proves nothing (login_env=()).
     login_argv=("login", "--status"), asks_since=(1, 6, 1), login_how=("agy login",),
+    install_how=("curl -fsSL https://antigravity.google/cli/install.sh | bash",
+                 "irm https://antigravity.google/cli/install.ps1 | iex",
+                 "https://antigravity.google/docs/getting-started"),  # read 2026-12-31
     home=antigravity_home,
     session_files="brain/<id>/.system_generated/logs/transcript.jsonl: read for takeover and handoff only (#1220); usage not read (#612)",
     takeover="ccx.agents.agy_transcript:READER", handoff="ccx.agents.agy_transcript:HANDOFF",

@@ -254,9 +254,9 @@ IMPORTS = {"claude"}       # context files that load `@path` themselves, so the 
 def on_path(agent: str) -> bool:
     """Installed where the person runs it: on PATH (or an explicit CCX_<AGENT>_BIN), not only found inside an
     installed app (an adapter's `locate`, e.g. the DeepSeek desktop app's own dsh)."""
-    from .agents import path_bin
+    from .agents import path_bin, wrong_bin
     override = os.environ.get(f"CCX_{agent.upper()}_BIN")
-    return override != "none" and bool(override or path_bin(agent))
+    return override != "none" and not wrong_bin(agent) and bool(override or path_bin(agent))
 
 
 def _has_memory_block(f: Path) -> bool:

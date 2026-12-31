@@ -396,6 +396,8 @@ class TheList(Alarmed):
 
     def test_another_tool_that_may_be_back_sooner_is_tried_but_the_computer_is_woken_for_the_named_end_only(self):
         self.dated.stop()
+        os.environ.update(CCX_CODEX_BIN=os.environ["CCX_CLAUDE_BIN"].replace("fake_claude", "fake_codex"),
+                          FAKE_STATUS_CODEX="quota")        # it is here, and does not say when its limit is over
         (one,), got = self.waiting(one=[LIMIT, DONE])
         named = got["list"]["named"]
         self.assertAlmostEqual(named, time.time() + 5 * HOUR, delta=30)
