@@ -394,9 +394,11 @@ class Jobs:
             if last.get("work_run"):                           # what is gone on from is the run itself, not what is shown of it
                 last = ledger.load_run(self.p, last["run_id"])
             # a fix round that could not start: what ran before it is what there is to go on from
-            last = next((r for r in reversed(self._rounds(last)) if r.get("kind") not in NOTHING_RAN), last)
+            rounds = self._rounds(last)
+            last = next((r for r in reversed(rounds) if r.get("kind") not in NOTHING_RAN), last)
             if last.get("kind") in NOTHING_RAN or not last.get("cwd"):
                 raise Rejected(f"{a['after']} never began, so there is nothing to go on from; start a new job", "never_began")
+            self._not_a_list_s(a["after"], rounds)
             if not a.get("mode"):
                 mode, why = mode_of_job(self.p, last) or mode, "as the job before"
         if mode == "write" and self.level != "write":
@@ -450,6 +452,33 @@ class Jobs:
             return self._begin(a, cancel, seq, rid, folder, mode, why, last)
         finally:
             del self.starting[rid]
+
+    def _not_a_list_s(self, job: str, rounds: list[dict]) -> None:
+        """Turned down when a list (`ccx q`) goes on with this job by itself: both would do the work twice (#2315). A piece is
+        known by its run, as every list numbers its own. rounds: the records of the job."""
+        from . import nod, queue
+        from .runroot import in_folder, project_root, queue_piece
+        # of a run in a copy only "asked_in" says whose list it is: the copy is one of the whole repository
+        own = {self.project, *filter(None, (project_root(r.get(at)) for r in rounds for at in ("asked_in", "cwd")))}
+        for root in dict.fromkeys((*own, *(Path(e["path"]) for e in self._catalog().values()))):
+            try:
+                takes = nod.takes_up(q := queue.load(root), queue.runs_named(root))
+            except DAMAGED as exc:                         # of another project's list it is not known that it has this job
+                if root in own and any(map(queue_piece, rounds)):
+                    raise Rejected(f"{job} is a piece of a list (`ccx q`), and whether that goes on with it is not known: {exc}") from None
+                continue
+            if it := next((takes[r["run_id"]] for r in rounds if r["run_id"] in takes), None):
+                cmd, asks = nod.command(root, nod.standing(q), it), queue.open_question(it)
+                if it["status"] == "doing" and nod.runner(root):
+                    how = "is at work now"
+                elif asks:
+                    how = f"waits for the answer to its question: `ccx q{in_folder(root)} decide {asks['id']} --answer \"...\"`"
+                else:
+                    how = f"goes on with `{cmd}`" + ", once the person agrees to that" * cmd.endswith(" nod")
+                if it["status"] == "dep_blocked":
+                    how += f", once {', '.join(it.get('blocked_by') or ['the piece before it'])} is put right"
+                raise Rejected(f"{job} is a piece of a list (`ccx q`), which goes on with it; going on with it here too would do the work "
+                               f"twice. The list {how}", "its_list")
 
     def _begin(self, a: dict, cancel, seq: int, rid: str, folder: str, mode: str, why: str, last: dict | None) -> dict:
         try:

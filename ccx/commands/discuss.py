@@ -61,7 +61,8 @@ def cmd_discuss(a) -> int:
               "next": "tell the person the question and this estimate; on their yes run the same command with "
                       "--confirmed"})
         return 0
-    if a.bg:                            # the same command, detached; the id is fixed now so --show works at once
+    mine = os.environ.pop("CCX_DISCUSS_ID", None)      # the detached half: it holds the discussion, however --bg was written (#2331)
+    if a.bg and not mine:               # the same command, detached; the id is fixed now so --show works at once
         did = discuss.new_id()
         log = discuss._dir(p) / f"{did}.log"
         discuss.save(p, {"id": did, "ts": time.time(), "state": "starting", "question": question, "roles": est["roles"],
@@ -72,7 +73,7 @@ def cmd_discuss(a) -> int:
               "next": "poll with `ccx discuss --show ID` (turns appear as they finish) or watch `ccx ui`"})
         return 0
     d = discuss.run(p, question, names, rounds=a.rounds, caller=_caller(a.caller), context=context,
-                    cwd=Path(a.cwd) if a.cwd else None, tier=tiers, did=os.environ.pop("CCX_DISCUSS_ID", None))
+                    cwd=Path(a.cwd) if a.cwd else None, tier=tiers, did=mine)
     out = discuss.view(d)
     out["next"] = "the turns as a conversation: `ccx ui` (Discussions)"
     _out(out)

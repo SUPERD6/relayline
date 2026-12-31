@@ -28,7 +28,7 @@ from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
 from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
-from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, no_record, refuse_at_work, root_of, settlement
+from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, no_record, refuse_at_work, root_of, settlement, that_wrote
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
@@ -527,6 +527,13 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" its worktree is gone: ccx q accept {i} says how to go on"
         elif unm:
             row += f" next: ccx q accept {i}"
+        elif st == "needs_write" and it.get("run"):
+            if on := rec and that_wrote(it, {rid: _run_record(p, rid) or r for rid, r in jobcost.runs(p, rec)[0].items()}):
+                row += f" run {on['run_id']} went on with it: once that is right, ccx verify {on['run_id']} --ok 1 finishes {i}"
+            else:
+                more = "".join(f" {x}" for x in jobcost.raised_for_answer(rec or {}))
+                row += (f" may it change files? ccx run --after {it['run']} --mode write --brief-file FILE{more}; once that run "
+                        f"is right, ccx verify RUN --ok 1 finishes {i}")
         elif st == "dep_blocked" and it.get("blocked_by"):
             row += f" fix {','.join(it['blocked_by'])} first"
         elif st == "blocked" and it.get("why") in (PARTIAL, wq.STOPPED):

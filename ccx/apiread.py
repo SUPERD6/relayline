@@ -21,12 +21,14 @@ from . import agents, apispec, available, holds, jobcost, joblimits, ledger, liv
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .config import hub_away
 from .decisions import describe, question_key, question_queue, shown
+from .fixrounds import NOTHING_RAN
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
 from .jobcost import answer_line, raised_for_answer as raised_cap
 from .runroot import capped_piece, in_folder
 from .viewreader import Reader, RecordInfo
+from .wholejob import said
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
 KINDS = {"job": "only_you", "big": "only_you", "held": "look", "queue": "look", "issue": "question"}        # what waiting.asks lists
@@ -256,7 +258,8 @@ class Reads:
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
-        listed = {rid: cmd for root in self.queues for rid, cmd in self._held(root).items()}
+        listed = {rid: nod.command(root, yes, it) for root, q in self.queues.items() for yes in (nod.standing(q),)
+                  for rid, it in nod.takes_up(q).items()}
         came = self._try("jobs", self.seen.came, {})
         good, bad, tips = {}, {}, {}
         for job in jobs.values():
@@ -270,22 +273,12 @@ class Reads:
                 bad[job.id] = job
         return good, bad
 
-    def _held(self, root: Path) -> dict[str, str]:
-        """{run: the command with which that list goes on with it}, for the runs it takes up again by itself: of the pieces to be
-        done (once more) and of those cut off under a yes. The earlier tries of a piece it is at work on are not gone on with either."""
-        q, out = self.queues[root], {}
-        yes = nod.standing(q)
-        for it in q["items"].values():
-            if it["status"] in ("todo", "doing"):
-                last = it.get("run") if it["status"] == "todo" else it.get("live") if yes else None
-                runs = [rid for rid in (last, *(t.get("run") for t in it.get("tries") or ())) if rid]
-                out |= dict.fromkeys(runs, self.list_goes_on(root, yes, it))
-        return out
+    def piece_that_asked(self, f: Facts) -> tuple[Path, str] | None:
+        """(its folder, its number) of the piece of a list that stopped in this job because files have to change, while it waits for that."""
+        return next(((root, i) for root, q in self.queues.items() for i, it in q["items"].items()
+                     if it["status"] == "needs_write" and it.get("run") in f.job.ids), None)
 
-    @staticmethod
-    def list_goes_on(root: Path, yes, it: dict) -> str:
-        """The command with which that list (`ccx q`) goes on with this piece: under a yes that does not cover it, a new one first."""
-        return f"ccx q{in_folder(root)} {'nod' if yes and not yes.allows(it) else 'run'}"
+    list_goes_on = staticmethod(nod.command)
 
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
@@ -329,7 +322,8 @@ class Reads:
                       "spend": self._try("spend", lambda: self._spend(good), {"day": datetime.now().strftime("%Y-%m-%d"), "spent": {"unpriced": 1}}),
                       "projects": self._try("projects", lambda: self._projects(good, rows), [])}
         said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
-        parts = {part: (None, [part in self.unread, value if part == "spend" else [unsaid({k: v for k, v in x.items() if k not in said}) for x in value]])
+        plain = lambda x: {k: [o["key"] for o in v] if k == "options" else v for k, v in x.items() if k not in said}
+        parts = {part: (None, [part in self.unread, value if part == "spend" else [unsaid(plain(x)) for x in value]])
                  for part, value in {**everything, "projects": self._same_for_all(everything["projects"])}.items() if part in PARTS}
         everything["upto"], everything["news"] = "0.0", None           # when nothing can be kept: `changes` then says "all of it again"
         try:
@@ -488,35 +482,45 @@ class Reads:
                              "ask": key if more.pop("said", False) else say("api_need_" + key, self.p, lang=lang, **more.pop("words", {})),
                              "options": [], "in_words": True if to and now and not more.get("options") else None, **more}))
             return nid
+
+        def goes_on(f, rec) -> bool:
+            return ("go_on" in f.can() and not f.no_folder and not raised_cap(rec)                 # a higher cap is typed
+                    and not any(holds.held(x, "git") for x in f.folders))
         for r in (self.shared.agents or {}).get("rows", {}).get(lang, []):
             at = when(r["login"]["at"]) if r["login"]["source"] == "last_run" else None
             if "log_in" in r and (r["login"]["state"] == "no" or recent({"ts": at}, NEED_DAYS)):
                 need("sign_in", r["agent"], "sign_in", words={"who": r["agent"]}, since=at, yourself=clean(r["log_in"]))
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
-            waits = f.asks() or rec.get("kind") == "needs_write"
-            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS) and (f.no_folder or not waits):
+            # the request to change files, also when what the person allowed was refused before its AI began
+            its_last = (f.real or {}).get("run_id") == rid                 # by its number: `rec` can be a copy that says more
+            wants = f.real if (f.real or {}).get("kind") == "needs_write" and (its_last or rec.get("kind") in NOTHING_RAN) else None
+            waits = f.asks() or wants
+            if f.running or f.settled or f.undone or wants and not its_last and said(wants) is not None or not recent(rec, NEED_DAYS) and (f.no_folder or not waits):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
             day = isinstance(cap, dict) and cap.get("day")
-            if f.state == "needs_the_person":
+            if f.state == "needs_the_person" and not (wants and not f.listed):
                 need("look", rid, "look", **of, why=f.told(rec.get("error")), yourself=f.told(waits_for_the_person(rec) or rec.get("error")))
-            elif rec.get("kind") == "needs_write":
-                if not f.listed:                           # a decision for the person, never an answer to the read-only run
-                    result = rec.get("result")
+            elif wants:
+                if not f.listed:                           # a decision for the person: words are no answer to the read-only run
+                    rid, result = wants["run_id"], wants.get("result")
                     summary = line(result.get("summary"), 400) if isinstance(result, dict) else ""
-                    extra = raised_cap(rec)
+                    summary = re.sub(r"^NEEDS_WRITE\b[\s:：]*", "", summary, flags=re.I)
+                    if not its_last:
+                        summary = " ".join(filter(None, (summary, say("api_let_but", self.p, lang=lang, why=" ".join(dict.fromkeys(filter(None, (f.told(rec.get("error")), f.told(waits_for_the_person(rec))))))))))
+                    extra = raised_cap(wants)
                     cmd = " ".join([f"ccx run --after {rid} --mode write --brief-file FILE", *extra])
                     key = "api_do_write_higher" if extra else "api_do_write"
-                    need("only_you", rid, "write", **of, why=re.sub(r"^NEEDS_WRITE\b[\s:：]*", "", summary, flags=re.I),
-                         yourself=say("api_no_folder" if f.no_folder else key, self.p, lang=lang, rid=rid, cmd=cmd))
+                    piece = "" if f.no_folder or not (at := self.piece_that_asked(f)) else say("api_do_write_piece", self.p, lang=lang, id=at[1])
+                    need("only_you", rid, "write", **of, why=summary,
+                         yourself=say("api_no_folder" if f.no_folder else key, self.p, lang=lang, rid=rid, cmd=cmd) + piece, to=("write", f.job.id),
+                         options=[{"key": k, "say": say("api_" + s, self.p, lang=lang)} for k, s in (("write", "let_write"), ("no", "not_needed")) if k == "no" or goes_on(f, wants)])
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():
-                goes_on = ("go_on" in f.can() and not f.no_folder and not raised_cap(rec)              # a higher cap is typed
-                           and not any(holds.held(x, "git") for x in f.folders))
-                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=self._to_type(f, lang, "answer"))
+                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on(f, rec), **of, yourself=self._to_type(f, lang, "answer"))
             elif cap:
                 by_hand = isinstance(cap, dict) and self._capped_piece(rec) == ""        # told again when that changes
                 need("cap", [rid, "by hand"] if by_hand else rid, "day" if day else "cap", **of, yourself=self._to_type(f, lang, "cap"))
@@ -708,6 +712,8 @@ class Reads:
                     out["needs"] = safe
                     if "needs" not in bad:
                         out.setdefault("unread", []).append("needs")
+                # whether a job may change files is the person's to say: an AI is told of it, and offered nothing
+                out["needs"] = [{**n, "options": []} if (self.about.get(n["id"]) or ("",))[0] == "write" else n for n in out["needs"]]
         if "jobs" in only:
             rows = self._shown(caller, everything, scope)
             out["counts"] = {lane: sum(r["lane"] == lane for r in rows) for lane in LANES}

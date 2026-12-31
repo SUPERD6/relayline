@@ -74,3 +74,20 @@ def test_what_a_killed_replacement_left_is_cleared(tmp_path):
     clear_left(p)
     assert sorted(dest.parent.iterdir()) == sorted([dest, other])      # `named`: as an older ccx called it
     assert elsewhere.exists() and dest.read_bytes() == b"old\n"
+
+
+@pytest.mark.parametrize("kept_in", ["old", "set-aside"])
+def test_what_was_left_among_the_older_copies_is_cleared_too(tmp_path, kept_in):
+    """#2337: the copies that `queuecopy` puts by are written the same way, one folder down."""
+    p = Paths(tmp_path)
+    there = queuecopy.folder(p) / kept_in
+    (there / "deeper").mkdir(parents=True)
+    name = "0" * 32 + ".tmp"
+    left, new = there / name, there / ("1" * 32 + ".tmp")
+    kept = [there / ("c" * 64 + ".jsonl"), there / "notes.tmp", there / ("0" * 31 + ".tmp"), there / "deeper" / name]
+    for f in (left, new, *kept):
+        f.write_bytes(b"x")
+        if f != new:
+            os.utime(f, (time.time() - 2 * LEFT_S,) * 2)
+    clear_left(p)
+    assert not left.exists() and all(f.exists() for f in (new, *kept))      # `new`: it may still be written

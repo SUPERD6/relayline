@@ -13,9 +13,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
-from ccx import cli, decisions, grant_actions, grant_dispatch, grants, ledger, ui_grants
+from ccx import cli, decisions, grant_actions, grant_dispatch, grants, ledger, needsyou, ui_grants
 from ccx import queue as wq
-from ccx.commands import workqueue
+from ccx.commands import delegation, workqueue
 from ccx.config import Paths
 from test_queue_pipeline import QEnv
 
@@ -756,6 +756,109 @@ class TestRunAndResume(DispatchEnv):
         self.ccx("verify", rid, "--ok", "0", "--note", "no")
         self.refused(self.run_it(argv, gid), gid, "changed")
         self.assertEqual((self.asked("beta"), self.asked("gamma")), (0, 0))
+
+    def wants_to_write(self):
+        """(the run that stopped because files have to change, the command of its "Let it edit" button)"""
+        rid = json.loads(self.ccx("run", *LEAD, "--to", "codex", "--tier", "T1", "--mode", "read", "--review", "off", *self.here,
+                                  "inspect alpha", env={"FAKE_STATUS": "blocked", "FAKE_SUMMARY": "NEEDS_WRITE: x.py"}).stdout)["run_id"]
+        allow = next(b for b in needsyou._act(self.rec(rid), None, time.time(), None)["buttons"] if b.get("person") == "write_mode")
+        return rid, allow["argv"][1:]
+
+    def test_let_it_edit_works_with_a_yes_given_at_the_page(self):
+        """#2336: the button goes on with the same job, also where the person is checked first."""
+        for extra in ([], ["--bg", "--wait", "60"]):
+            with self.subTest(extra=extra):
+                rid, argv = self.wants_to_write()
+                gid = self.issue(argv)
+                op = self.row(gid)["op"]
+                self.assertEqual((op["kind"], op["project"]), ("write_mode", str(grant_actions.canonical(self.work))))
+                out = self.run_it(["run", *extra, *argv[1:]], gid, env={"FAKE_WRITE": f"new{len(extra)}.py=x = 3"})
+                self.assertIsNot(out.get("delegated"), False, out)
+                rec = self.rec(out["run_id"])
+                self.assertEqual((rec["resumed_from"], rec["mode"], self.row(gid)["state"]), (rid, "write", "done"))
+                self.assertTrue((self.work / f"new{len(extra)}.py").exists())
+                self.refused(self.run_it(argv, gid), gid, "used")
+
+    def test_let_it_edit_is_bound_to_the_run_as_it_was(self):
+        rid, argv = self.wants_to_write()
+        other, _ = self.wants_to_write()
+        gid, runs = self.issue(argv), len([*self.p.runs.iterdir()])
+        self.refused(self.run_it([other if x == rid else x for x in argv], gid), gid, "mismatch")
+        self.ccx("verify", rid, "--ok", "0", "--note", "no")
+        self.refused(self.run_it(argv, gid), gid, "changed")
+        self.assertEqual(len([*self.p.runs.iterdir()]), runs)
+
+    def test_let_it_edit_is_bound_to_the_task_the_person_saw(self):
+        for name in ("brief.md", "follow-up.md"):
+            with self.subTest(name):
+                rid, argv = self.wants_to_write()
+                gid, n = self.issue(argv), len(self.calls())
+                (self.p.runs / rid / name).write_text("changed on disk", encoding="utf-8")
+                self.refused(self.run_it(argv, gid), gid, "changed")
+                self.assertEqual(len(self.calls()), n)
+
+    def test_let_it_edit_needs_the_task_to_be_there(self):
+        rid, argv = self.wants_to_write()
+        gid, brief, n = self.issue(argv), self.p.runs / rid / "brief.md", len(self.calls())
+        brief.unlink()
+        self.refused(self.run_it(argv, gid), gid, "changed")
+        with self.assertRaisesRegex(ValueError, "original brief unavailable"):
+            self.issue(argv)
+        self.assertEqual(len(self.calls()), n)
+
+    def test_let_it_edit_sends_the_checked_task(self):
+        rid, argv = self.wants_to_write()
+        gid, brief = self.issue(argv), self.p.runs / rid / "brief.md"
+        original, prepare, start = brief.read_bytes(), grant_dispatch.prepare, grant_dispatch.Admission.start
+
+        def prepared(*args, **kw):
+            admission = prepare(*args, **kw)
+            brief.write_text("changed on disk", encoding="utf-8")
+            return admission
+
+        def back_for_the_check(*args):
+            brief.write_bytes(original)
+            start(*args)
+            brief.write_text("changed on disk", encoding="utf-8")
+
+        with mock.patch.object(grant_dispatch, "prepare", prepared):
+            self.in_process(argv, gid, mock.patch.object(grant_dispatch.Admission, "start", back_for_the_check))
+        self.assertEqual(self.row(gid)["state"], "done")
+        prompt = self.calls()[-1]["prompt"]
+        self.assertIn("inspect alpha", prompt)
+        self.assertNotIn("changed on disk", prompt)
+
+    def test_let_it_edit_says_which_review_holds(self):
+        rid, argv = self.wants_to_write()                  # it was started with --review off
+        gid = self.issue(argv)
+        self.assertIn("--review off (as before)", self.row(gid)["summary"])
+        self.refused(self.run_it([*argv[:-1], "--review", "auto", argv[-1]], gid), gid, "mismatch")
+        self.assertIsNot(self.run_it(argv, gid).get("delegated"), False)
+        self.assertEqual(self.newest()["review_mode"], "off")
+
+    def test_a_reviewer_named_now_is_said_to_review(self):
+        _, argv = self.wants_to_write()
+        gid = self.issue([*argv[:-1], "--reviewer", "claude", argv[-1]])
+        said = self.row(gid)["summary"]
+        self.assertIn("--review on", said)
+        self.assertNotIn("as before", said)
+
+    def test_a_refused_start_names_the_agent_that_was_asked_for(self):
+        rid, argv = self.wants_to_write()
+        for to, named in ((["--to", "claude"], "claude"), ([], "codex")):
+            with self.subTest(to=to):
+                a = cli.parse([*argv[:-1], *to, argv[-1]])
+                self.assertEqual(delegation._resumed(self.p, a)["to"], named)
+
+    def test_a_recorded_yes_does_not_go_on_from_a_run(self):
+        _, argv = self.wants_to_write()
+        g = grants.cli_guard(self.p)
+        gid = g.draft(**{**self.op(argv), "kind": "cli_dispatch"}, strength="recorded")["id"]
+        g.record(gid, "flag:--approved")
+        runs = len([*self.p.runs.iterdir()])
+        r = self.ccx("run", "--grant", gid, *argv[1:])
+        self.assertIn("does not go with a recorded --grant", r.stdout + r.stderr)
+        self.assertEqual((len([*self.p.runs.iterdir()]), self.row(gid)["state"]), (runs, "approved"))
 
     def test_resume_a_run_whose_ccx_was_killed(self):
         """What the Resume button is for. `ccx resume` closes that run first; the person saw it closed already."""
