@@ -157,7 +157,7 @@ def _cmd_q(a) -> int:
         notes = done_notes(p, q, ids, bool(a.ok), a.note or [])
         for i, decision in known.items():
             # A no needs no proof, so a piece whose record is lost can still be closed: it holds its files no longer.
-            if decision.error and (a.ok or _run_record(p, q["items"][i].get("run")) is not None):
+            if decision.error and (a.ok or _run_record(p, q["items"][i].get("run"))):
                 raise ValueError(decision.error)
         loose, skipped = [], {}
         for i in ids:
@@ -708,12 +708,12 @@ def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
 
 def _manual_next(it: dict) -> str:
     """A broken fix link can hide the job's limits too. Do not suggest a resume that may be refused."""
-    if it.get("run") and _run_record(paths(), it["run"]) is None:
-        return (f"the record of its run {it['run']} is missing or unreadable, so it can neither go on nor be judged right: look at "
-                f"what is there, close it with `ccx q done {it['id']} --ok 0`, then add what is left as a new piece (`ccx q add`), and "
-                "what waits for it too")
     pending = wq.open_question(it)
     answer = f'answer `ccx q decide {pending["id"]} --answer "<text>"` first, then ' if pending else ""
+    if it.get("run") and not _run_record(paths(), it["run"]):
+        return (f"its run {it['run']} has no record that can be read, so it cannot be judged right: {answer}look at what is there, "
+                f"close it with `ccx q done {it['id']} --ok 0`, then add what is left as a new piece (`ccx q add`), and what waits for "
+                "it too")
     stop = f"{it['cap_hit']['said']}. " if it.get("cap_hit") else ""
     return (f"{stop}{answer}finish and check the work by hand. Only once it is complete, run `ccx q done {it['id']} --ok 1`"
             + (f" and `ccx q accept {it['id']}` to land its branch" if it.get("worktree") else ""))
@@ -722,7 +722,7 @@ def _manual_next(it: dict) -> str:
 def _go_on(it: dict) -> str:
     """The ways on for a piece that is only part done or was stopped."""
     p = paths()
-    if (last := _goes_on_from(p, it)) and _run_record(p, last) is None or _needs_fix_limits(it, p=p):
+    if (last := _goes_on_from(p, it)) and not _run_record(p, last) or _needs_fix_limits(it, p=p):
         return _manual_next(it)
     if it.get("why") != wq.STOPPED:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
@@ -1436,7 +1436,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if isinstance(e, SessionBusy) and not wq.is_stopped(it) and it.get("run"):
                 said = _at_work(p, _run_record(p, it["run"]) or {"run_id": it["run"]}) or said
             back = {**earlier, "status": it["status"], "live": None, "summary": why}
-            if it.get("run") and isinstance(e, (FileNotFoundError, ValueError, AttributeError)) and _run_record(p, it["run"]) is None:
+            if it.get("run") and isinstance(e, (FileNotFoundError, ValueError, AttributeError)) and not _run_record(p, it["run"]):
                 back["resume"] = False       # the record of its session is gone, so there is none to go on with
             left = {}
             try:

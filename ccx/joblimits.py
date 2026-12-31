@@ -108,7 +108,7 @@ def _back(p, rec: dict) -> Iterator[dict]:
             if start.get("new_task"):
                 return
             up = start.get("after")
-            if up in (None, "") and checked_missing:      # all before it was looked at when that was noted
+            if up in (None, "") and checked_missing:      # looked at when that was noted, and nothing came before it
                 return
             if up in (None, ""):                          # it may have begun on another conversation, or as the same piece begun anew
                 raise UnknownLimits.of(f"the record of run {rid} is missing or unreadable, and nothing says which run came before it")
