@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from .testrules import js_settings
+from .untracked import file_text
 
 PACKAGES = {"npm", "pnpm", "yarn", "bun"}
 RUNNERS = {"jest", "vitest", "mocha", "playwright", "cypress", "karma", "ava", "jasmine", "react-scripts", "node"}
@@ -154,7 +155,7 @@ def _settings(folders: list[Path], more: list[Path]) -> Iterator[tuple[str, list
             continue
     for f in dict.fromkeys(files):
         try:
-            text = f.read_text(encoding="utf-8", errors="replace")
+            text = file_text(f)
         except OSError:
             continue
         within = _within(text)
@@ -172,7 +173,7 @@ def _settings(folders: list[Path], more: list[Path]) -> Iterator[tuple[str, list
 def _scripts(folder: Path, top: Path) -> dict:
     for d in (folder, *folder.parents):
         try:
-            found = json.loads((d / "package.json").read_text(encoding="utf-8-sig")).get("scripts")
+            found = json.loads(file_text(d / "package.json", "utf-8-sig", "strict")).get("scripts")
             return found if isinstance(found, dict) else {}
         except (OSError, ValueError, AttributeError, RecursionError):
             if d == top:

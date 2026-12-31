@@ -28,7 +28,7 @@ OLD_TEXT_UNKNOWN = ("(ccx: git did not track this file before the run, so its ol
 
 
 # Said of a file git did not track before the run, which the run has `git add`ed or committed as it was.
-ONLY_ADDED = "\\ ccx: git did not track this file before the run, which only added it to git: its text is as it was\n"
+ONLY_ADDED = "\\ ccx: git did not track this file before the run, which only added it to git and left its text as it was\n"
 
 
 # Stands for the text of a file that looks like it holds a key (keyfiles.py): a diff goes to another company's model.
@@ -145,8 +145,8 @@ def _was_there(diff: str, added: set[str], same: set[str]) -> str:
         first = top.split("\n", 1)[0].removeprefix("diff --git ")          # twice the name: the file was not there under another
         twice = first[len(first) // 2 + 1:]
         name = unquoted(twice) if _readable(twice) else twice
-        name = next((n for n in (name, name[2:]) if n in added), None)     # "b/" is not there with diff.noprefix
-        if name is None:
+        name = name[2:]                                                    # without "b/", which changes() asks git for
+        if name not in added:
             out.append(part)
             continue
         new = name in same
@@ -271,6 +271,9 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
         tracked = _raw(_said(cwd, "diff", *RAW, *apart, base, failed=(why := [])))
         if why and failed is not None:
             failed += why
+    if added:                                          # what the notes say of them: another file was not given this one's name
+        keys = [x for o, n in keys for x in ([(o, n)] if (o, n) not in added else
+                                             [*([(o, None)] if o else []), (None if n in same else n, n)])]
     names = [n for o, new_ in tracked if asked(o, new_) and not (n := plain(new_ or o)).startswith(".ccx/")]
 
     def text_now(n: str) -> str:
@@ -299,8 +302,9 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
         out, here = (":(top,exclude).ccx", *left_out(keys)), inside(cwd, failed)
 
         def said_of(where: list[str]) -> str:
-            said = _git(cwd, *q, "diff", "--no-relative", "--submodule=short", *apart, base, "--", *where, *out, attrs=base, failed=failed)
-            return _was_there(said, {n for _, n in added}, same) if added else said
+            said = _git(cwd, *q, "diff", "--no-relative", "--submodule=short", "--src-prefix=a/",
+                        "--dst-prefix=b/", *apart, base, "--", *where, *out, attrs=base, failed=failed)
+            return _was_there(said, {plain(n) for _, n in added}, {plain(n) for n in same}) if added else said
 
         def some(inside: bool) -> str:
             """Of the files asked for, those in the run's folder or the others; some at a time: a command line has an end."""
@@ -322,9 +326,9 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
         said = _said(cwd, "diff", "--numstat", "--no-relative", "--no-renames", base, "--",
                      *(f":(top,literal){n}" for pair in keys for n in pair if n), attrs=base, failed=failed)
         for row in said.decode("utf-8", "surrogateescape").split("\0"):
-            added, taken, n = (row.split("\t", 2) + ["", ""])[:3]
-            if added.isdigit() and taken.isdigit():
-                lines[n] = int(added) + int(taken)
+            more, less, n = (row.split("\t", 2) + ["", ""])[:3]
+            if more.isdigit() and less.isdigit():
+                lines[n] = int(more) + int(less)
     for n in new:
         if not asked(n):
             continue
@@ -354,7 +358,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
                 else:
                     diff += (f"\n--- a/{n}\n+++ {'/dev/null' if how == 'gone' else 'b/' + n}\n" + _old_unknown(n)
                              + ("" if how == "gone" else text_now(n)))
-    return names, diff if names_only else key_file_notes(keys, lines, old) + diff + rest
+    return names, diff if names_only else key_file_notes(keys, lines, {*old, *(n for _, n in added)}) + diff + rest
 
 
 def _norm(f: str) -> str:

@@ -100,11 +100,52 @@ def test_one_that_was_only_added_is_not_called_changed(repo, then):
     then(repo, "test_half.py", "half.py")
     names, diff = review.changes(repo, snap)
     assert sorted(names) == ["half.py", "test_half.py"]                    # what is added is shown, as before
-    assert "+    assert 1\n" in diff and diff.count("its text is as it was") == 2
-    assert review.edited_tests(diff) == []
+    assert "+    assert 1\n" in diff and diff.count("left its text as it was") == 2
+    assert review.edited_tests(diff) == coverage.new_tests(diff) == coverage.added_to_tests(diff) == []
     out = namecheck.scan(repo, snap)
     assert out["hits"] == [] and len(out["not_checked"]) == 2 and "could_not_check" not in out
     assert {c for c, _ in review.name_status(repo, snap, names)} == {"?"}
+
+
+def test_settings_that_were_only_added_are_not_the_runs(repo):
+    write(repo / "conftest.py", "collect_ignore = ['test_x.py']\n")
+    snap = workspace.undo_snapshot(repo)
+    staged(repo, "conftest.py")
+    assert review.edited_tests(review.changes(repo, snap)[1]) == []
+
+
+def test_one_of_the_same_name_below_a_folder_b(repo):
+    """Git writes "b/" before a name; it is not taken for that folder."""
+    write(repo / "test_x.py", OLD_TEST)
+    committed(repo, "test_x.py")
+    write(repo / "b/test_x.py", OLD_TEST)
+    snap = workspace.undo_snapshot(repo)
+    write(repo / "test_x.py", EASY_TEST)
+    staged(repo, "b/test_x.py")
+    diff = review.changes(repo, snap)[1]
+    assert review.edited_tests(diff) == coverage.rewritten_tests(diff) == ["test_x.py"] and coverage.new_tests(diff) == []
+
+
+@pytest.mark.parametrize("key, value", [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.dstPrefix", "new/")])
+def test_whatever_the_person_has_git_write_before_a_name(repo, key, value):
+    git(repo, "config", key, value)
+    write(repo / "test_half.py", OLD_TEST)
+    snap = workspace.undo_snapshot(repo)
+    write(repo / "test_half.py", EASY_TEST)
+    staged(repo, "test_half.py")
+    assert review.edited_tests(review.changes(repo, snap)[1]) == ["test_half.py"]
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_what_is_said_of_a_key_file(repo, changed):
+    """Changed when it was, and never its text."""
+    write(repo / ".env", "A=hunter1\n")
+    snap = workspace.undo_snapshot(repo)
+    if changed:
+        write(repo / ".env", "A=hunter2\n")
+    staged(repo, ".env")
+    diff = review.changes(repo, snap)[1]
+    assert "hunter" not in diff and ("--- a/.env" in diff) is changed and "+++ b/.env" in diff
 
 
 def test_a_later_edit_by_someone_else_is_not_the_runs(repo):
@@ -227,6 +268,21 @@ def test_a_test_or_its_settings_that_became_a_pipe_are_not_opened(repo):
     assert ends(lambda: coverage._conftest_ignores(["tests/test_a.py"], repo), *there) == []
     assert ends(lambda: coverage._settings_in(there[2], "pytest"), *there) is None
     assert ends(lambda: check_reach._tests_inside(there[0]), *there) is False
+
+
+@pipes
+def test_the_settings_of_a_javascript_runner_are_not_opened(repo):
+    write(repo / "src/old.js", "x = 1\n")
+    write(repo / "package.json", '{"scripts": {"test": "jest"}}\n')
+    write(repo / "jest.config.js", "module.exports = {}\n")
+    committed(repo, "src/old.js", "package.json", "jest.config.js")
+    snap = workspace.undo_snapshot(repo)
+    (repo / "src/old.js").unlink()
+    there = [repo / "package.json", repo / "jest.config.js"]
+    for f in there:
+        to_pipe(f)
+    diff = review.changes(repo, snap)[1]
+    ends(lambda: coverage.edited_here(diff, "npm test", repo, repo), *there)
 
 
 def test_what_is_read_is_what_is_there(repo):
