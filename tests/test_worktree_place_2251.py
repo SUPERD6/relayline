@@ -301,6 +301,7 @@ class TestPlace(AcceptEnv):
                 workspace._named_folder(canonical(self.work), wt, str(self.folder))
             return wt.parent
         both = threading.Barrier(4)
+        workspace._named_folder(canonical(self.work), workspace.worktree_path(canonical(self.work), A, str(self.folder)), str(self.folder))
         with mock.patch.object(workspace.time, "time_ns", return_value=1), ThreadPoolExecutor(4) as ex:      # a clock that moves on slowly
             place = {*ex.map(go, range(4))}.pop()
         assert [x.name for x in place.iterdir()] == [".project"]
