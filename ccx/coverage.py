@@ -22,11 +22,12 @@ from typing import NamedTuple
 
 from . import jstests
 from .assessment import review_of, review_shown
-from .changed import is_test_file
+from .changed import ONLY_ADDED, is_test_file
 from .check_shell import needs_bash, only_commands
 from .gitpaths import SIBLING_WORKTREE_DIR
 from .runners import git_exe
 from .testrules import JS_CODE, edited_tests, is_test_settings
+from .untracked import file_text
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
 WALK_CAP = 5000                           # files looked at when a folder is not in git (then the count is a floor)
@@ -217,7 +218,7 @@ def _settings_for(folder: Path, top: Path) -> dict:
 def _settings_in(f: Path, *at: str) -> dict | None:
     """What this file says to pytest, in the table or section `at`; None when it cannot be read."""
     try:
-        text = f.read_text(encoding="utf-8-sig")
+        text = file_text(f, "utf-8-sig", "strict")
         if f.suffix == ".toml":
             found = tomllib.loads(text)
             for key in at if len(at) > 1 or "pytest" in found else ("tool", "pytest"):
@@ -436,7 +437,7 @@ def _conftest_ignores(files: list[str], repo: Path) -> list[str]:
     out = []
     for name in (posixpath.join(d, "conftest.py") for d in sorted(folders)[:200]):
         try:
-            if re.search(r"^\s*collect_ignore(_glob)?\b", (repo / name).read_text(encoding="utf-8", errors="replace"), re.M):
+            if re.search(r"^\s*collect_ignore(_glob)?\b", file_text(repo / name), re.M):
                 out.append(name)
         except OSError:
             continue
@@ -484,16 +485,16 @@ def _lost(old: str, new: str, cmd: str, cwd: Path, repo: Path) -> bool:
 
 
 def new_tests(diff: str) -> list[str]:
-    """Test files the run created (a diff part from /dev/null)."""
+    """Test files the run created (a diff part from /dev/null), not those that it only added to git."""
     out: list[str] = []
-    new = False
-    for ln in diff.splitlines():
+    new, rows = False, diff.splitlines()
+    for ln, after in zip(rows, [*rows[1:], ""]):
         if ln.startswith("--- "):
             new = ln[4:].strip() == "/dev/null"
         elif ln.startswith("+++ ") and new:
             f = ln[4:].strip()
             f = f[2:] if f.startswith("b/") else f
-            if is_test_file(f) and f not in out:
+            if is_test_file(f) and f not in out and f"{after}\n" != ONLY_ADDED:
                 out.append(f)
             new = False
     return out

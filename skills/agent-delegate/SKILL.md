@@ -156,8 +156,8 @@ sub-agent. The extra requests came from the habits below.
   `builtin` choice's `how` first; `builtin_model` from `ccx route` only when there is no such choice; neither:
   omit it (they inherit yours).
 - **Several authorized pieces:** plan with task-split `check`; pieces sharing a file go to one piece or to you,
-  never in parallel (`q run` gives parallel writers in a clean git checkout their own worktree; otherwise they
-  share this checkout). `ccx q add "<title>" --brief "one plain line" --check "..."` per piece (`--dep <id>` for
+  never in parallel (`q run` gives parallel writers in a clean git checkout their own worktree, and one
+  left alone while others wait to be accepted, unless that would hold up a next piece; otherwise they share this checkout). `ccx q add "<title>" --brief "one plain line" --check "..."` per piece (`--dep <id>` for
   an order), then `ccx q run --bg`. Briefs that belong in a file: `ccx q add --plan .ccx/plan.json` (a check in it runs
   a command only when the person listed it in `check.plan_commands`; otherwise the piece stays unchecked). Your own
   pieces, shortest first, must not touch a queued piece's files (its undo snapshot and check would take in your edits).
@@ -214,6 +214,7 @@ ccx stop <run_id>                # stop a running delegation (its whole process 
 ccx stop --all                   # pause this hub and stop all runs and queues; only a person may use ccx stop --lift
 ccx run ... --task <id> --step <n>   # session id saved into task-checkpoint at once
 ccx run ... --mode read          # analysis only (without --mode, ccx infers read/write from the brief; follow it)
+ccx run ... --image shot.png     # a picture the work is about, once for each: Codex and Claude see it itself, not its name
 ccx run ... --mcp               # the work itself needs an MCP tool (look up papers, reverse engineer a program,
                                  # drive a browser or the desktop); without it neither sub-agent gets your own MCP
                                  # servers, and a Codex one says in open_questions which it lacked (a Claude one

@@ -9,10 +9,10 @@ import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
-from .gitpaths import _known, z_names
+from .gitpaths import _known, _readable, unquoted, z_names
 from .keyfiles import is_key
 from .runners import git_exe, real_objects, without_launcher_vars
-from .untracked import behind_link, blobs, untracked_changed
+from .untracked import behind_link, blobs, left_as_it_was, untracked_changed
 
 UNTRACKED_READ_CHARS = 4000     # changes() puts at most this much of a new untracked file into the diff
 CODE_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".rb", ".php",
@@ -27,10 +27,15 @@ OLD_TEXT_UNKNOWN = ("(ccx: git did not track this file before the run, so its ol
                     "not known; lines marked + are the whole file as it is now)")
 
 
+# Said of a file git did not track before the run, which the run has `git add`ed or committed as it was.
+ONLY_ADDED = "\\ ccx: git did not track this file before the run, which only added it to git and left its text as it was\n"
+
+
 # Stands for the text of a file that looks like it holds a key (keyfiles.py): a diff goes to another company's model.
 KEY_FILE = ("ccx: going by its name, or the one it had, it may hold a key or a password, so only that it changed is said "
             "here, not how. Do not open it; say so if the person should look at it")
 NOT_GIVEN = ", so its text is not given here"
+_NEW_NAME = re.compile(r"^(?:rename|copy) to (.*)$", re.M)              # in the header of a file in git's diff
 _KEY_LINES = re.compile(r"[-\\] ?" + re.escape(KEY_FILE) + r" \((\d+) lines changed\)$")
 
 
@@ -98,17 +103,18 @@ def left_out(files: list[Pair]) -> list[str]:
     return [f":(top,exclude,literal){n}" for n in dict.fromkeys(n for pair in files for n in pair if n)]
 
 
-def key_file_notes(files: list[Pair], lines: dict[str, int] | None = None, unknown=()) -> str:
+def key_file_notes(files: list[Pair], lines: dict[str, int] | None = None, unknown=(), only_in_git=()) -> str:
     """What stands for `files`, before the rest of the diff: its end may be cut. One of a test that was there counts as
     an edited test (testrules.edited_tests), but not one of `unknown`, which git did not track (as _old_unknown).
-    `lines`: how many lines changed, by either name (noted_lines reads it again)."""
+    `lines`: how many lines changed, by either name (noted_lines reads it again). `only_in_git`: those the run did no more
+    than add to git."""
     def side(letter: str, name: str | None) -> str:
         return f"{letter}/{plain(name)}" if name else "/dev/null"
     out = []
     for old, new in files:
         n = sum((lines or {}).get(x, 0) for x in {old, new} if x)
         mark = "-" if old and old not in unknown and is_test_file(old) else "\\ "
-        out.append(f"\n--- {side('a', old)}\n+++ {side('b', new)}\n{mark}{KEY_FILE}{f' ({n} lines changed)' if n else ''}\n")
+        out.append(f"\n--- {side('a', old)}\n+++ {side('b', new)}\n{ONLY_ADDED if new in only_in_git else ''}{mark}{KEY_FILE}{f' ({n} lines changed)' if n else ''}\n")
     return "".join(out)
 
 
@@ -125,6 +131,31 @@ def _old_unknown(name: str) -> str:
 def old_text_unknown(name: str, diff: str) -> bool:
     """Whether changes() says of this file that its text before the run is not known."""
     return f"\n+++ b/{name}\n{_old_unknown(name)}" in diff
+
+
+def only_added(name: str, diff: str) -> bool:
+    """Whether changes() says of this file that the run only added it to git."""
+    return f"\n+++ b/{name}\n{ONLY_ADDED}" in diff
+
+
+def _was_there(diff: str, added: set[str], same: set[str]) -> str:
+    """What git printed, in which each of `added` is a new file, though it was there before the run and git only did not
+    track it (#1563): with what changes() says of one that is still not tracked. `same`: those with the text they had."""
+    out = []
+    for part in re.split(r"(?m)^(?=diff --git )", diff):
+        top, at, hunks = part.partition("\n@@ ")
+        first = top.split("\n", 1)[0].removeprefix("diff --git ")          # twice the name: the file was not there under another
+        twice = first[len(first) // 2 + 1:]
+        name = unquoted(twice) if _readable(twice) else twice
+        name = name[2:]                                                    # without "b/", which changes() asks git for
+        if name not in added:
+            out.append(part)
+            continue
+        new = name in same
+        kept = [ln for ln in top.rstrip("\n").split("\n") if not ln.startswith(("--- ", "+++ ") if new else ("--- ", "+++ ", "new file mode "))]
+        out.append("\n".join(kept) + f"\n--- {'/dev/null' if new else f'a/{name}'}\n+++ b/{name}\n"
+                   + (ONLY_ADDED if new else _old_unknown(name)) + (at[1:] + hunks))
+    return "".join(out)
 
 
 def cut_note(total: int, shown: int, unit: str = "characters") -> str:
@@ -200,8 +231,8 @@ def beside(cwd: Path, snap: dict | None, failed: list[str] | None = None) -> lis
 def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
             names_only: bool = False, also: Iterable[str] = (), only: Iterable[str] | None = None) -> tuple[list[str], str]:
     """(changed paths, diff text) since the undo snapshot: tracked edits, files that are new since then, and files git
-    did not track before the run that are not as they were (#1558; their old text is not known). The
-    diff goes by the .gitattributes of the snapshot. Tracked files are those of the whole repository, untracked ones only
+    did not track before the run that are not as they were (#1558; their old text is not known, also when git tracks
+    them now: #1563). The diff goes by the .gitattributes of the snapshot. Tracked files are those of the whole repository, untracked ones only
     those in the run's folder and `also` (some of what `beside` names). What git could not give is missing from both, and `failed` gets
     why: a caller that must tell "not read" from "nothing changed" passes a list. `names_only`: no diff is made and no
     file is read for its text (a marked one still is, to see whether it changed); the text is "". `only`: nothing is said
@@ -224,18 +255,28 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     if why and failed is not None:
         failed += why
     inner = {pair for pair in tracked if all(n is None or n.startswith(".ccx/") for n in pair)}
-    names = [n for old, new in tracked if asked(old, new) and not (n := plain(new or old)).startswith(".ccx/")]
     before, repo = _known(snap.get("untracked")), Path(snap["repo"])
+    added = {(o, n) for o, n in tracked if n in before and o != n}        # there before the run, and git tracks it only since
+    apart = ("--no-renames",) if any(o for o, _ in added) else ()         # and calls it another file's new name
     new = [n for n in z_names(_said(cwd, "ls-files", "--others", "--exclude-standard", "--full-name", failed=failed))
            if n not in before and not n.startswith(".ccx/")]
     old, keys, moved, also = untracked_changed(snap), [], set(), set(also)
     new += sorted(also - {*new, *old})
+    same = left_as_it_was(snap, {n for _, n in added}) if added and not names_only else set()
     if not names_only:
         keys, held = _key_files({pair: ids for pair, ids in tracked.items() if pair not in inner}, _held(snap))
         if held:                                   # one that was only moved, by hand: git tells it of what is in its index
             there = [n for n in dict.fromkeys([*(n for _, n in tracked), *new, *old]) if n and plain(n) == n]
             moved = {n for n, x in blobs(repo, there).items() if x in held}
             keys += [pair for pair in tracked if pair[1] in moved and pair not in keys]
+    if apart:                                          # after `keys`: only the pair tells that a key's text went into the new one
+        tracked = _raw(_said(cwd, "diff", *RAW, *apart, base, failed=(why := [])))
+        if why and failed is not None:
+            failed += why
+    if added:                                          # what the notes say of them: another file was not given this one's name
+        keys = [x for o, n in keys for x in ([(o, n)] if (o, n) not in added else
+                                             [*([(o, None)] if (o, None) in tracked else []), (None if n in same else n, n)])]
+    names = [n for o, new_ in tracked if asked(o, new_) and not (n := plain(new_ or o)).startswith(".ccx/")]
 
     def text_now(n: str) -> str:
         f, note = repo / n, ""
@@ -261,9 +302,16 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     diff, rest, lines, unsure = "", "", {}, []
     if not names_only and not why:                 # without the names nobody can say whose text to leave out
         out, here = (":(top,exclude).ccx", *left_out(keys)), inside(cwd, failed)
+        since = {plain(n) for _, n in added}
 
         def said_of(where: list[str]) -> str:
-            return _git(cwd, *q, "diff", "--no-relative", "--submodule=short", base, "--", *where, *out, attrs=base, failed=failed)
+            def ask(*more: str) -> str:
+                return _git(cwd, *q, "diff", "--no-relative", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", *more,
+                            base, "--", *where, *out, attrs=base, failed=failed)
+            said = ask(*apart)
+            if added and not apart and any((unquoted(x) if _readable(x) else x) in since for x in _NEW_NAME.findall(said)):
+                said = ask("--no-renames")         # of this part alone git makes other pairs than of all
+            return _was_there(said, since, {plain(n) for n in same}) if added else said
 
         def some(inside: bool) -> str:
             """Of the files asked for, those in the run's folder or the others; some at a time: a command line has an end."""
@@ -285,9 +333,9 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
         said = _said(cwd, "diff", "--numstat", "--no-relative", "--no-renames", base, "--",
                      *(f":(top,literal){n}" for pair in keys for n in pair if n), attrs=base, failed=failed)
         for row in said.decode("utf-8", "surrogateescape").split("\0"):
-            added, taken, n = (row.split("\t", 2) + ["", ""])[:3]
-            if added.isdigit() and taken.isdigit():
-                lines[n] = int(added) + int(taken)
+            more, less, n = (row.split("\t", 2) + ["", ""])[:3]
+            if more.isdigit() and less.isdigit():
+                lines[n] = int(more) + int(less)
     for n in new:
         if not asked(n):
             continue
@@ -317,7 +365,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
                 else:
                     diff += (f"\n--- a/{n}\n+++ {'/dev/null' if how == 'gone' else 'b/' + n}\n" + _old_unknown(n)
                              + ("" if how == "gone" else text_now(n)))
-    return names, diff if names_only else key_file_notes(keys, lines, old) + diff + rest
+    return names, diff if names_only else key_file_notes(keys, lines, {*old, *(n for _, n in added)}, same) + diff + rest
 
 
 def _norm(f: str) -> str:
