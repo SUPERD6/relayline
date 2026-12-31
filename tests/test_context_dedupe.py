@@ -17,7 +17,9 @@ SETTLED_ONLY = "Going with None for empty input."          # the lead's own word
 
 
 def _text(tmp: Path, **kw) -> tuple[str, dict]:
-    f = _w(tmp / "lead.jsonl", claude_lead())
+    f = tmp / "lead.jsonl"
+    if not f.exists():                # written once: its times count back from now, and two texts of it are compared (#2365)
+        _w(f, claude_lead())
     stats: dict = {}
     return cs.summary(cs.events_claude(f), "claude", "s", tmp, "t", stats=stats, **kw), stats
 
