@@ -547,21 +547,32 @@ class TestWhatLands(LandEnv):
         self.assertEqual((self.text(), self.ready(), self.gated()), ("two\n", [b], [b]))
 
     def test_a_first_run_that_did_nothing_is_no_result_to_say_yes_to(self):
-        """`ccx q done` is then for the run that went on. It is for the first one where that changed something or said that it is done."""
+        """`ccx q done` is then for the one run that went on, and says so. It is for the first one where that said or did something."""
         self.repo()
-        for said, changed, whose in (("blocked", "no changes", "new"), ("blocked", "1 file changed", "first"), ("blocked", None, "first"),
-                                     ("done", "no changes", "first")):
-            with self.subTest(said=said, changed=changed):
+        none, some = {"diffstat": "no changes"}, {"diffstat": "1 file changed"}
+        for told, fields, more, whose in (
+                ("blocked", none, 1, "new"), ("failed", none, 1, "new"), (None, none, 1, "new"),
+                ("blocked", none, 2, "first"),                                    # which of them was looked at is not known
+                ("blocked", some, 1, "first"), ("blocked", {"diffstat": None}, 1, "first"),
+                ("done", none, 1, "first"), ("partial", none, 1, "first"), ("blocked", {**none, "plain_reply": True}, 1, "first"),
+                ("blocked", {**none, "verdict": {"ok": True, "ts": 1}}, 1, "first")):
+            with self.subTest(told=told, fields=fields, more=more):
                 a = self.q("add", "make it", "--brief", "make it", "--mode", "write", "--minutes", "2", "--to", "codex")["id"]
                 self.q("run", "--once", env={"FAKE_STATUS": "blocked"})
-                it = self.items()[a]
-                self.assertEqual((it["status"], self.rec(it["run"])["diffstat"]), ("blocked", "no changes"))
-                self.record(it["run"], diffstat=changed, result={**self.rec(it["run"])["result"], "status": said})
-                new = self.go_on(it["run"], f"20990101-000000-{a}", ok=True, kind="ok", diffstat="1 file changed",
-                                 result={**self.rec(it["run"])["result"], "status": "done"})
-                self.say_yes("done", a, it["run"])
-                now = self.items()[a]
-                self.assertEqual((now["verdict_run"], now.get("newer_run")), (new, None) if whose == "new" else (it["run"], new))
+                first = self.items()[a]["run"]
+                rec = self.rec(first)
+                self.assertEqual((self.items()[a]["status"], rec["diffstat"]), ("blocked", "no changes"))
+                self.record(first, result={**rec["result"], "status": told}, **fields)
+                new = first
+                for n in range(more):
+                    new = self.go_on(new, f"20990101-00000{n}-{a}", ok=True, kind="ok", diffstat="1 file changed", plain_reply=False,
+                                     result={**rec["result"], "status": "done"})
+                said, now = self.say_yes("done", a, first), self.items()[a]
+                if whose == "new":
+                    self.assertEqual((now["verdict_run"], now.get("newer_run"), said["judged_run"]["runs"]), (new, None, {a: new}))
+                else:
+                    self.assertEqual((now["verdict_run"], now.get("newer_run"), "judged_run" in said), (first, new, False))
+                    self.assertIn(new, said["not_looked_at"]["why"])
 
 
 class TestARepairLands(LandEnv):

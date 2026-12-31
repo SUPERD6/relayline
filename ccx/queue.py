@@ -1246,7 +1246,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     run, or a later `ccx resume` of it) is one the person or the lead said is wrong, or it redoes such a run and has
     not passed (assessment.why_stop). A write must also have evidence of its own to release other pieces.
     ccx's own soft verdicts never count.
-    `latest_run`: the newer run whose verdict counts after a rejection. An explicit queue decision on a
+    `latest_run`: the newer run whose verdict counts after a rejection, or the one that went on where the first gave no result. An explicit queue decision on a
     resume stays with it even when approving it cleared the only rejection.
     `newer_run`: the work went on (`ccx resume`) after the run that the verdict is about, and nobody said that this last run
     is right, also while it is still at work: that yes was not to what the piece is now (#2296, #2322).
@@ -1346,12 +1346,17 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                      and ledger.look_record(p.runs / c / "run.json")[1] != ledger.MISSING), None)
         return lost or (latest(first, later) if later else None)
 
-    def gave_nothing(run_id):
-        """It was to change files, its AI did not say that it is done, and ccx saw that no file changed: nothing to say yes to."""
-        r = rec(run_id) or {}
-        said = r.get("result")
-        return (r.get("mode") == "write" and r.get("state") != "running" and r.get("diffstat") == "no changes"
-                and not (isinstance(said, dict) and said.get("status") == "done"))
+    def gave_nothing(run_id, it):
+        """Is there nothing in this first run that a yes can be for? It was to change files, its AI said itself that it could not, or
+        said nothing, no file changed as far as git can tell, and nobody judged it. Not known, or tried before it: no."""
+        r, snap = rec(run_id) or {}, notin.snapshot(p.runs / run_id)
+        after, said = snap.get("after"), r.get("result")
+        told = said.get("status") if isinstance(said, dict) else None
+        return (r.get("mode") == "write" and r.get("state") != "running" and r.get("diffstat") == "no changes" and said_of(r) is None
+                and told in (None, "blocked", "failed") and not r.get("plain_reply")
+                and isinstance(after, dict) and bool(snap.get("head")) and after.get("head") == snap["head"]
+                and notin.not_ccx(after.get("untracked")) == notin.not_ccx(snap.get("untracked"))
+                and all(t.get("run") == run_id for t in it.get("tries") or ()))
 
     def goes_on(run_id, item_id):
         """Can this run, that went on with an earlier one, be the work of that piece? Also under another label (#2322). Not for
@@ -1406,7 +1411,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         last_run = last_after(judged_run, first, did, ids) or max(     # or one behind a record that is gone
             (r for r in cut_off if r != judged_run and _not_older(r, judged_run)), default=None)
         if (last_run and deciding and it.get("verdict") is None and (rec(last_run) or {}).get("state", "running") != "running"
-                and (it["status"] == "doing" or it["status"] in ("todo", "failed", "blocked") and gave_nothing(first))):
+                and (it["status"] == "doing" or it["status"] in ("todo", "failed", "blocked") and gave_nothing(first, it)
+                     and [r for _, r in did if not ledger.never_sent(rec(r))] == [last_run])):
             new = last_run                       # the only result there is to look at is of the run that went on
         if decision_runs is not None or item_id in also:
             if not rec(first):
