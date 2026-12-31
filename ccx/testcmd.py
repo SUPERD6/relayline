@@ -41,6 +41,17 @@ LOCKS = (("pnpm-lock.yaml", "pnpm test"), ("yarn.lock", "yarn test"), ("bun.lock
 PACKAGES = {"npm", "pnpm", "yarn", "bun"}
 STARTERS = PACKAGES | {"npm-run-all", "npm-run-all2", "run-s", "run-p", "concurrently"}          # what starts scripts of package.json
 OWN = {"ci", "install", "i", "add", "remove", "update", "up", "upgrade", "pack", "publish", "link", "rebuild", "exec", "x", "dlx", "create", "init", "audit"}
+# these get what the project depends on, and start of the project's own what HOOKS and its build files say (`_install`); "": `yarn`
+INSTALLS = {"ci", "install", "i", "clean-install", "install-clean", "sync", ""}
+PY_INSTALLS = {"pip", "pip3", "uv", "poetry", "pdm", "pipenv", "rye", "pixi", "hatch"}
+ON_WINDOWS = (".cmd", ".bat", ".exe", ".com", ".ps1")          # it takes such a one from the folder it is in first
+PARTS = {"package.json", "pyproject.toml", "setup.py", "setup.cfg", "binding.gyp"}          # a folder with one of these can be installed
+SETTINGS = (".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", "pnpm-workspace.yaml", ".pnpmfile.cjs", "pnpmfile.js", "binding.gyp",
+            "setup.py", "setup.cfg", "hatch_build.py", "hatch.toml", "uv.toml", "pip.conf", "pip.ini")          # an install takes orders from these too
+MORE_HOOKS = {"dependencies", "predependencies", "postdependencies", "pnpm:devPreinstall"}          # beside HOOKS
+HOOKS_KNOWN = {"husky", "patch-package", "simple-git-hooks", "is-ci"}          # started by such a script, these start none of the project's
+NO_BUILD = {"ruff", "pytest", "mypy", "pyright", "black", "isort", "coverage", "pylint", "bandit", "codespell", "tox", "nox"}          # [tool.x] of a pyproject.toml
+NO_BUILD_IN = {"poetry": {"scripts", "plugins", "version", "dependencies", "group", "extras"}, "hatch": {"envs", "publish"}}          # and [tool.x.y]
 HOOKS = {"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"}          # what an install starts by itself
 NPM = {"run", "run-script", "test", "t", "tst", "start", "stop", "restart"}          # and of npm, the only words that start a script
 FOLDER = {"--prefix", "-C", "--cwd", "--dir", "--directory"}               # of a package manager or make: where its file is
@@ -93,27 +104,28 @@ def folder(p: Paths) -> Path:
     return p.state / NAME
 
 
-def store(p: Paths, root: Path) -> Path:
-    """A file of its own for each project: two clicks at once do not lose one, and one that is broken stops no other."""
-    return folder(p) / f"{hashlib.sha256(_key(root).encode()).hexdigest()[:32]}.json"
+def store(p: Paths, root: Path, of: str = "") -> Path:
+    """A file of its own for each project: two clicks at once do not lose one, and one that is broken stops no other.
+    of: "" for the tests, or another command that the person said yes to for the project (prepare.py)."""
+    return folder(p) / f"{hashlib.sha256(_key(root).encode()).hexdigest()[:32]}{of}.json"
 
 
 def _key(root: Path) -> str:
     return os.path.normcase(str(root.resolve()))
 
 
-def agree(p: Paths, root: Path, cmd: str, means: dict[str, str]) -> None:
+def agree(p: Paths, root: Path, cmd: str, means: dict[str, str], of: str = "", **more) -> None:
     folder(p).mkdir(parents=True, exist_ok=True)
-    atomic_json(store(p, root), {"root": _key(root), "cmd": cmd, "means": means, "at": round(time.time())})
+    atomic_json(store(p, root, of), {"root": _key(root), "cmd": cmd, "means": means, "at": round(time.time()), **more})
 
 
-def forget(p: Paths, root: Path) -> None:
-    store(p, root).unlink(missing_ok=True)
+def forget(p: Paths, root: Path, of: str = "") -> None:
+    store(p, root, of).unlink(missing_ok=True)
 
 
-def clicked(p: Paths, root: Path) -> dict | None:
+def clicked(p: Paths, root: Path, of: str = "") -> dict | None:
     """{"cmd", "means"} as the person clicked it, None when nothing was. A file that cannot be read is an error (Keyed), not that."""
-    f = store(p, root)
+    f = store(p, root, of)
     try:
         d = json.loads(f.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -232,9 +244,11 @@ def _used(scripts: dict[str, str], words: list[str]) -> dict[str, str]:
     return out
 
 
-def means(cmd: str, root: Path, every: dict[str, str] | None = None) -> _Behind:
-    """every: filled with what `watch` finds, for the next command of the same project."""
+def means(cmd: str, root: Path, every: dict[str, str] | None = None, installs: bool = False) -> _Behind:
+    """every: filled with what `watch` finds, for the next command of the same project. installs: a command that installs is
+    followed to what it starts of the project's own; else it counts as one that may start anything."""
     b = _Behind(root.resolve())
+    b.installs = installs
     b.follow(cmd, b.root)
     if b.open:
         b.watch({} if every is None else every)
@@ -255,7 +269,7 @@ class _Behind:
     held: {"=name" or "~name": digest}, see `moved`; files: those that count as a whole."""
 
     def __init__(self, root: Path):
-        self.root, self.held, self.lines, self.files, self.seen, self.every, self.names, self.open = root, {}, [], [], set(), set(), set(), False
+        self.root, self.held, self.lines, self.files, self.seen, self.every, self.names, self.open, self.installs, self.hook = root, {}, [], [], set(), set(), set(), False, False, False
 
     @property
     def shown(self) -> str:
@@ -286,16 +300,17 @@ class _Behind:
     def _line(self, f: Path, name: str, said: str, deep: int) -> None:
         """One script of a file that has several, and what it starts."""
         key = f"{self._name(f)} {name}"
-        if key not in self.seen:
-            self.seen.add(key)
+        if (key, self.hook) not in self.seen:
+            self.seen.add((key, self.hook))
+            if "=" + key not in self.held:
+                self.lines.append(f"{name}: {said}" if f.parent == self.root else f"{self._name(f.parent)}/ {name}: {said}")
             self.held["=" + key] = _sum(said)
-            self.lines.append(f"{name}: {said}" if f.parent == self.root else f"{self._name(f.parent)}/ {name}: {said}")
             self.follow(said, f.parent, deep)
 
     def follow(self, text: str, here: Path, deep: int = 0, script: Path | None = None) -> None:
-        if (text, here) in self.seen:
+        if (text, here, self.hook) in self.seen:
             return
-        self.seen.add((text, here))
+        self.seen.add((text, here, self.hook))
         if deep > DEEP:
             self.open = True
             return
@@ -335,6 +350,11 @@ class _Behind:
             behind = [y for t in behind for y in ([t[:2], t[2:]] if re.match(r"-[Cf].", t) else [t])]
         words = {t.partition("=")[0] for t in toks}
         at = Path(os.path.normpath(here / next((b for a, b in zip(behind, behind[1:]) if a in FOLDER), next((t.partition("=")[2] for t in behind if t.partition("=")[0] in FOLDER and "=" in t), "."))))
+        if self.hook and not unknown and (ran in HOOKS_KNOWN or ran == "lefthook" and behind == ["install"]) and not any(
+                os.path.isfile(here / x) for x in (toks[i], *(ran + y for y in ON_WINDOWS))):
+            return
+        if self.installs and not unknown and self._install(toks, i, here, deep):
+            return
         done = False                                       # followed to its end
         if words & MANY or any("*" in t for t in toks):    # every part of the project that has one, every file that is like it
             self.every |= {y for t in toks for y in re.split(r"[\s=]", t) if y} | ({"project.json"} if "nx" in words else set())
@@ -353,11 +373,91 @@ class _Behind:
                 self._line(at / "package.json", k, v, deep)
         if done:
             return
+        if self.hook and not unknown and (ran in NODES or PYTHON.fullmatch(ran)) and behind and (f := Path(os.path.normpath(here / behind[0]))).suffix.lower() in CODE and self._own(f):
+            self._run_files(toks, i, here, deep)           # `"postinstall": "node scripts/post.js"`: that file counts, whole
+            if f in self.seen:
+                return
         self.open = True
         for t in toks:
             if " " in t:                                   # `sh -c "…"`, `concurrently "…" "…"`
                 self.follow(t, here, deep, script)
         self._run_files(toks, i, here, deep)
+
+    def _install(self, toks: list[str], first: int, here: Path, deep: int) -> bool:
+        """`npm ci`, `uv sync` and their like. They start scripts of the project by names of its own and build it by what its files
+        say: those count, in every part of the project that can be installed, with the files that they name. Other scripts of the
+        project count only when that may start them too (`open`). What a file loads in its turn and what the packages do that it
+        gets are not looked at. True: it was one."""
+        ran, behind = _bare(toks[first]), toks[first + 1:]
+        if module := PYTHON.fullmatch(ran) and behind[:1] == ["-m"] and behind[1:]:
+            ran, behind = behind[1], behind[2:]
+        words = [t for i, t in enumerate(behind) if not t.startswith("-") and not (i and behind[i - 1] in FOLDER)]
+        if words[:1] == ["pip"] and ran == "uv":
+            words = words[1:]
+        if ran not in PACKAGES | PY_INSTALLS or (words or [""])[0] not in INSTALLS or not words and ran != "yarn":
+            return False
+        # one of that name in the project itself runs in its place: from the folder it is started in, on Windows also without `./`
+        own = [here / toks[first], *(here / (ran + x) for x in ON_WINDOWS), *((here / f"{ran}.py", here / ran / "__main__.py") if module else ())]
+        own = [f for x in own if self.root in (f := Path(os.path.normpath(x))).parents and self._own(f)]
+        if any([self._whole(f) for f in own]) or any(f in self.seen for f in own):
+            self.open = True
+        self._run_files(toks, first, here, deep)
+        for t in toks[:first]:                             # `npm_config_script_shell=./sh npm ci`
+            self._mentioned(t.partition("=")[2], here)
+        for d, files in _walk(self.root, every=True):
+            if not PARTS.isdisjoint(files):
+                self._part(d, ran in PACKAGES, deep)
+        return True
+
+    def _part(self, d: Path, node: bool, deep: int) -> None:
+        """What an install starts or obeys in one folder of the project."""
+        for f in (*(d / n for n in SETTINGS), *sorted(d.glob(".yarn/releases/*")), *sorted(d.glob(".yarn/plugins/**/*.cjs"))):
+            if self._whole(f) and f.suffix not in CODE:
+                self._mentioned(_text(f), d)
+        if node:
+            for k, v in _used(_scripts(d), sorted(HOOKS | MORE_HOOKS)).items():
+                self.hook, was = True, self.hook
+                self._line(d / "package.json", k, v, deep)
+                self.hook = was
+        f = d / "pyproject.toml"
+        try:
+            said = tomllib.loads(_text(f))
+        except (ValueError, RecursionError):
+            self._whole(f)
+            return
+        # how it is built, not what it depends on nor how it is tested
+        said = {k: v for k, v in said.items() if k not in ("project", "dependency-groups")}
+        if isinstance(said.get("tool"), dict):
+            said["tool"] = {k: v for k, v in said["tool"].items() if k not in NO_BUILD}
+            for k in NO_BUILD_IN.keys() & said["tool"].keys():
+                if isinstance(v := said["tool"][k], dict):
+                    said["tool"][k] = {x: y for x, y in v.items() if x not in NO_BUILD_IN[k]}
+            said["tool"] = {k: v for k, v in said["tool"].items() if v}
+        if said := {k: v for k, v in said.items() if v}:
+            text = json.dumps(said, sort_keys=True, default=str, ensure_ascii=False)
+            self.held[f"={self._name(f)} (how it is built)"] = _sum(text)
+            # where the version is read, those files are the program's own: only one that hatch is told to run counts. (setuptools
+            # runs the one of `attr` when it cannot read the value: said in docs/features.md)
+            tool = {k: dict(v) if isinstance(v, dict) else v for k, v in said["tool"].items()} if isinstance(said.get("tool"), dict) else {}
+            for k, x in (("hatch", "version"), ("setuptools", "dynamic")):
+                if isinstance(tool.get(k), dict) and (k != "hatch" or not isinstance(v := tool[k].get(x), dict) or v.get("source", "regex") == "regex"):
+                    tool[k].pop(x, None)
+            self._mentioned(json.dumps({**said, "tool": tool}, default=str, ensure_ascii=False), d)
+        build = said.get("build-system")
+        build = build if isinstance(build, dict) else {}
+        name = re.split(r"[.:]", str(build.get("build-backend") or ""))[0]
+        for x in build.get("backend-path") or ():          # a builder of its own
+            at = d / str(x)
+            for g in (*sorted(at.glob("*.py")), *(sorted((at / name).rglob("*.py")) if name else ())):
+                self._whole(g)
+
+    def _mentioned(self, text: str, here: Path) -> None:
+        """The script files of the project that a text names, by path or as a Python module."""
+        for t in dict.fromkeys(re.findall(r"[\w./\\@-]+", text)):
+            for x in (t, *(m.replace(".", "/") + ".py" for m in (t, t.rpartition(".")[0]) if m)):          # `tools.build.Build`: a class in one
+                f = Path(os.path.normpath(here / x.replace("\\", "/").lstrip("/")))
+                if (f.suffix.lower() in CODE or not f.suffix and _starts(f)) and self.root in f.parents and self._own(f):
+                    self._whole(f)
 
     @staticmethod
     def _sure(ran: str, behind: list[str], here: Path) -> bool:
@@ -395,14 +495,16 @@ class _Behind:
         todo = (named[:1] + [t for t in named[1:] if t in targets] if just else named) or [t for t in targets if not t.startswith(".")][:1]
         sure = sure and bool(todo) and all(t in targets for t in named)          # with just, it may be a word for the one before it
         while todo:
-            if (f, t := todo.pop(0)) in self.seen:
+            if (f, t := todo.pop(0), self.hook) in self.seen:
                 continue
-            self.seen.add((f, t))
+            again = (f, t, not self.hook) in self.seen
+            self.seen.add((f, t, self.hook))
             if t not in targets:
                 sure = False
                 continue
             lines, needs, does = targets[t]
-            self.lines.append(lines)
+            if not again:
+                self.lines.append(lines)
             todo += needs
             for x in does:
                 self.follow(x.strip().lstrip("@-+"), here, deep)

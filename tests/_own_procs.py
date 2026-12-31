@@ -18,6 +18,12 @@ def is_own(pid, start) -> bool:
     return bool(start) and proc_start(pid) == start if os.name == "nt" else same_process(pid, start)
 
 
+def still_runs(pid, start) -> bool:
+    """Is the process whose `start` was noted still running? Only the start of another process proves that the number was
+    given on; with none noted or readable a number that is in use counts as still the same process."""
+    return same_process(pid, start) and pid_alive(pid)
+
+
 def end_own(pid, start) -> None:
     """End the process with this start and what it started. Off Windows kill_tree reaches a process group by its
     leader's number only: any other process is ended by itself."""

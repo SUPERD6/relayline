@@ -94,6 +94,7 @@ TABLE = {
     ("mcp", "add"): (lambda a: a.apply and _connects(a), lambda a: _connects(a) != "settings"),
     ("mcp", "remove"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
+    ("project", "prepare"): (lambda a: bool(a.command or a.off) and "settings", True),          # it runs by itself from then on
     ("project", "prune"): (lambda a: a.apply and "delete", False),          # these keep a copy or can be undone
     ("project", "close"): (lambda a: a.apply and "delete", False),
     ("archive", None): (lambda a: a.apply and "delete", False),
@@ -101,6 +102,7 @@ TABLE = {
     ("uninstall", None): (lambda a: a.apply and "delete", False),
     ("fresh", None): (lambda a: a.launch and "write", False),               # the same
     ("run", None): (lambda a: "cap" if _over(a) else _said_yes(a), False),
+    ("batch", None): (_yes("approved"), False),
     ("way", None): (lambda a: _over(a) and "cap", False),
     ("q", "add"): (_yes("check"), False),                   # a check typed there runs as given, one from a plan does not
     ("q", "done"): (lambda a: "yes", False),

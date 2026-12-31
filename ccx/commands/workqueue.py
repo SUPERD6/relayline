@@ -15,7 +15,7 @@ from contextvars import copy_context
 from pathlib import Path
 
 from .. import agents, cliparts, decisions, diskroom, firstchange, gitconfig, grants, handdown, handon, holds, jobcost, joblimits, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, testcmd, unattended, verdicts, viewdata, waitcount, \
+    own_files, personcheck, plan_check, prepare, printed, queue as wq, remotemain, resources, same_task, takeover_run, testcmd, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
 from ..assessment import assess, late_problems, not_seen_to_run, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
@@ -933,13 +933,13 @@ def _no_day_money(it: dict, why: str) -> dict:
 
 
 def _no_place(a, p, root: Path) -> dict | None:
-    """Why none of the pieces that would start first can: each needs a worktree, and the folder for those is not there. Like
-    `_none_here`, before a one-time yes is used up."""
+    """Why none of the pieces that would start first can: each needs a worktree, and the folder for those is not there, or
+    the prepare command cannot run in it. Like `_none_here`, before a one-time yes is used up."""
     cfg = load_config(p)
     gate = bool(getattr(a, "gate", False))
     standing = nod.standing(wq.load(root), left_alone(root))
     q = wq.view(wq.with_parents_closed(_marked(a, p, root, standing, gate)), wq.failure_limit(cfg))
-    said = {}
+    said, unready = {}, set()
     for it in q["items"].values() if a.q_cmd == "resume" else ():
         if it["status"] == "doing":                    # as there: a run that has finished is taken first, where it can be looked at
             if not (why := place_away(_copy_of((item_runs(p, root, it) or [{}])[-1], root).get("worktree"))):
@@ -964,14 +964,17 @@ def _no_place(a, p, root: Path) -> dict | None:
         if not it.get("resume") and _writer(it) and _own_copy(it, tree):
             try:
                 place_preview(root)
+                prepare.for_new(p, root)
             except diskroom.NotStarted as e:
                 why = str(e)
+                unready |= {why} if isinstance(e, prepare.NotReady) else set()
             except ValueError:                         # that is said, and counted, where it starts
                 pass
         if not why:
             return None
         said.setdefault(why, []).append(it["id"])
-    return {"refused": "no_folder", "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
+    return {"refused": "not_ready" if unready.issuperset(said) else "no_folder",
+            "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
 
 
 def _limit_line(root: Path, yes, goes_on: bool) -> list[str]:
@@ -1528,7 +1531,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if (isinstance(e, (holds.Held, NotInstalled, NoRungLeft, LimitWrong, diskroom.NotStarted, BranchUnavailable)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
-                     or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
+                     or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists()
+                     or isinstance(e, prepare.NotReady))):          # its run says so itself
             # #1656: a person has to look at the repository first (#1663: or install a program). The piece never
             # started: no failure of it
             why, left = str(e), {}
@@ -1546,11 +1550,14 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 return {**_not_here(it, why, "setting"), **left}
             if isinstance(e, BranchUnavailable):
                 return {**_not_here(it, why, BRANCH), **left}
+            if isinstance(e, prepare.NotAgreed) and preview:         # of the branch or the pieces that this one starts from
+                return {**_not_here(it, why, "prepare"), **left}
             if isinstance(e, NoRungLeft):            # no budget or quota left for it: the pieces for others still run
                 return {**_not_here(it, why, "module" if isinstance(e, ModuleHeld) else "no_quota"), **left,
                         **({"resets_at": e.resets_at} if e.resets_at else {})}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
+                               "not ready" if isinstance(e, prepare.NotReady) else
                                "no folder" if isinstance(e, NoPlace) else "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
         why = cut(f"{type(e).__name__}: {e}", 300)

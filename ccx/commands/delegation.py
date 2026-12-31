@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import (allowlist, alongside, beside, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
-               personcheck, pictures, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
+               personcheck, pictures, plan_check, prepare, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
@@ -35,7 +35,7 @@ from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import BranchUnavailable, branch_has_path, branch_start, canonical, missing_test_paths, place_preview
 from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
-    apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
+    apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota,
     picked_tier,
     resolve, tier_policy)
 from ..plan import NoRungLeft, routing_mode
@@ -356,6 +356,9 @@ def _asker() -> dict:
     return {k: v for k, v in lead.behind().items() if k != "grant"}
 
 
+INSIST = "name who does it, for example --to codex, to delegate anyway (or add --force)"
+
+
 def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
     """The detached half of `ccx run --bg` whose routing says "do it yourself": no sub-agent starts, so nothing
     would ever write the run.json `ccx show <id> --wait` polls, and the lead waited out its whole timeout. Write a
@@ -372,7 +375,7 @@ def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
            "attempts": [], "route": route, "error": advice,
            "ephemeral": True,                       # no session, no spend: not a piece of work in stats or the ui
            "result": {"status": "not_delegated", "summary": advice,
-                      "next_step": "do it yourself, or run it again with --force to delegate anyway"}}
+                      "next_step": "do it yourself, or " + (INSIST if route.get("insist") else "run it again with --force to delegate anyway")}}
     ledger.write_record(p.runs / rid, rec)
 
 
@@ -1044,6 +1047,7 @@ def _run_task(a, admission, held) -> int:
             if named is not None and (before or not copy):
                 raise ValueError(BRANCH_NEEDS)
             place_preview(folder, named, getattr(a, "base", None), branch)
+            prepare.for_new(p, folder)
         except (ValueError, diskroom.NotStarted) as e:
             _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
             raise
@@ -1126,10 +1130,6 @@ def _run_task(a, admission, held) -> int:
     if before:                                   # sized by the whole job, which was given out already
         spec.update(goes_on=True, brief=after.whole(p, before, text), also=bool(beside.second(before)),
                     pictures=spec["pictures"] or bool(pictures.rows_of(before)))
-    if person_named_to(caller, a.to, a.force) and not a.proposal:
-        # with --project or --autonomy it is a manager's dispatch, which keeps small work like a lead's (#172): the
-        # refusal then says so, as the same words outside a listed project do start (#1662)
-        spec["managed_to" if proj or a.autonomy else "person_to"] = True
     if dry_run:
         spec["no_ab"] = True                     # a dry run opens no A/B self-run sample
     # what the person named on the command line: the rung reasons say so (#379); it changes no choice
@@ -1228,11 +1228,11 @@ def _run_task(a, admission, held) -> int:
         _bg_not_delegated(p, a, route, caller)
         ranked = route.get("quota_routing") or {}
         hint = (f"建议自己做或等重置到 {quota.reset_text(ranked.get('resets_at'))}" if ranked.get("all_tight")
-                else "add --force to delegate anyway")
+                else INSIST if route.get("insist") else "add --force to delegate anyway")
         _out({**({"dry_run": True} if dry_run else {}), "delegated": False, "advice": route.get("advice"),
               "route": route, "hint": hint})
         human_tail([f"Not delegated: {route.get('advice')}", "Cost: $0 (nothing ran)",
-                    hint if ranked.get("all_tight") else "Next: do it yourself, or add --force to delegate anyway"])
+                    hint if ranked.get("all_tight") else f"Next: do it yourself, or {hint}"])
         return 0
     if route.get("cheaper_self"):
         print(f"ccx: {route['cheaper_self']}", file=sys.stderr, flush=True)
@@ -1412,7 +1412,8 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
           **({"max_usd_unpriced": unpriced} if unpriced else {}),
           **({"max_usd_late": late} if late else {}),          # #1616: with a cap and a CLI that reports only at its end
           **({"pushing": pushing} if (pushing := remotemain.told(Path(req.cwd)) if req.mode == "write" else None) else {}),
-          **({"worktree": place_preview(req.cwd, req.branch_name, req.worktree_base, req.branch_preview)}
+          **({"worktree": {**place_preview(req.cwd, req.branch_name, req.worktree_base, req.branch_preview),
+                           **({"prepare": x["cmd"]} if (x := prepare.agreed(paths(), req.cwd)) else {})}}
              if req.worktree and req.mode == "write" and not req.resume_run else {}),
           "route": _shown_route(route),
           "hint": "nothing ran; run the same command without --dry-run to delegate it"})
@@ -2190,6 +2191,29 @@ def cmd_stop(a) -> int:
     return 0 if out.get("stopped") or out.get("requested") else 2
 
 
+def _batch_waits(p, cfg: dict, a, reqs: list, text: str) -> dict | None:
+    """What to answer instead of starting, when a folder of the plan is at level L0: the rule of a plain `ccx run` there,
+    for work that only reads too. One yes is for the whole plan, so none of it starts before: run again with `--approved`,
+    it would do the rest twice."""
+    from .. import autonomy
+    levels = {f: autonomy.plain_l0(p, cfg, f) for f in dict.fromkeys(str(r.cwd.resolve()) for r in reqs)}
+    if not any(levels.values()):
+        return None
+    if a.approved:
+        a.grant, a.bg, cwd = None, False, str(canonical(Path.cwd()))
+        return dispatch_grant(p, a, {"kind": "cli_dispatch", "project": cwd, "executor": "batch", "payload": {
+            "command": "batch", "cwd": cwd, "folders": list(levels), "caller": a.caller, "lanes": a.lanes, "merge": a.merge,
+            "plan_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}})
+    wait = [r for r in reqs if levels[str(r.cwd.resolve())]]
+    stop = autonomy.gate(levels[str(wait[0].cwd.resolve())], "write", False, {"tasks": [
+        {k: v for k, v in (("id", r.label), ("to", r.to), ("model", r.model), ("effort", r.effort), ("mode", r.mode),
+                           ("check", r.check), ("cwd", str(r.cwd))) if v} for r in wait]})
+    if len(wait) < len(reqs):
+        stop["why"] += (f". Nothing of this plan was started: {len(wait)} of its {len(reqs)} tasks wait for that yes. To start the "
+                        "others now, take them out of this plan and put them in one of their own")
+    return stop
+
+
 def cmd_batch(a) -> int:
     """plan.json: {"tasks":[{"id", "brief", "to"?, "mode"?, "cwd"?, "worktree"?, "from_branch"?, "tier"? | "model"+"effort"? |
     rubric keys ("files","coupling","clarity","risk","novelty")?, "minutes"?, "task"?, "step"?, "check"?,
@@ -2202,7 +2226,8 @@ def cmd_batch(a) -> int:
     if _refused_off(p, cfg, a, "ccx batch"):
         return 0
     with user_file(a.plan, "ccx batch"):
-        plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+        text = Path(a.plan).read_text(encoding="utf-8")
+        plan = json.loads(text)
     caller = _caller(a.caller)
     tasks = plan["tasks"]
     previews = {}
@@ -2310,8 +2335,11 @@ def cmd_batch(a) -> int:
             continue
         older += _not_considered(route)
         if kw is None:
-            skipped.append({"id": t.get("id"), "advice": route.get("advice")})
+            skipped.append({"id": t.get("id"), "advice": route.get("advice"),
+                            **({"hint": 'name who does it in the plan ("to": "codex", for example) to delegate anyway'} if route.get("insist") else {})})
             continue
+        if route.get("cheaper_self"):
+            print(f"ccx: {t.get('id')}: {route['cheaper_self']}", file=sys.stderr, flush=True)
         # a plan file's check is data: it runs only a command check.plan_commands lists (ccx/plan_check.py)
         check, not_run = plan_check.resolve(t.get("check"), cfg)
         r = Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
@@ -2349,6 +2377,13 @@ def cmd_batch(a) -> int:
         names[id(r)] = same_task.key_of(t, r.cwd), t.get("id") or f"#{i}"
         req_tasks.append(t)
         reqs.append(r)
+    use_merge, why = merge.choose(getattr(a, "merge", None), getattr(a, "lanes", None), cfg)
+    if why:
+        _out({"error": why})
+        return 2
+    if stop := _batch_waits(p, cfg, a, reqs, text):
+        _out({**stop, **({"do_yourself": skipped} if skipped else {})})
+        return 0
     absent = _absent(skipped)                    # asked for and not run: exit 2 as before, also when the rest went well
     done_once = {t.get("id") or f"#{i}": twins[i] for i, t in enumerate(tasks) if i in twins}
     extra = {"done_before": before, **({"done_once": {"ids": done_once, "why": TWINS_WHY}} if twins else {}),
@@ -2366,10 +2401,6 @@ def cmd_batch(a) -> int:
         extra["not_considered"] = "; ".join(dict.fromkeys(older))
     threads = int(cfg["defaults"].get("max_parallel", 3))
     n = lanes.width(getattr(a, "lanes", None), cfg)
-    use_merge, why = merge.choose(getattr(a, "merge", None), getattr(a, "lanes", None), cfg)
-    if why:
-        _out({"error": why})
-        return 2
     if use_merge:
         return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, halted, given, run_as)
     if n:
@@ -2590,8 +2621,7 @@ def _route_summary(out: dict) -> list[str]:
     if out.get("quota_note"):
         why = "; ".join(x for x in (why, out["quota_note"]) if x)
     if tier == "T0":
-        nxt = ("do it yourself (a lead's `ccx run` refuses it; from your terminal, `ccx run --to <agent>` still "
-               "delegates it, on the cheapest rung)")
+        nxt = "do it yourself (`ccx run` turns it back; with `--to <agent>` it is delegated, on the cheapest rung)"
     else:
         nxt = f"ccx run --tier {tier} --brief-file FILE"
     return ([f"Tier: {tier} ({label})" + (f": {why}" if why else "")] + ([out["auto_note"]] if out.get("auto_note")
@@ -3302,6 +3332,8 @@ def register(sub) -> None:
                    "gets one follow-up, then a run of its own (default: [merge] default, off)")
     b.add_argument("--no-merge", dest="merge", action="store_const", const=0, help="off, whatever [merge] default says")
     b.add_argument("--force", action="store_true", help="delegate even with routing.mode off")
+    b.add_argument("--approved", action="store_true", help="the person said yes to this plan (passes the stop of a folder at "
+                   "autonomy level L0)")
     b.set_defaults(fn=cmd_batch)
     ro = sub.add_parser("route", help="which agent/model/effort for a task (rubric -> task-routing)",
                         epilog="See also `ccx propose`: the same estimate, but it needs --lead and the rubric or "

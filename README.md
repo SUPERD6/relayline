@@ -76,8 +76,8 @@ prints each change and makes it, backing up every changed file first.
 and leaves the program and your hub data in place.
 
 The last line of that block is a read-only first try: Codex reads the `README.md` in your current folder and answers in three lines, on the cheapest model. Run it inside a git project that has its own `README.md` and no unstaged edits to it; elsewhere the `--check` fails, or passes while Codex summarises a file that is not there. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
-From your own terminal (no Claude Code or Codex session around ccx), `--to` delegates even a task that scores as very small, with one stderr line that doing it yourself is cheaper (a larger task gets no such line; with `--project` or `--autonomy` it is a manager's dispatch, and a task that small is turned back, unless you also name the model, the provider or a tier above T0);
-when a lead session calls ccx (an agent's subprocess counts), a task that small is still turned back to it: `delegated: false` in the JSON on stdout, nothing on stderr.
+`--to` delegates even a task that scores as very small, whoever calls ccx, with one stderr line that doing it yourself is cheaper (a larger task gets no such line).
+Without `--to`, a task that small is turned back: `delegated: false` in the JSON on stdout, with how to give it out all the same.
 The hub `ccx setup` asks about is one folder of your own for shared memory, skills and the record of every run.
 
 No pipx? `python -m pip install relayline` does the same (if your system Python refuses to install packages, use a
@@ -160,8 +160,8 @@ ccx run --to codex --brief-file task.md
   change in is not one of them. Do not run `ccx undo --apply` on the same run twice at the same time: both would pick
   the same folder for their copies.
 - `--worktree` runs a piece on its own branch: nothing touches yours until it is merged.
-- Autonomy, per project (`ccx autonomy set`; it gates a project's dispatches, `ccx run --project` / `--autonomy`, not a
-  plain `ccx run`): **L0** only proposes; **L1** (the default) runs read-only work and stops
+- Autonomy, per project (`ccx autonomy set`; it gates a project's dispatches, `ccx run --project` / `--autonomy`; a plain
+  `ccx run`, `ccx batch` and `ccx q run` stop at L0 too, and don't look at L1): **L0** only proposes: each of these waits for your yes, reading work too; **L1** (the default) runs read-only work and stops
   before anything that may edit files; **L2** also edits, and (only with `--auto-merge on`) may merge a small, checked, reviewed
   worktree branch locally. Auto-merge skips protected branches such as `main`, `master` and `release/*` and does not push.
 - **Merging into main.** Permission to edit does not authorize the sub-agent to push to the remote main branch.
