@@ -189,10 +189,10 @@ class TestRuns(Env):
         assert "旧的提示" in roles.receipt({"role": "build", "rung": "codex:x:high", "role_check_notice": "旧的提示"})
 
 
-YES = ["run --approved x", "run --autonomy L2 x", "run --proposal p1 x", "run --rules-ok x", "q run --approved",
+YES = ["run --approved x", "run --autonomy L2 x", "run --proposal p1 x", "run --rules-ok x", "q run --approved", "batch plan.json --approved",
        "q resume --approved", "q done q1 --ok 1", "q decide q1.1 --answer yes", "q add x --check true",
        "verify r1 --ok 1", "verify r1 --dismiss", "verify --sample 3", "held --ok"]
-NOT = ["run x", "run --mode read x", "resume r1 --brief more", "q run", "q ls", "q add x", "verify r1 --ok 0", "verify --list",
+NOT = ["run x", "batch plan.json", "run --mode read x", "resume r1 --brief more", "q run", "q ls", "q add x", "verify r1 --ok 0", "verify --list",
        "verify --sweep", "verify --sample 3 --list", "held", "roles", "stats", "show r1"]
 
 

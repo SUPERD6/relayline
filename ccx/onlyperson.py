@@ -102,6 +102,7 @@ TABLE = {
     ("uninstall", None): (lambda a: a.apply and "delete", False),
     ("fresh", None): (lambda a: a.launch and "write", False),               # the same
     ("run", None): (lambda a: "cap" if _over(a) else _said_yes(a), False),
+    ("batch", None): (_yes("approved"), False),
     ("way", None): (lambda a: _over(a) and "cap", False),
     ("q", "add"): (_yes("check"), False),                   # a check typed there runs as given, one from a plan does not
     ("q", "done"): (lambda a: "yes", False),
