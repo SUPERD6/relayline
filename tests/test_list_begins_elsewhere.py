@@ -1,9 +1,11 @@
 """A list with a standing yes: a piece that names a tool whose plan is nearly used up begins on another one, as it would go on
 there had the limit come while it was at work; and `ccx q ls` says which limit it waits for when nobody else can (fakes only)."""
 
+import json
+import time
 from unittest import mock
 
-from ccx import delegate, ledger, quotaprobe
+from ccx import delegate, ledger, nod, queue as wq, quotaprobe
 from ccx.commands import workqueue
 from ccx.config import load_config, paths
 from ccx.plan import NoRungLeft
@@ -89,6 +91,17 @@ class TestBeginsElsewhere(NodEnv):
         self.assertEqual(self.asked("one"), [])
         said = self.ccx("q", "ls").stdout.split("waits for a usage limit")[1]
         self.assertRegex(said, r"claude.* met a usage limit.*codex: not started")
+
+    def test_two_limits_met_at_work_are_both_named(self):
+        self.piece()
+        self.q("nod")
+        p, cfg = paths(), load_config(paths())
+        yes = nod.standing(wq.load(self.work))
+        before = nod.begins(p, self.work, cfg, yes, False)
+        for tool in "codex", "claude":
+            yes.limited({"to": tool}, {"kind": "quota", "resets_at": time.time() + 3600, "ask": f"{tool} met a usage limit"}, True, True)
+        said = nod.ends(p, self.work, cfg, yes, before, yes.stop())
+        self.assertIn("codex met a usage limit; claude met a usage limit", json.dumps(said))
 
     def test_a_tool_that_is_not_signed_in_is_not_said_to_be_at_a_limit(self):
         rec = {"run_id": "r", "kind": "auth", "attempts": [{"agent": "claude", "kind": "quota", "retry_after": 9.0}, {"agent": "codex", "kind": "auth"}]}
