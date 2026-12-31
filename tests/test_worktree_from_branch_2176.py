@@ -1,5 +1,6 @@
 """#2176: start elsewhere without switching the person's checkout. Local Git and fake CLIs only."""
 import json
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -426,6 +427,8 @@ run_cli({str(root / "ccx.py")!r})
         assert "without the uncommitted changes in" in r.stderr and first in r.stderr, r.stderr
         note = self.rec(json.loads(r.stdout)["run_id"])["base_note"]
         assert "commit them there first" in note and Path(self.rec(first)["cwd"]).name in note
+        self.q("add", "edit inherited.txt", "--to", "codex", "--mode", "write", "--from-branch", f"ccx/{first}")
+        assert "commit them there first" in self.q("run", "--from", "user")["results"][0]["base"]
 
     def test_going_on_from_a_run_with_another_start_is_refused(self):
         first = self.rec(self.j("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off",
@@ -438,6 +441,10 @@ run_cli({str(root / "ccx.py")!r})
         for name, kw in (("work", {}), ("team/next", {}), ("topic/next", {"branch_preview": {"base_sha": self.original}})):
             with pytest.raises(ValueError, match="started somewhere else"):
                 fits(name, **kw)
+        with pytest.raises(ValueError, match="started somewhere else"):          # and the run itself asks
+            with mock.patch.dict(os.environ, self.env):
+                delegate.run(Request(brief="x", to="codex", mode="write", worktree=True, from_branch="work", resume_run=first["run_id"],
+                                     cwd=Path(first["cwd"])), Paths(self.hub))
 
     def test_missing_start_is_not_treated_as_head(self):
         for sha in (None, "HEAD"):

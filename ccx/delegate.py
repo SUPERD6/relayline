@@ -1957,7 +1957,8 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None) -> tuple[Path,
 
 
 def _from_branch_fits(req: Request, p: Paths, prev: dict | None) -> None:
-    """A named start that would not be the one this run has is refused, not left out."""
+    """A named start that would not be the one this run has is refused, not left out. Where the records do not say what that
+    is, the run goes on; a merge refuses it then."""
     if (name := req.from_branch) is None:
         return
     if req.mode != "write" or not req.worktree or req.worktree_base is not None:

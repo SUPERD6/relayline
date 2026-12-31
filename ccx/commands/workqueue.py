@@ -1408,6 +1408,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if fields.get("worktree"):
             out.update(worktree=fields["worktree"], branch=fields.get("branch"))
             out.update({k: res[k] for k in ("worktree_base", "base_ref", "base_sha") if k in res})
+            if res.get("base_ref") and res.get("base"):          # what is not in the named branch
+                out["base"] = res["base"]
             if sha:
                 out["commit"] = sha
             out.update(lanes.commit_said(rec))
@@ -2284,7 +2286,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                        "it (normal for work that only tidies). Look at the change, then " +
                        ", ".join(" then ".join(f"`{x}`" for x in wq.how_to_take(q["items"][i])) for i in missed))
     if gone := [r["id"] for r in out["results"] if r.get("refused") == BRANCH]:
-        actions.append(f"{', '.join(gone)}: no start without its branch (see `skipped`): put that branch back, or add the piece again with another one")
+        actions.append(f"{', '.join(gone)}: no start without its branch (see `skipped`): put that branch back, or add the piece again with another one and "
+                       "close this one (`ccx q done ID --ok 0`)")
     if out.get("next"):
         actions.append(out["next"])
     if again:                            # what waits on a part of a split piece is not in `waiting`
