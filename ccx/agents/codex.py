@@ -592,5 +592,8 @@ ADAPTER = Adapter(
     services=("https://chatgpt.com", "https://api.openai.com"),
     label="Codex", long_wait={"tool_timeout_sec": 660},        # 60 without it (docs, 2026-12-22)
     login_files=("auth.json",), login_how=("codex login",),
+    install_how=("curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+                 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"',
+                 "https://github.com/openai/codex"),              # its README, read 2026-12-31
     lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
 )

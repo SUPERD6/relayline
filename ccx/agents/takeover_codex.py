@@ -37,8 +37,8 @@ _WORK = (b'"function_call"', b'"custom_tool_call"', b'"local_shell_call"', b'"ex
          b'"CommandExecution"', b'"FileChange"')
 
 
-def _files(home: Path, now: float) -> list[tuple[float, int, Path]]:
-    """Sessions written in the last MAX_AGE_S, newest first, from the date folders of the last FOLDER_DAYS days."""
+def _files(home: Path, now: float, since: float | None = None) -> list[tuple[float, int, Path]]:
+    """Sessions written in the last MAX_AGE_S (or after `since`), newest first, from the date folders of the last FOLDER_DAYS days."""
     base = home / "sessions"
     first = date.fromtimestamp(now) - timedelta(days=FOLDER_DAYS)
     folders = [base]                                   # a flat layout: files right under sessions/
@@ -54,7 +54,7 @@ def _files(home: Path, now: float) -> list[tuple[float, int, Path]]:
                         folders.append(d)
                 except ValueError:
                     continue
-    return tk.recent_files((e for d in folders for e in tk.jsonl_entries(d)), "rollout-", now)
+    return tk.recent_files((e for d in folders for e in tk.jsonl_entries(d)), "rollout-", now, since)
 
 
 def _first(f: Path) -> dict:
@@ -93,11 +93,11 @@ def _main(f: Path, here) -> tuple[str, str] | None:
     return str(meta.get("id") or meta.get("session_id") or ""), opened
 
 
-def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every=False):
+def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every=False, since=None):
     from ..config import codex_home
     from ..transcript import _resolved
     here = {_resolved(x): x for x in (*above, *folders)}
-    for mtime, size, f in _files(codex_home(), time.time())[:None if every else MAX_HEADERS]:
+    for mtime, size, f in _files(codex_home(), time.time(), since)[:None if every or since is not None else MAX_HEADERS]:
         tk.check(deadline)
         got = _main(f, here)
         if got is not None and got[0] not in skip:

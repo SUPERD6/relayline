@@ -92,6 +92,9 @@ class Adapter:
     login_env: tuple = ()             # read only when login_files is (): a variable set here means logged in
     login_how: tuple = ()             # how a person logs in: (command,) or (command, what to do inside it);
                                       # () = hints name the program alone
+    install_how: tuple = ()           # how a person installs it, word for word from its maker's page: (command on Linux
+                                      # and macOS, command in Windows PowerShell, that page). ccx shows it and never
+                                      # runs it; () = ccx knows no command
     lead_env: tuple = ()              # variables it sets for the commands it runs: ccx then takes it as the lead
                                       # (checked from the end of agents.NAMES); () = never recognised as the lead
     session_env: tuple = ()           # the variable(s) holding its current conversation id; () = none read

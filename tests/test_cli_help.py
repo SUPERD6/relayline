@@ -211,6 +211,11 @@ def test_unknown_options_and_stray_words_still_exit_2(argv, capsys):
     (["run", "--check", "pytest", "tests/x.py"], "tests/x.py"),      # argparse itself would make it the brief
     (["run", "do", "--check=pytest", "it"], "it"),
     (["run", "do", "--label", "a", "b"], "b"),
+    # #2163: Python 3.13 puts the word into the brief of `resume` by itself, 3.11 and 3.12 leave it over
+    (["resume", "R", "--reviewer", "claude", "more"], "more"),
+    (["resume", "R", "--reviewer=claude", "more"], "more"),
+    (["resume", "R", "--model", "a", "b"], "b"),
+    (["resume", "R", "--check", "X", "more"], "more"),
 ])
 def test_a_bare_word_after_a_one_value_option_exits_2(argv, word, capsys):
     with pytest.raises(SystemExit) as e:
@@ -218,6 +223,55 @@ def test_a_bare_word_after_a_one_value_option_exits_2(argv, word, capsys):
     assert e.value.code == 2
     err = capsys.readouterr().err
     assert repr(word) in err and "Quote a value of several words" in err
+
+
+@pytest.mark.parametrize("argv, brief", [
+    (["resume", "R", "--reviewer", "claude", "fix it"], ["fix it"]),
+    (["resume", "R", "more", "--reviewer", "claude"], ["more"]),
+    (["resume", "R", "--reviewer", "claude"], []),
+    (["resume", "R", "--effort", "low", "-"], ["-"]),
+    (["resume", "R", "--check", "-x --y", "fix it"], ["fix it"]),            # an option's own value may look like one
+    (["resume", "R", "--reviewer", "claude", "- fix it"], ["- fix it"]),
+    (["resume", "R", "--reviewer", "claude", "--", "-x", "it"], ["-x", "it"]),
+    (["run", "--provider", "deepseek", "x"], ["x"]),
+])
+def test_a_quoted_brief_or_one_before_the_options_is_still_taken(argv, brief):
+    assert cli.parse(argv).brief == brief
+
+
+@pytest.mark.parametrize("argv, words", [
+    (["reply", "1", "--from", "deepseek", "hi there"], ["hi there"]),
+    (["reply", "1", "hi there", "--from", "deepseek"], ["hi there"]),
+    (["reply", "1", "--from", "deepseek", "- done"], ["- done"]),         # a list, as DeepSeek likes to answer
+    (["reply", "1", "--from", "deepseek", "-"], ["-"]),                   # stdin
+    (["reply", "1", "--from", "deepseek", "--", "-hi", "--there"], ["-hi", "--there"]),
+    (["reply", "1", "one", "--from", "deepseek", "two"], ["one", "two"]),
+    (["reply", "1", "--from", "deepseek", "one", "--cwd", "X", "two"], ["one", "two"]),
+    (["reply", "1", "--from", "deepseek"], []),                           # then it is read from stdin
+])
+def test_a_reply_may_stand_on_either_side_of_its_options(argv, words):
+    a = cli.parse(argv)                               # #1851: 3.11 and 3.12 refused the first one
+    assert (a.id, a.from_, a.message) == (1, "deepseek", words)
+
+
+@pytest.mark.parametrize("argv", [["reply", "1", "--form", "deepseek", "hi"], ["reply", "1", "hi", "--form=deepseek"],
+                                  ["reply", "1", "--from", "deepseek", "--bogus", "--", "hi"], ["resume", "R", "--bogus", "- done"],
+                                  ["run", "do it", "--to", "codex", "--chek=make test"],
+                                  ["run", "do it", "--to", "codex", "--check:pytest"], ["run", "do it", "--to", "codex", "--max-usd:5"],
+                                  ["run", "do it", "--to", "codex", "--check make test"], ["run", "do it", "--to", "codex", "---check"],
+                                  ["resume", "R", "--effort", "low", "--chek=make test"], ["resume", "R", "--effort", "low", "--check make test"],
+                                  ["reply", "1", "--from", "deepseek", "--form=hi there"]])
+def test_words_after_the_options_do_not_hide_a_mistyped_one(argv):
+    with pytest.raises(SystemExit) as e:
+        cli.parse(argv)
+    assert e.value.code == 2
+
+
+def test_intake_takes_its_words_on_either_side_too():
+    for argv in (["intake", "done", "1", "--pr", "5", "it is done"], ["intake", "done", "1", "it is done", "--pr", "5"]):
+        a = cli.parse(argv)
+        assert (a.number, a.result, a.pr) == (1, ["it is done"], "5")
+    assert cli.parse(["intake", "ask", "1", "go ahead?"]).question == ["go ahead?"]        # it has no options
 
 
 @pytest.mark.parametrize("spec", ["2", "off", "auto"])
@@ -238,3 +292,4 @@ def test_a_mistyped_option_exits_2_as_a_real_process():
     r = subprocess.run([sys.executable, str(ccx), "resume", "R", "--chek", "X", "fix"], capture_output=True,
                        text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 2 and "unrecognized arguments: --chek" in r.stderr
+    assert "a text that starts with '-' goes last, after a bare --" in r.stderr

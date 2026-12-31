@@ -6,7 +6,7 @@ import json
 import re
 import os
 import sys
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 
 from . import memory, printed
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
@@ -21,6 +21,11 @@ def _absent(agent: str) -> str:
     """State of a wiring row that is not there: `missing` (sync adds it), or `skipped` when the tool is not installed:
     sync writes nothing for it (#691), so the summary must not send the person to `ccx sync` for it."""
     return "missing" if find_bin(agent) else "skipped"
+
+
+def _wrong_bin(agent: str) -> str:
+    from .agents import wrong_bin
+    return f" (CCX_{agent.upper()}_BIN says {said}: no such program)" if (said := wrong_bin(agent)) else ""
 
 
 HUB_FORMAT = 2   # bump when the hub's on-disk layout changes; `ccx init` migrates
@@ -85,14 +90,21 @@ def auto_takers(p: Paths) -> tuple[list[str], dict[str, str]]:
     return [get(a).display() for a in picked], unpicked
 
 
-def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
+def summary_lines(rows: list[tuple[str, str, str]], needed: str | None = None) -> list[str]:
     """What to do, blocking items first: a missing official CLI (install it), a CLI that is not logged in (its login
-    command), a hub that is not set up (`ccx init`), then the wiring `ccx sync` adds. A new user read only the last line, which named sync alone."""
-    todo = []
+    command), a hub that is not set up (`ccx init`), then the wiring `ccx sync` adds. A new user read only the last line, which named sync alone.
+    `needed`: a tool that no other can stand in for (--codex-lead)."""
+    from .agents import get_it
+    todo, absent = [f"repair {name}: its row says what is wrong. Without it the limits you set there are gone too (spending, "
+                     "which models may run), so do not just delete it" for name, state, _ in rows
+                    if state == "FAIL" and name in ("tiers.toml", "settings.toml")], []
     for name, state, detail in rows:
-        if state == "FAIL" and name.endswith(" CLI") and detail == "not on PATH":
+        if state == "FAIL" and name.endswith(" CLI") and detail.startswith("not on PATH"):
             agent = name.split()[0]
-            todo.append(f"install the {agent} CLI (or set CCX_{agent.upper()}_BIN), then run `ccx doctor` again")
+            absent.append(agent)
+    for agent in absent:
+        it = f"the {agent} CLI" + (f" (one of the {len(absent)} is enough)" if len(absent) > 1 and not needed else "")
+        todo.append(f"{get_it(agent, it)}; then run `ccx doctor` again")
     for name, state, detail in rows:
         if state == "WARN" and name.endswith(" for --to auto"):
             todo.append(f"or use what is installed: {detail}")
@@ -536,7 +548,32 @@ def shown_rows(rows: list[tuple[str, str, str]], verbose: bool) -> list[tuple[st
 
 def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     """The table and what to do. codex_lead: the 'Codex as lead' row in full (else a WARN there is one info line).
-    verbose: also the INTERNAL_ROWS that are ok."""
+    verbose: also the INTERNAL_ROWS that are ok. A settings file nobody can read gets a row, and the others are worked out
+    without it (#2151)."""
+    from .config import display_snapshot
+    unread: list[Path] = []
+    try:
+        without = load_config(p, unread=unread)
+    except (OSError, ValueError):
+        without = None                         # not one of the two files a person writes: _doctor's own row says so
+    with display_snapshot(p, without) if unread and without is not None else nullcontext():
+        return _doctor(p, unread, codex_lead, verbose)
+
+
+def _unreadable(f: Path) -> str:
+    import tomllib
+    from .config import toml_problem
+    try:
+        with open(f, "rb") as fh:
+            tomllib.load(fh)
+    except tomllib.TOMLDecodeError as e:
+        return toml_problem(f, e)
+    except (OSError, ValueError) as e:
+        return f"{f} cannot be read: {e}"
+    return f"{f} could not be read a moment ago"
+
+
+def _doctor(p: Paths, unread: list[Path], codex_lead: bool, verbose: bool) -> bool:
     rows: list[tuple[str, str, str]] = []
 
     def add(name, state, detail=""):
@@ -545,7 +582,11 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     add("python", "ok" if sys.version_info >= (3, 11) else "FAIL", sys.version.split()[0])
     try:
         cfg = load_config(p)
-        add("tiers.toml", "ok")
+        for broken in unread:
+            add(broken.name, "FAIL", f"{_unreadable(broken)}. ccx starts no AI until it is repaired. The other rows are "
+                                     "worked out without it: where they show a setting, it is not yours from this file")
+        if p.user_tiers not in unread:
+            add("tiers.toml", "ok")
         from . import takeover_run
         if bad := takeover_run.wrong(cfg):
             add("defaults.crash_fallback", "WARN", bad)
@@ -582,7 +623,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         lay = None
         add("hub layout", "FAIL", str(e))
 
-    from .agents import all_adapters, can_ask, program, self_checks
+    from .agents import all_adapters, can_ask, get_it, program, self_checks, wrong_bin
     from .selfcheck import line as selfcheck_line
     workers, unpicked = auto_takers(p)
     # ccx needs one installed tool `--to auto` can pick by itself (#1199; the same question auto_pool asks). With none,
@@ -594,10 +635,12 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         agent, official = ad.name, ad.support == "official"
         if not find_bin(agent):
             if official and (not workers or agent == needed):   # expected when nothing else is picked by itself
-                add(f"{agent} CLI", "FAIL", "not on PATH")
+                add(f"{agent} CLI", "FAIL", "not on PATH" + _wrong_bin(agent))
             elif official:
-                add(f"{agent} CLI (optional)", "info", f"not on PATH; not needed while {', '.join(workers)} can "
-                    "take the work (install it to use it too)")
+                add(f"{agent} CLI (optional)", "info", f"not on PATH{_wrong_bin(agent)}; not needed while "
+                    f"{', '.join(workers)} can take the work. To use it too: {get_it(agent)}")
+            elif wrong_bin(agent):
+                add(f"{agent} CLI (optional)", "WARN", f"not found: {get_it(agent)}")
             continue
         got = ask_cli(agent, _run)                 # the tool's own answers, kept for routing and `ccx agents --now`
         remember(p, agent, got)
@@ -651,7 +694,9 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     if lay is not None:
         add("hub layout", "ok", f"snapshot={lay['snapshot']} ({lay['snapshot_mode']})"
             + (f", external sync: {lay['external_sync']}" if lay.get("external_sync") else ""))
-    if row := go_on_row(p):
+    if unread:                             # its advice would write a setting over the one nobody can read
+        add("goes on by itself", "Unknown", "a settings file cannot be read, so whether it is switched on is not known")
+    elif row := go_on_row(p):
         add("goes on by itself", *row)
     if row := day_money_row(p):
         add("daily limits", *row)
@@ -732,7 +777,9 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         if tool in plugged:
             add(f"{tool} has {skill}", "ok", f"from the relayline plugin ({PLUGIN}:{skill})")
         else:
-            add(f"{tool} has {skill}", "ok" if (d / skill / "SKILL.md").exists() else "missing", str(d))
+            # as sync decides it: the tool's own folder alone is enough (its desktop app, an IDE plugin)
+            state = "ok" if (d / skill / "SKILL.md").exists() else "missing" if d.parent.is_dir() else _absent(tool)
+            add(f"{tool} has {skill}", state, str(d))
 
     show = shown_rows(rows, verbose)
     w = max(len(r[0]) for r in show)
@@ -741,7 +788,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     if len(show) < len(rows):
         print(f"({len(rows) - len(show)} internal checks ok; `ccx doctor --verbose` shows them)")
     bad = [r for r in rows if r[1] in ("FAIL",)]
-    for x in summary_lines(rows):
+    for x in summary_lines(rows, needed):
         print(x)
     return not bad
 

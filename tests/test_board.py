@@ -33,6 +33,13 @@ class TestBoard(AdapterEnv):
         self.assertIn("nothing new", self.read(CLAUDE))                   # not shown to its writer
         self.assertIn("parse()", self.read(CODEX, "--thread", e["thread"]))
 
+    def test_a_reply_is_delivered_once_whatever_side_its_text_stands_on(self):
+        for words in (["--from", "deepseek", "hi there"], ["hi there", "--from", "deepseek"]):
+            e = self.j("say", "--to", "deepseek", "a question", env=CLAUDE)["posted"]
+            self.j("reply", str(e["id"]), *words)
+            got = [x for x in board.entries(self.work) if x.get("reply_to") == e["id"]]
+            self.assertEqual([(x["from"], x["to"], x["text"]) for x in got], [("deepseek", "claude:c1", "hi there")])
+
     def test_to_all_and_reply(self):
         e = self.say(CLAUDE, "--to", "all", "ask both")["posted"]
         self.assertIn("ask both", self.read(CODEX))
