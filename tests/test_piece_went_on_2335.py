@@ -104,6 +104,36 @@ class TestWentOn(Writes):
         self.verify(rid)
         self.follows(rid)
 
+    def waits_for(self, new):
+        """#2322: the yes was not to what the piece is now, so with the gate nothing that builds on it starts."""
+        q = wq.judged(self.p, wq.load(self.work))
+        self.assertEqual((q["items"]["q1"]["verdict"], q["items"]["q1"]["newer_run"], wq.ready(q, gate=True)), (True, new, []))
+        self.assertIn(f"ccx verify {new} --ok 1", self.ccx("q", "ls").stdout.splitlines()[0])
+
+    def test_a_yes_to_the_piece_is_not_one_to_a_run_nobody_looked_at(self):
+        rid = self.goes_on()
+        said = json.loads(self.ccx("q", "done", "q1", "--ok", "1", "--note", "looked").stdout)
+        self.assertIn(rid, said["not_looked_at"]["why"])
+        self.waits_for(rid)
+        self.verify(rid)
+        self.follows(rid)
+
+    def test_what_went_on_after_the_yes_is_looked_at_too(self):
+        seen = self.goes_on()
+        self.verify(seen)
+        new = self.goes_on(after=seen)
+        self.waits_for(new)
+        self.assertIn(new, self.verify(seen)["not_looked_at"]["why"])          # the same yes again changes nothing
+        self.waits_for(new)
+        self.verify(new)
+        self.follows(new)
+
+    def test_a_yes_reaches_it_from_a_run_under_another_label(self):
+        rid = self.goes_on("--label", "by-hand")
+        self.still_waits()
+        self.verify(rid)
+        self.follows(rid)
+
     def test_a_used_up_cap_is_raised_in_every_line(self):
         f = self.p.runs / self.first / "run.json"
         f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "max_usd_cap": 1.0, "cap_chain": {"usd": 1.0}}), encoding="utf-8")
