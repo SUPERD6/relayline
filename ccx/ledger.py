@@ -550,6 +550,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     if refused := {a["agent"]: a["login_refused"] for a in atts if a.get("agent") and is_finite_num(a.get("login_refused")) and a["login_refused"] is not True}:
         slim["login_refused"] = refused       # when, also of one that another agent went on for (ccx/available.py)
     slim["status"] = (record.get("result") or {}).get("status", "error")
+    if record.get("plain_reply"):             # #2177: its "partial" is ccx's own word for "not verified"
+        slim["plain_reply"] = True
     slim["usage"] = sum_usage(atts)
     u4: dict[str, int] = {}
     for a in atts:

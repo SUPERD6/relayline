@@ -323,6 +323,8 @@ def receipt_headline(res: dict) -> str:
     if res.get("kind") == "main_moved":            # the work may be right: the person looks
         return "MAIN_MOVED"
     status = receipt_status(res)
+    if status == "partial" and res.get("plain_reply"):
+        return "UNVERIFIED" if res.get("ok") else "FAILED"
     if status not in ("partial", "blocked", "failed", "stopped", "running") and said.get("execution") == "running":
         status = "running"
     if status in ("partial", "blocked", "failed", "stopped", "running"):
