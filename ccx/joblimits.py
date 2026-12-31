@@ -25,6 +25,11 @@ ROOMS, SEEN = "api-jobs", "api.db"           # in the state folder: the jobs beg
 class UnknownLimits(ValueError):
     """The job cannot safely go on. No attempt has started."""
 
+    @classmethod
+    def of(cls, why: str) -> UnknownLimits:
+        return cls(f"the job limits cannot be checked because {why}. Nothing was started: a person looks at what is there, and gives "
+                   "what is left as a new task")
+
 
 def asked(p, run: str) -> dict | None:
     """What was said of the job at the page when it began this run. None: the page did not begin it, or noted nothing."""
@@ -80,7 +85,7 @@ def _back(p, rec: dict) -> Iterator[dict]:
     while True:
         rid = rec.get("run_id")
         if rid is not None and not is_run_id(rid):
-            raise UnknownLimits("the job limits cannot be checked because the run id is invalid")
+            raise UnknownLimits.of("the run id is invalid")
         seen.add(rid)
         yield rec
         if rec.get("continued"):                         # a new task in an old session
@@ -91,12 +96,12 @@ def _back(p, rec: dict) -> Iterator[dict]:
             if not start:
                 if checked_missing:                       # the page was checked above; only this exact missing hop was verified
                     return
-                raise UnknownLimits(f"the job limits cannot be checked because the record of run {rid} is missing or unreadable")
+                raise UnknownLimits.of(f"the record of run {rid} is missing or unreadable")
             up = None if start.get("new_task") else start.get("after")
         if up in (None, ""):
             return
         if not is_run_id(up) or up in seen:
-            raise UnknownLimits(f"the job limits cannot be checked because run {rid} has an invalid resumed_from link")
+            raise UnknownLimits.of(f"run {rid} has an invalid resumed_from link")
         older, why = ledger.look_run(p, up)
         checked_missing = why == ledger.MISSING and rec.get("no_limits_from") == up
         rec = {**(older or {}), "run_id": up}
