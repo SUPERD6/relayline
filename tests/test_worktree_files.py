@@ -88,7 +88,8 @@ def test_files_that_may_hold_keys_stay_behind_and_are_named(repo):
     "secrets:\n  stripe: abc123", "stripe.api.key=abc", '"Authorization": "Basic bWU6eA=="',
     "DATABASE_URL=postgres://me:pass@host/db", "REDIS_URL=redis://:hunter2@localhost:6379/0",
     "-----BEGIN PRIVATE KEY-----\nabc",
-    "AZURE_OPENAI_KEY=0123456789abcdef0123456789abcdef", "DEEPL_KEY=ab-cd", "jwt_key: abc", "stripe_key: abc1", '"deeplKey": "ab"', '"tokens": ["ab"]', "DB_PASSWORD=12345678",
+    "AZURE_OPENAI_KEY=0123456789abcdef0123456789abcdef", "DEEPL_KEY=ab-cd", "jwt_key: abc", "stripe_key: abc1", "DEEPL_KEYS=ab-cd", "jwt.key=abc", "sshkey: abc", "JWTKEY=abc", "SNAPSHOT_KEY=ab",
+    '"secrets": {\n  "stripe": "abc123"\n}', '"deeplKey": "ab"', '"tokens": ["ab"]', "DB_PASSWORD=12345678",
     "requirepass hunter2", "args: --password hunter2 -v", "machine h\nlogin me\npassword hunter2", "client-key-data: LS0tLS1C",
     "密码：hunter2", "https://ghs0123456789abcdefgh@example.com/a.git", "https://hooks.slack.com/services/T0/B0/abc",
     "https://discord.com/api/webhooks/1/abc", "https://a.blob.core.windows.net/c?sv=1&sig=abc"])

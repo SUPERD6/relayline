@@ -38,14 +38,14 @@ _KEY_NAMED = re.compile(r"secret|credential|passw|token(?!iz)|(?:^|/)\.(?:docker
 # null is a setting (`max_tokens: 4096`), but not behind a password's whole name. Beside what ccx masks in a text
 # (`without_keys`): one file too many left out costs a line, a key handed over cannot be taken back
 _KEY_IN = re.compile(r"""
-    (?: passw | pass(?:phrase|code) | (?<!by)(?<!com)pass(?![a-z]) | auth(?![a-z]) | pwd | secret | credential | token(?!iz) | authorization
+    (?: passw | pass(?:phrase|code) | (?<!by)(?<!com)pass(?![a-z]) | auth(?![a-z]) (?!["']?[ \t]*[:=][ \t]*\{[ \t]*\r?$) | pwd | secret | credential | token(?!iz) | authorization
       | (?:api|app|access|private|auth|account|encrypt\w{0,3}|sign\w{0,3}|license|master)[_.-]?key
-      | client-key-data | (?:[a-z0-9][_-]key | (?-i:[a-z0-9]Key)) (?![a-z])
-        (?<!primary.key)(?<!foreign.key)(?<!partition.key)(?<!sort.key)(?<!cache.key)(?<!public.key)(?<!index.key)(?<!hot.key)
-        (?<!primaryKey)(?<!foreignKey)(?<!partitionKey)(?<!sortKey)(?<!cacheKey)(?<!publicKey)(?<!indexKey)(?<!hotKey) )
+      | client-key-data | (?:jwt|ssh|hmac|shared|webhook)[_.-]?keys? | (?:[a-z0-9][_.-]key | (?-i:[a-z0-9]Key)) (?=s?(?![a-z]))
+        (?<!primary.key)(?<!foreign.key)(?<!partition.key)(?<!sort.key)(?<!cache.key)(?<!public.key)(?<!index.key)
+        (?<!primaryKey)(?<!foreignKey)(?<!partitionKey)(?<!sortKey)(?<!cacheKey)(?<!publicKey)(?<!indexKey) )
     \w{0,40}+ (?: ["']? \]? [ \t]*+ (?: =>?+ | :=?+ | > ) (?: [ \t]*+ \r?\n (?=[ \t]) )?
       | ["'][ \t]*+ (?: , | value[ \t]*= ) ) [ \t]*+
-    (?: ["'][^"'\n] | (?! \{[ \t]*(?:\}|$) | \[[ \t]*\] | (?:true|false|yes|no|on|off|none|null|-?[\d.]+) (?:[\s,;}\])<]|$) ) [^\s"',;}<] )
+    (?: ["'][^"'\n] | (?! \{[ \t]*\} | \[[ \t]*\] | (?:true|false|yes|no|on|off|none|null|-?[\d.]+) (?:[\s,;}\])<]|$) ) [^\s"',;}<] )
     | (?: passw(?:or)?d | passcode | pwd ) ["']? [ \t]*+ [:=] [ \t]*+ \d{4}
     | ^ [ \t]* (?: requirepass | password | passwd ) [ \t]++ (?![:=]) \S | (?<!\w)--?pass(?:word|wd)?[ \t]++ (?!-) \S
     | (?: 密码 | 口令 | 密钥 ) [ \t]*+ [:=：＝] [ \t]*+ \S

@@ -108,7 +108,8 @@ def capture(cwd: Path, directory: Path | None = None) -> dict:
         if any(line.startswith(("160000 ", "120000 ")) for line in _git(root, "ls-files", "--stage").splitlines()):
             return {"status": "Unknown", "reason": "submodules or symlinks are not reproduced"}
         out = {"status": "ready", "repo": str(root), "head": head,
-               "relative_cwd": cwd.resolve().relative_to(root).as_posix(), "git_options": _options(root)}
+               "relative_cwd": cwd.resolve().relative_to(root).as_posix(), "git_options": _options(root),
+               "include": worktree_files.listed(root)}
         if directory is not None:
             # A clean Git tree may contain LF *or* CRLF bytes for the same normalized blob. Preserve
             # actual dispatch bytes rather than hoping a fresh checkout has the same line endings.
@@ -359,7 +360,7 @@ class Checks:
         self.baselines = {b["cmd"]: b for b in record.get("check_baselines", [])}
         if self.start is not None:
             record["check_baseline_start"] = self.start
-        if self.start is not None or self.reach:
+        if self.reach:
             record.setdefault("check_include", worktree_files.listed(cwd))
 
     def run_there(self, cmd: str, start: dict, name: str, **kwargs) -> dict:
@@ -412,9 +413,10 @@ class Checks:
         extra_seconds = 0
         if cmd not in self.baselines:
             name = "check.baseline" + (f".{len(self.baselines) + 1}" if self.baselines else "")
-            start = {**self.start, "include": self.record["check_include"],
-                     # what this check too had to do without; one that passed did not want for it
-                     "not_there": "" if check["passed"] else worktree_files.left_out(self.record.get("worktree_files"))}
+            start = self.start
+            # what this check too had to do without; one that passed did not want for it
+            if not check["passed"] and (missing := worktree_files.left_out(self.record.get("worktree_files"))):
+                start = {**start, "not_there": missing}
             baseline = {"cmd": cmd, **run_baseline(start, cmd, self.run_dir, self.timeout, self._as_agreed, name,
                                                    self.stop_file)}
             self.baselines[cmd] = baseline
