@@ -90,7 +90,10 @@ _takeover.__name__ = "true | false | list of agent names"
 
 
 def _go_on(raw: str) -> bool | str:
-    return raw if raw == "lists" else _bool(raw)
+    try:
+        return raw if raw == "lists" else _bool(raw)
+    except ValueError:
+        raise ValueError(f"{raw!r} is not true, lists or false") from None
 
 
 _go_on.__name__ = "true | lists | false"

@@ -14,14 +14,13 @@ import threading
 import time
 from pathlib import Path
 
-from . import alarm, awake, jobcost, ledger, notin, paidreview, waitlist
+from . import alarm, awake, jobcost, ledger, notin, paidreview, runners, waitlist
 from .config import load_config
 from .fixrounds import NOTHING_RAN
 from .gitpaths import unquoted
 from .gitstate import git, git_z
 from .queueruns import runner
 from .receipt import _tokens
-from .runners import clock_base
 from .stop import dispatch_mark
 from .untracked import blobs
 from .wake import trial_hub
@@ -37,6 +36,7 @@ DIED_S = 180.0                  # a run that worked shows a sign of life every m
 LOOK_AT_MOST = 20000            # files of a folder without git
 
 
+clock_base = runners.clock_base if os.name == "nt" else awake.began        # a night with the lid closed is no restart
 LISTS = "lists"                 # `run.go_on`: only a queue whose whole list the person said yes to
 
 
@@ -431,7 +431,7 @@ def starts(p, cfg: dict, one: dict, new: str) -> bool:
     with waitlist.lock(p):                              # last, and nothing slow in it: a stop meanwhile waits for it
         got = waitlist.read(p)
         e = got["runs"].get(rid)
-        if (not e or not on(p, load_config(p)) or dispatch_mark(p).exists()
+        if (not e or not runs_on(p, load_config(p)) or dispatch_mark(p).exists()
                 or _settled(p, ledger.load_run(p, rid), ledger.read_verdicts(p))):
             return False
         got["runs"][rid] = {**e, "at": None, "idle": e.get("idle", 0) + 1, "cut": one["cut"], "new": new}
@@ -458,7 +458,7 @@ def settle(p, drop=(), later=(), again: float | None = None) -> None:
                 part.pop(key, None)
             for one in later:
                 e = part.get(one["key"])
-                if e and one.get("seen", e) == e:       # as it was then: a person's own may be at work by now
+                if e and waitlist.same(one.get("seen", e), e):      # as it was then: a person's own may be at work by now
                     e.update(at=again, quiet=True, cut=one["cut"])
         _set_anew(p, got)
 
@@ -501,6 +501,6 @@ def _set_anew(p, got: dict) -> None:
     got["set"] = {"left": True}                         # the one that rang is spent
     look(p, got)
     try:
-        waitlist.arm(p, got)
+        waitlist.arm_or_say(p, got)
     finally:
         waitlist.write(p, got)

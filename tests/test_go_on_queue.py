@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_go_on import HOUR, Alarmed  # noqa: E402
 
-from ccx import alarm, apidoes, diskroom, doctor, folderhold, gitpaths, hello, listwake, nested, netlook, nod, onlyperson, owed, \
+from ccx import alarm, apidoes, awake, diskroom, doctor, folderhold, gitpaths, hello, listwake, nested, netlook, nod, onlyperson, oslock, owed, \
     personcheck, queue as wq, queueruns, standby, stop, waitlist  # noqa: E402
 from ccx.api import Api, Caller  # noqa: E402
 from ccx.commands import common, go_on, workqueue  # noqa: E402
@@ -865,8 +865,8 @@ class TheList(Alarmed):
         watch = listwake.Watch(self.p, self.work, {"args": []}, None)
         watch.begin()
         with mock.patch.object(waitlist, "arm", side_effect=OSError("access denied")):
-            self.assertEqual(watch.end({"next": "now", "why": "ready"}), "not by itself: access denied")
-        self.assertEqual(self.lists(), {})
+            self.assertIn("is open (access denied)", watch.end({"next": "now", "why": "ready"}))
+        self.assertEqual(self.lists()[self.key]["no_alarm"], "access denied")
 
     def test_a_folder_that_is_gone_is_forgotten(self):
         self.waiting(one=[LIMIT, DONE])
@@ -879,7 +879,7 @@ class TheList(Alarmed):
     # ------------------------------------------------------------ without an alarm: once somebody is there
     def somebody_comes(self):
         """A conversation begins, or ccx's page is open."""
-        with mock.patch.object(listwake, "_ring", lambda p: self.alarm()):
+        with mock.patch.object(listwake, "_ring", lambda p, may_have: self.alarm()):
             return listwake.kick(self.p)
 
     def no_alarm(self):
@@ -888,12 +888,27 @@ class TheList(Alarmed):
 
     def test_windows_refusing_the_alarm_does_not_lose_the_list(self):
         self.windows.refuses = "Windows refused the alarm: access is denied"
-        (one,), got = self.waiting(one=[LIMIT, DONE])
-        self.assertIn("once a conversation begins or ccx's page (`ccx ui`) is open (Windows refused the alarm: access is denied)", got["go_on"])
-        self.assertFalse(self.somebody_comes(), "its time has not come")
-        self.limit_is_back()
-        self.assertTrue(self.somebody_comes())
-        self.assertEqual((self.status(one), self.lists()), ("done", {}))
+        for switch in ("true", "lists"):
+            with self.subTest(switch):
+                self.assertEqual(self.ccx("config", "set", "run.go_on", switch)[1], {"run.go_on": {"true": True}.get(switch, switch)})
+                (one,), got = self.waiting(one=[LIMIT, LIMIT, DONE])
+                self.assertIn("once a conversation begins or ccx's page (`ccx ui`) is open (Windows refused the alarm: access is denied)", got["go_on"])
+                self.assertIn("a queue goes on once a conversation begins", doctor.go_on_row(self.p)[1])
+                self.assertFalse(self.somebody_comes(), "its time has not come")
+                self.limit_is_back()
+                self.assertTrue(self.somebody_comes())
+                self.assertEqual((self.status(one), self.lists()[self.key].get("errors")), ("todo", None))
+                self.limit_is_back()
+                self.assertTrue(self.somebody_comes())
+                self.assertEqual((self.status(one), self.lists()), ("done", {}))
+        self.assertFalse((self.p.state / "go-on-error.txt").exists())
+
+    def test_and_a_single_run_is_told_nothing_of_it(self):
+        self.ccx("config", "set", "run.go_on", "lists")
+        self.windows.refuses = "Windows refused the alarm: access is denied"
+        self.waiting(one=[LIMIT, DONE])
+        rid, got = self.stopped()
+        self.assertEqual(("go_on" in got, "go_on" in self.rec(rid)), (False, False))
 
     def test_the_alarm_is_tried_again_and_then_no_reason_stays(self):
         self.windows.refuses = "Windows refused the alarm: access is denied"
@@ -922,6 +937,47 @@ class TheList(Alarmed):
                     self.assertEqual(self.somebody_comes(), then == "done")
                 self.assertEqual((self.status(one), len(self.resumed)), (then, 1))
                 (wq.qdir(self.work) / queueruns.RUNNER).unlink(missing_ok=True)
+
+    def test_a_window_closed_long_before_the_restart_is_still_a_closed_window(self):
+        with self.no_alarm():
+            one = self.cut(alarm=False)
+            with self.boots(up=30 * HOUR):
+                self.assertFalse(self.somebody_comes())                 # looked at before that restart
+            self.assertEqual(self.lists(), {})
+            with self.boots(), mock.patch.object(standby, "_last_shutdown", lambda: 0.0):
+                self.assertFalse(self.somebody_comes())
+            self.assertEqual((self.status(one), len(self.resumed)), ("todo", 0))
+
+    def test_a_week_counts_from_its_last_sign_of_life(self):
+        with self.no_alarm():
+            one = self.cut(alarm=False)
+            self.old(waitlist.beat(self.p, self.key), ago=8 * 24 * HOUR)
+            with self.boots(), mock.patch.object(standby, "_last_shutdown", lambda: 0.0):
+                self.assertTrue(self.somebody_comes())
+        self.assertEqual((self.status(one), self.resumed, self.lists()), ("todo", [], {}))
+
+    @unittest.skipIf(os.name == "nt", "its own clock counts sleep")
+    def test_a_night_with_the_lid_closed_is_no_restart(self):
+        with mock.patch.object(awake, "_clock", lambda: 20 * HOUR), mock.patch.object(time, "monotonic", lambda: 3 * HOUR):
+            self.assertAlmostEqual(awake.began(), time.time() - 20 * HOUR, delta=5)
+
+    def test_while_one_is_at_work_nothing_is_started_for_the_next(self):
+        self.waiting(one=[LIMIT, DONE])
+        self.limit_is_back()
+        with oslock.hold(self.p.state / "go-on-work.lock", 0.0, "a test"):
+            self.assertFalse(self.somebody_comes())
+        self.assertTrue(self.somebody_comes())
+
+    def test_it_is_not_of_the_conversation_that_happens_to_be_open(self):
+        with mock.patch.dict(os.environ, OPENAI_API_KEY="k"):
+            self.waiting(one=[LIMIT, DONE])
+        self.limit_is_back()
+        around = {k: "x" for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
+                                   "DSH_SESSION_ID", "CCX_LEAD", "CCX_LEAD_SESSION", "HTTPS_PROXY")}
+        with mock.patch.dict(os.environ, around), mock.patch.object(listwake.subprocess, "run") as run:
+            self.assertTrue(listwake.kick(self.p))
+        env = run.call_args.kwargs["env"]
+        self.assertEqual({k for k in around if k in env}, {"OPENAI_API_KEY", "HTTPS_PROXY"}, "a login only if it was started with one")
 
     def test_nobody_starts_what_is_not_to_go_on(self):
         for argv in (("q", "nod", "--off"), ("stop", "--all"), ("config", "set", "run.go_on", "false")):

@@ -111,7 +111,7 @@ def _serve(p, project, days: float, a) -> int:
     if not a.no_open and not (getattr(a, "window", False) and _window(srv.once())):
         ui.open_browser(srv.once())
     over = threading.Event()
-    if not made_up:
+    if not made_up and not inside:
         from ..listwake import while_open
         threading.Thread(target=while_open, args=(p, over), name="ccx-listwake", daemon=True).start()
     try:

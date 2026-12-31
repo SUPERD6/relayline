@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from _own_procs import end_own, noted
-from ccx import cli, firstchange, listwake, nod, queue as wq, runners, waitlist
+from ccx import cli, firstchange, listwake, nod, queue as wq, standby, waitlist
 from ccx.commands import list_on, workqueue
 from ccx.config import load_config
 from ccx.runners import unreaped
@@ -223,7 +223,7 @@ class AnAnswer(_TheList):
     def test_where_the_switch_is_off_the_run_says_how_the_limit_would_be_waited_for(self):
         self.ccx("config", "set", "run.go_on", "false")
         _, got = self.waiting()
-        self.assertIn("ccx config set run.go_on true", got["go_on"])
+        self.assertIn("ccx config set run.go_on lists", got["go_on"])
 
 
 PC = '''"""ccx on a computer with an alarm that the test rings: argv = "ccx" ARGS... | "alarm" HUB"""
@@ -349,11 +349,9 @@ class SomebodyComes(ItsRuns, _Late):
             run.wait(30)
         rec = self.rec(items()[ids[0]]["live"])
         end_own(rec["pid"], rec.get("pid_start"))
-        self.ccx("mem", "delta", "--as", "claude")
-        time.sleep(2)
-        self.assertEqual([items()[i]["status"] for i in ids], ["doing", "todo"], "only its window was closed")
+        self.assertEqual([items()[i]["status"] for i in ids], ["doing", "todo"])
         beat = waitlist.beat(self.p, listwake.key(self.repo))
-        os.utime(beat, (runners.clock_base() - 60,) * 2)                                    # as if the computer had begun anew since
+        os.utime(beat, (standby.clock_base() - 60,) * 2)                                    # as if the computer had begun anew since
         self.ccx("mem", "delta", "--as", "claude")
         self.assertTrue(wait_for(lambda: all(items()[i]["status"] in ("done", "unverified", "failed") for i in ids), 90), items())
         self.assertEqual([items()[i]["status"] for i in ids], ["done", "done"])

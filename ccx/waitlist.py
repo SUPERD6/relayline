@@ -102,6 +102,27 @@ def arm(p, got: dict) -> None:
     got["set"] = {"at": at, "wake": wake, "made": time.time(), **({} if gone else {"left": True})}
 
 
+def arm_or_say(p, got: dict) -> None:
+    """`arm`. Where Windows refuses, a queue stays on the list, with why (listwake.kick starts it all the same); OSError when there
+    is none, or a single run loses by it."""
+    try:
+        arm(p, got)
+    except OSError as why:
+        for e in got["lists"].values():
+            e["no_alarm"] = " ".join(str(why).split())[:200]
+        if got["runs"] or not got["lists"]:
+            raise
+    else:
+        for e in got["lists"].values():
+            e.pop("no_alarm", None)
+
+
+def same(a: dict | None, b: dict | None) -> bool:
+    """Is that entry of a queue as it was, whatever Windows said of the alarm since?"""
+    a, b = ({k: v for k, v in (x or {}).items() if k != "no_alarm"} for x in (a, b))
+    return a == b
+
+
 def command(p) -> list[str]:
     """What the alarm gives Python to run."""
     return [str(Path(__file__).parent / "commands" / "go_on.py"), str(p.hub), *(["named"] if hub_named() else [])]
@@ -116,9 +137,11 @@ def clear(p, run_id: str | None = None, why: str = "it was called off", wait: fl
     with lock(p, wait):
         got = read(p)
         gone = {k: got["runs"].pop(k) for k in ([run_id] if run_id else [*got["runs"]]) if k in got["runs"]}
+        if runs_only and not gone:
+            return {}                                   # as it was: Windows is asked nothing for the queues
         got["lists"] = {k: e for k, e in got["lists"].items() if runs_only or run_id and k != run_id}
         try:
-            arm(p, got)
+            arm_or_say(p, got)
         finally:
             write(p, got)
     for rid in gone:                                    # outside: whoever judges a run holds its lock and wants the list

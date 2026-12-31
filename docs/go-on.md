@@ -28,7 +28,9 @@ Where nothing is left but pieces that wait for your answer, or for a review that
 **A queue goes on as well once somebody is there**, on every system: when you begin or go on with a conversation (in a tool that has ccx's
 start hook, `ccx sync`), and while ccx's page (`ccx ui`) is open, which looks every minute. Then a queue whose time has come, or that a restart
 cut off, is started as the alarm would have done it, after the same checks. So it goes on where there is no alarm (Linux, macOS) and where Windows refused one;
-`ccx q ls` says which of the two it is.
+`ccx q ls` says which of the two it is. It gets the settings of that moment, but no login of the terminal you happen to be in: a key such as
+`ANTHROPIC_API_KEY` only when the queue was started with one. On Linux and macOS, which do not say when they were shut down, one whose window you
+closed is taken off the list at the next conversation, page or `ccx q` command; restart before any of these and it looks like one the restart cut off.
 
 It goes on through an ordinary `ccx resume` in the same conversation. The caps, permissions, approvals and allowed models are
 those of that moment, and nobody is there to say yes: what needs a yes is refused and waits for you.
