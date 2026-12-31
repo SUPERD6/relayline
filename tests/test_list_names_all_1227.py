@@ -304,7 +304,7 @@ def test_background_log_does_not_prove_launch_or_project(start, monkeypatch, sou
         monkeypatch.setattr(go_on, "_never", lambda *a: False)
         monkeypatch.setattr(standby, "starts", lambda *a: True)
         with patch.object(standby, "not_started") as rollback:
-            one = {"why": "restart", "rec": {"run_id": "previous", "cwd": str(project)}}
+            one = {"why": "restart", "rec": {"run_id": "previous", "cwd": str(project), "dismissed": True}}      # put away, the new run is not
             if failed:
                 with pytest.raises(OSError):
                     go_on._start(p, one)
@@ -1030,6 +1030,35 @@ def test_map_page_keeps_the_picked_project_and_text_no_project_holds(tmp_path, p
         browser.evaluate(f"choose('{bid}'); true")
         browser.wait_for("title().includes('beta')")
         assert browser.evaluate("[chosen(), text()]") == [bid, "fix the parser"]
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check the first run of a window for one worktree")
+def test_first_run_of_a_worktree_window_shows_the_map(tmp_path, picker_hub):
+    """The box sends to the worktree, the map is the repository's: the text in the box must not name the map."""
+    from test_ui import linked_worktree, put_run
+    from test_ui_runs import HeadlessBrowser
+    from test_workbench import _serve
+    p, main = picker_hub, tmp_path / "main"
+    alpha = linked_worktree(main, "alpha")
+    srv = ui.UI(p, project=alpha, idle_s=60)
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#chat-project')")
+        browser.evaluate("""const i = document.querySelector('#chat-input'); i.value = 'read notes';
+            i.dispatchEvent(new Event('input', {bubbles:true})); true""")
+        put_run(p.hub, "one", alpha)
+        browser.wait_for("!!document.querySelector('#main [data-map-project]')")
+        assert browser.evaluate("document.querySelector('#main [data-map-project]').dataset.mapProject") == ui.project_key(main)
+        assert browser.evaluate("!!document.querySelector('#main .map')")
+        assert browser.evaluate("[document.querySelector('#chat-project').value, document.querySelector('#chat-input').value]") == [
+            ui.project_key(alpha), "read notes"]
     finally:
         if browser:
             browser.close()
