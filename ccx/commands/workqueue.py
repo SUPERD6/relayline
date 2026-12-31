@@ -14,7 +14,7 @@ from contextlib import ExitStack
 from contextvars import copy_context
 from pathlib import Path
 
-from .. import cliparts, decisions, diskroom, firstchange, gitconfig, grants, handdown, holds, jobcost, joblimits, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
+from .. import agents, cliparts, decisions, diskroom, firstchange, gitconfig, grants, handdown, handon, holds, jobcost, joblimits, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
     own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, testcmd, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
 from ..assessment import assess, late_problems, not_seen_to_run, open_issues, review_of, review_status
@@ -30,7 +30,7 @@ from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, never_began, no_record, refuse_at_work, root_of, settlement, that_wrote
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
-from ..receipt import alone, clock, compact, more_tokens, queue_token_hint, stop_note
+from ..receipt import alone, clock, compact, left_note, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
 from ..runroot import in_folder
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
@@ -117,8 +117,9 @@ def _cmd_q(a) -> int:
     elif a.q_cmd in ("ls", "tree"):
         from ..snapshots import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
-        q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
-        yes = nod.standing(wq.load(root), left_alone(root))
+        q = wq.load(root)
+        yes = nod.standing(q, left_alone(root))
+        q = wq.view(handon.mark(paths(), root, wq.judged(paths(), q), yes), wq.failure_limit(load_config(paths())))
         on = listwake.words(paths(), waitlist.lists(paths()).get(listwake.key(root), {}), left_alone(root))
         strange = [*_strange(root), *(yes.line(q) if yes else []), *_limit_line(root, yes, bool(on)), *([f"goes on {on}"] if on else [])]
         if a.q_cmd == "tree":
@@ -251,7 +252,8 @@ def _start(a, root: Path) -> int:
             return 2
     if info:
         q = wq.load(root)
-        view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it
+        view = handon.mark(p, root, wq.with_parents_closed(wq.judged(p, q)), nod.standing(q, left_alone(root)))
+        view = wq.view(view, wq.failure_limit(load_config(p)))    # as the run sees it
         ready = [{"id": x["id"], "title": viewdata.said(x.get("title")), **({"to": x["to"]} if x.get("to") else {})}
                  for x in wq.ready(view, bool(getattr(a, "gate", False)))]
         plan = {"queue": str(root), "ready": ready}
@@ -512,6 +514,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         row = (f"{i} {'rejected' if it.get('rejected') else 'unmerged' if unm else st} {it.get('agent') or '-'} "
                f"{int(secs)}s "
                f"${float(it.get('cost_usd') or 0):.3f}" + (" (some cost unknown)" if it.get("cost_unknown") else ""))
+        if under := [j for j in wq.built_on(it) if not wq.accepted(q["items"].get(j, {}), q=q)]:
+            row += f" built on {','.join(under)}, lands after;"
         if st == "doing" and it.get("live"):
             row += f" live {it['live']}"
         elif why := wq.rejection(q, i):
@@ -654,8 +658,9 @@ def _still_open(rec: dict) -> dict:
 
 
 def _look_first(it: dict, rec: dict) -> dict:
-    """What the answer says of a piece whose check does not count: how to go on without doing the work again."""
-    out: dict = {}
+    """What the answer says of a piece whose check does not count: how to go on without doing the work again. And what the
+    run left running (#2065)."""
+    out: dict = {"needs_lead": left} if (left := left_note(rec)) else {}
     own_files.note(out, own_files.of_run(rec))
     if no_result(rec):
         out["next"] = (f"look at those files, then run only the check again (`{rec['check'].get('cmd')}`); when it passes: "
@@ -910,6 +915,7 @@ def _retry_hint(piece: str, fields: dict, cfg: dict, again: bool = False, *, rec
     return {}
 
 
+OVERTAKEN = "what it goes on from was changed or judged meanwhile"
 BRANCH = "branch"                    # `refused` of a piece whose branch to start from is gone or has moved
 
 
@@ -930,16 +936,17 @@ def _no_place(a, p, root: Path) -> dict | None:
     """Why none of the pieces that would start first can: each needs a worktree, and the folder for those is not there. Like
     `_none_here`, before a one-time yes is used up."""
     cfg = load_config(p)
-    q = wq.view(wq.with_parents_closed(wq.judged(p, wq.load(root))), wq.failure_limit(cfg))
+    gate = bool(getattr(a, "gate", False))
+    standing = nod.standing(wq.load(root), left_alone(root))
+    q = wq.view(wq.with_parents_closed(_marked(a, p, root, standing, gate)), wq.failure_limit(cfg))
     said = {}
     for it in q["items"].values() if a.q_cmd == "resume" else ():
         if it["status"] == "doing":                    # as there: a run that has finished is taken first, where it can be looked at
             if not (why := place_away(_copy_of((item_runs(p, root, it) or [{}])[-1], root).get("worktree"))):
                 return None
             said.setdefault(why, []).append(it["id"])
-    gate = bool(getattr(a, "gate", False))
     try:
-        ready = _ready(a, q, gate)
+        ready = _ready(a, q, gate, root)
     except ValueError:                                 # `--retry` of one that cannot be: said where it starts
         return None
     width, away = int(a.max or cfg["defaults"].get("max_parallel", 3)), set()
@@ -951,7 +958,7 @@ def _no_place(a, p, root: Path) -> dict | None:
     if away.issuperset(it["id"] for it in first):
         first = [it for it in ready if it["id"] not in away][:width]
     items, new = [it for it in first if it["id"] not in away], [it for it in first if _writer(it)]
-    tree = _place(root, [it["id"] for it in new], {}, {"git": None, "clean": None, "turns": True, "shared": []}, _to_land(q, new, gate))
+    tree = _place(root, [it["id"] for it in new], {}, {"git": None, "clean": None, "turns": True, "shared": []}, _to_land(q, new, gate, lambda it: _takers(p, cfg, q, it, standing)))
     for it in items:
         why = None
         if not it.get("resume") and _writer(it) and _own_copy(it, tree):
@@ -974,7 +981,7 @@ def _limit_line(root: Path, yes, goes_on: bool) -> list[str]:
         return []
     until = f"until {clock(now['named'])}" if now.get("named") else "nobody said until when" + (f", worth a try at {clock(now['at'])}" if now.get("at") else "")
     then = "" if goes_on else f". Then: ccx q{in_folder(root)} run --bg"
-    return [f"{', '.join(now['ids'])} waits for a usage limit to end ({until}){then}. {now.get('say') or ''}".rstrip()]
+    return [f"{', '.join([i for i in now['ids'] if i in now.get('limited', ())] or now['ids'])} waits for a usage limit to end ({until}){then}. {now.get('say') or ''}".rstrip()]
 
 
 def _none_here(a, p, root: Path) -> dict | None:
@@ -984,13 +991,15 @@ def _none_here(a, p, root: Path) -> dict | None:
     from ..agents import gone
     from ..available import why_not_paid
     cfg = load_config(p)
-    q = wq.view(wq.with_parents_closed(wq.judged(p, wq.load(root))), wq.failure_limit(cfg))
+    gate = bool(getattr(a, "gate", False))
+    q = _marked(a, p, root, nod.standing(wq.load(root), left_alone(root)), gate)
+    q = wq.view(wq.with_parents_closed(q), wq.failure_limit(cfg))
     if a.q_cmd == "resume" and any(it["status"] == "doing" for it in q["items"].values()):
         return None                                    # its run may have finished: no program is needed to take that
     if getattr(a, "retry", None) is not None:
         items = [it] if (it := q["items"].get(wq.norm_id(a.retry, q["items"]))) else []
     else:
-        items = wq.ready(q, bool(getattr(a, "gate", False)))
+        items = wq.ready(q, gate)
     said, refused, seen = {}, "", {}
     for it in items:
         run_id = it.get("run") if it.get("resume") else None
@@ -1162,6 +1171,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         now, part, typed = wq.load(root), it.get("part"), max_usd
         current_cfg, usual = _cap_config()
         retry = "_retry_reason" in it
+        the_yes = standing or (nod.standing(now, left_alone(root)) if retry else None)      # one named to --retry goes by it too
         if part and not retry or max_usd is not None and standing and not standing.raises(it) and (
                 onlyperson.lifts(now, [it], max_usd, current_cfg, cap_since)):
             max_usd = None                                   # what was typed for the list is kept for all its parts; or it keeps its cap
@@ -1216,7 +1226,10 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             return _not_here(it, why, "no_folder")
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
         preview = None
-        if "from_branch" in it and not it.get("resume"):
+        on_top = it.get("_start") or {}                      # it goes on from pieces that nobody accepted yet (handon.py)
+        if on_top.get("sha"):
+            preview, warm = handon.preview(on_top), None
+        elif "from_branch" in it and not it.get("resume"):
             if m["mode"] == "read" and it.get("part"):
                 # The parent's inferred write mode does not grant its read-only part permission to write.
                 why = f"read-only part cannot use from_branch {it['from_branch']!r}, which requires a write worktree"
@@ -1298,6 +1311,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if again:
             note["again_of"] = again
+        if not resume and (on_top or it.get("built_on")):
+            earlier["built_on"], note["built_on"] = it.get("built_on"), on_top.get("built_on")
         if not resume and it.get("run"):
             note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
 
@@ -1310,8 +1325,14 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 if got is not None:
                     got["stop"] = stop
                 raise wq.StartRefused(stop["stopped"])
-            if gone := ((wq.waits_for(q, current) if gate else wq.not_accepted(q, current))        # taken out since the round began,
-                        and wq.not_accepted(wq.judged(p, q, only=wq.prerequisites(q, current["id"])), current, gate)):                      # or, with --gate, gone on with
+            if on_top:
+                if handon.seen(p, root, q, on_top) != looked:
+                    raise wq.StartRefused(OVERTAKEN)
+                q = {**q, "starts": {current["id"]: on_top}}
+            begins = {**current, "status": "todo", "resume": it.get("resume")}         # as it was found ready, also one named to --retry
+            now = {**q, "items": {**q["items"], current["id"]: begins}}
+            if gone := ((wq.waits_for(now, begins) if gate else wq.not_accepted(now, begins))        # taken out since the round began,
+                        and wq.not_accepted(wq.judged(p, now, only=wq.prerequisites(now, current["id"])), begins, gate)):  # or, with --gate, gone on with
                 raise wq.StartRefused(f"it waits for {', '.join(gone)} again")
             if batch and not batch.allows(current):
                 return False
@@ -1334,6 +1355,12 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             return fields or True
 
         note["can_start"] = can_start
+        if on_top:                         # as good now as when this round began? Before the locks: it can take a while
+            q = wq.load(root)
+            looked = handon.seen(p, root, q, on_top)
+            now = handon.mark(p, root, wq.judged(p, q), the_yes and nod.standing(q, left_alone(root)), bool(gate), retry=it["id"] if retry else None, only=it["id"])
+            if (now := (now.get("starts") or {}).get(it["id"])) is None or now.get("parts") != on_top.get("parts"):
+                raise wq.StartRefused(OVERTAKEN)
         questions = wq.update(root, it["id"], starting=True, status="doing", agent=kw["to"], live=live, **note)
         if questions is None:
             _dropped_empty_run(p, live)
@@ -1343,7 +1370,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         brief = ((nod.SESSION_NOTES.get(it["resume"], RESUME_NOTE) + (_open_issues(p, resume) if wq.is_stopped(it) else "")
                   if resume else "") + spec["brief"]
                  + ("" if resume else nod.tried({**it, **note})) + (nod.ASK_HINT if standing and not resume else "")
-                 + ("" if resume else handdown.before(p, wq.load(root), it, root))      # its session has it
+                 + ("" if resume else handdown.before(p, wq.load(root), {**it, "built_on": on_top.get("built_on")}, root))      # its session has it
                  + decisions.answers(questions))
         if not resume and again:
             kw["route"] = {**(kw.get("route") or {}), "again_of": again}           # the same work: review_task.first_commit
@@ -1351,13 +1378,15 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         if got is not None:
             got["warm"] = bool(warm)
+        if worktree and not warm and _takers(p, cfg, wq.load(root), it, the_yes):    # they go on from it only once it was reviewed
+            kw.setdefault("review", "on")
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
                           queue_run=(got or {}).get("queue_run"), asks_person=bool(standing), start_elsewhere=bool(standing), enough=nod.enough(it, cfg),
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
                           resume_run=resume or warm, continued=bool(warm and not resume),
-                          from_branch=it.get("from_ref") or it.get("from_branch"), branch_preview=preview,
+                          from_branch=on_top.get("ref") or it.get("from_ref") or it.get("from_branch"), branch_preview=preview,
                           budget_usd=left, worktree=worktree, max_usd=cap, chain_usd=spent,
                           chain_unknown=int(bool(it.get("cost_unknown"))),
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
@@ -1419,7 +1448,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
-            out = {"id": it["id"], "split_into": kids, **lanes.commit_said(rec)}
+            out = {"id": it["id"], "split_into": kids, **({"needs_lead": left} if (left := left_note(rec)) else {}), **lanes.commit_said(rec)}
             gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
             remotemain.note(out, rec)
             return out
@@ -1463,7 +1492,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             out.update(why=fields["why"], next=_go_on({**it, **fields}), **(_stop_words(rec) if why == wq.STOPPED else {}))
         if fields.get("worktree"):
             out.update(worktree=fields["worktree"], branch=fields.get("branch"))
-            out.update({k: res[k] for k in ("worktree_base", "base_ref", "base_sha") if k in res})
+            out.update({k: res[k] for k in ("worktree_base", "base_ref", "base_sha", "base_parts") if k in res})
             if res.get("base_ref") and res.get("base"):          # what is not in the named branch
                 out["base"] = res["base"]
             if sha:
@@ -1823,20 +1852,20 @@ def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, wai
     return {i: True for i in new}
 
 
-def _to_land(q: dict, new: list[dict], gate: bool = False) -> int:
+def _to_land(q: dict, new: list[dict], gate: bool = False, takers=lambda it: ()) -> int:
     """How many pieces have work in a copy of their own that is still to be accepted, when one writer is about to start alone:
     `ccx q accept` lands none of them while files that git tracks are changed in the project folder, so its work there could
     keep them all out. Not one that was split (its parts are accepted), was turned down, or whose copy is gone.
-    None when another piece can go on only if this one works in the folder (_lets_go_on)."""
+    None when another piece can go on only if this one works in the folder (_lets_go_on). `takers`: handon.takers."""
     if len(new) != 1:
         return 0
     n = sum(o["id"] != new[0]["id"] and bool(o.get("worktree")) and not _copy_gone(o) and _still_to_land(q, o) for o in q["items"].values())
-    return 0 if n and _lets_go_on(q, new[0]["id"], gate) else n
+    return 0 if n and _lets_go_on(q, new[0]["id"], gate, takers(new[0])) else n
 
 
-def _lets_go_on(q: dict, i: str, gate: bool = False) -> bool:
+def _lets_go_on(q: dict, i: str, gate: bool = False, takers=()) -> bool:
     """Would the queue get further with the work of piece `i` in the project folder than with it in a copy, where whoever
-    waits for it (or for a file they share) waits until it is accepted? Played through with the rules of `ccx q run`, as if
+    waits for it (or for a file they share) waits until it is accepted, but for `takers`, who go on from its branch? Played through with the rules of `ccx q run`, as if
     each piece that can start gets done."""
     def done(it: dict, copy=None) -> dict:
         kept = {k: v for k, v in it.items() if k in ("id", "deps", "parent", "files", "uses")}
@@ -1844,14 +1873,28 @@ def _lets_go_on(q: dict, i: str, gate: bool = False) -> bool:
 
     def reached(copy: str | None) -> set[str]:
         items = {k: done(o, o.get("worktree")) if o["status"] == "doing" else o for k, o in q["items"].items()}
-        items[i], seen = done(q["items"][i], copy), set()
+        items[i], seen, starts = done(q["items"][i], copy), set(), dict(q.get("starts") or {})
+        for x in takers if copy else ():
+            starts[x] = {"on": [*starts.get(x, {}).get("on", ()), i]}
         while True:
-            now = wq.view(wq.with_parents_closed({**q, "items": items}))
+            now = wq.view(wq.with_parents_closed({**q, "items": items, "starts": starts}))
             if not (new := [it for it in wq.ready(now, gate) if it["id"] not in seen]):
                 return seen
             items = {**now["items"], **{it["id"]: done(it) for it in new}}
             seen.update(it["id"] for it in new)
     return bool(reached(None) - reached("a copy"))
+
+
+def _takers(p, cfg: dict, q: dict, it: dict, standing) -> list[str]:
+    """Who goes on from the work of `it` before anybody accepts it, if it gets a copy of its own: nobody without a check, or
+    without another vendor here to review it."""
+    from ..review import reviewers
+    from ..review_tests import trigger
+    if trigger(cfg.get("review") or {}) == "off" or not (out := handon.takers(cfg, q, it, standing)):
+        return []
+    there = agents.installed()
+    who = [it["to"]] if it.get("to") in agents.NAMES else there
+    return out if any(reviewers(cfg, w, there.__contains__, p) for w in who) else []
 
 
 def _still_to_land(q: dict, it: dict) -> bool:
@@ -1864,7 +1907,7 @@ def _still_to_land(q: dict, it: dict) -> bool:
 
 def _own_copy(it: dict, tree: dict[str, bool]) -> bool:
     """Does it write in a copy of its own? One that goes on in its conversation stays where that is, whatever _place says."""
-    return bool(it.get("worktree") if it.get("resume") else "from_branch" in it or tree.get(it["id"]))
+    return bool(it.get("worktree") if it.get("resume") else "from_branch" in it or "_start" in it or tree.get(it["id"]))
 
 
 def _peers(report, going: list[dict]) -> None:
@@ -1904,13 +1947,24 @@ def _note_queue_waits(report, q: dict, root: Path) -> None:
                     report.hold(i, [{"item": j, "project": str(root), "run": None, "resources": s}], other_process=False)
 
 
-def _ready(a, q: dict, gate: bool) -> list[dict]:
+def _marked(a, p, root: Path, standing, gate: bool) -> dict:
+    """The queue as it is now, with what can go on from work that nobody accepted yet: also for one named to --retry, which goes by
+    the same yes to the list."""
+    q, retry = wq.load(root), getattr(a, "retry", None)
+    if retry is not None:
+        retry, standing = wq.norm_id(retry, q["items"]), nod.standing(q, left_alone(root))
+    return handon.mark(p, root, wq.judged(p, q), standing, gate, retry=retry)
+
+
+def _ready(a, q: dict, gate: bool, root: Path) -> list[dict]:
     """A manual override applies to one item in memory only, still subject to normal gates. So does this: a piece whose copy
     is gone has no conversation to go on with, it begins again."""
     batch = getattr(a, "approved_batch", None)
 
     def anew(it):
-        return {**it, "resume": False} if it.get("resume") and _copy_gone(it) else it
+        it = {**it, "resume": False} if it.get("resume") and (_copy_gone(it) or handon.outdated(root, q, it)) else it
+        start = (q.get("starts") or {}).get(it["id"])
+        return {**it, "_start": start} if start else it
     if getattr(a, "retry", None) is None:
         ready = [anew(it) for it in wq.ready(q, gate) if not batch or batch.allows(it)]
         # without a yes no list goes on by itself: those that met a limit last, or `q run` after `q run` they take every place
@@ -1958,9 +2012,9 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         stop = _queue_stop(a) or _over_budget(root, approved)
         if stop:
             return stop
-        q = wq.judged(p, wq.load(root))
+        q = _marked(a, p, root, standing, gate)
         _note_queue_waits(report, q, root)
-        batch = [it for it in _ready(a, q, gate) if it["id"] not in started and not (standing and standing.closed(it))]
+        batch = [it for it in _ready(a, q, gate, root) if it["id"] not in started and not (standing and standing.closed(it))]
         claims: dict[str, str | None] = {}
         held: dict = {}
         if any(it.get("uses") for it in batch):
@@ -1984,7 +2038,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             resources.drop_waiting(p)      # a round runs to its end before anyone is asked again: no place held meanwhile
         st["clean"], inside = None, _left_inside(p, st, root)
         tree = _place(root, [it["id"] for it in batch if _writer(it)], dict.fromkeys(inside, False), st,
-                      waiting=_to_land(q, [it for it in batch if _writer(it)], gate))
+                      waiting=_to_land(q, [it for it in batch if _writer(it)], gate, lambda it: _takers(p, cfg, q, it, standing)))
 
         here = bool(inside) or any(_writes_here(it) and not _own_copy(it, tree) for it in batch)
 
@@ -2085,10 +2139,10 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                 if stop is None:
                     running = [x[0] for x in live.values()]
                     new: list[dict] = []
-                    q = wq.judged(p, wq.load(root))
+                    q = _marked(a, p, root, standing, gate)
                     _note_queue_waits(report, q, root)
                     asked: set[str] = set()
-                    ready = _ready(a, q, gate)
+                    ready = _ready(a, q, gate, root)
                     st["clean"], inside, waits, line = None, _left_inside(p, st, root), [], False
                     there = [q["items"][i] for i in inside if i in q["items"]] + [x[0] for x in live.values() if not x[2]]
                     for it in ready:
@@ -2129,7 +2183,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     tree = _place(root, [it["id"] for it in new if _writer(it)],
                                   {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])} | dict.fromkeys(inside, False), st,
                                   waiting=sum(map(_writer, short)) + any(it["id"] in turns for it in new)
-                                  + _to_land(q, [it for it in new if _writer(it)], gate))
+                                  + _to_land(q, [it for it in new if _writer(it)], gate, lambda it: _takers(p, cfg, q, it, standing)))
                     if tree or any(x[2] for x in live.values()):
                         turns.update(it["id"] for it in short if _writer(it))
                     for it in new:
@@ -2260,7 +2314,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     stays the done ones."""
     wq.close_parents(root)              # also the ones a failed part closes (#1629): a `--retry` of one has run by now
     wq.propagate(root)
-    q = wq.judged(paths(), wq.load(root))
+    q = handon.mark(paths(), root, wq.judged(paths(), wq.load(root)), batch if isinstance(batch, nod.Nod) else None)
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in wq.TERMINAL],
            "spent_usd": wq.spent(q), **wq.spent_unknown(q), "tree": wq.tree(q)}
     questions = decisions.held(q)
@@ -2335,7 +2389,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                          "park it with `ccx q done <id> --ok 0`")
         more = "; ".join(hints)
         out["next"] = f"{out['next']}; {more}" if out.get("next") else more
-    if shared_here := [i for i in dict.fromkeys(shared or ()) if not q["items"].get(i, {}).get("from_branch")]:
+    if shared_here := [i for i in dict.fromkeys(shared or ()) if not any(q["items"].get(i, {}).get(k) for k in ("from_branch", "built_on"))]:
         out["shared_folder"] = {"ids": shared_here, "why": TURNS_WHY}
     clash = report.out(lambda i: q["items"].get(i, {}).get("status") != "todo") if report else {}
     if clash:                            # #1259: only when a port, database or file was shared or could not be told
@@ -2411,8 +2465,8 @@ def _run(a, root: Path) -> int:
     if getattr(a, "bg", False):
         if getattr(a, "retry", None) is not None:
             p = paths()
-            q = wq.view(wq.judged(p, wq.load(root)), wq.failure_limit(load_config(p)))
-            _ready(a, q, a.gate)  # fail in the foreground; the child checks again under the runner lock
+            q = wq.view(_marked(a, p, root, None, a.gate), wq.failure_limit(load_config(p)))
+            _ready(a, q, a.gate, root)  # fail in the foreground; the child checks again under the runner lock
         code = _background(a, root)
         a.ended = True                          # the detached child says how the list stands
         return code

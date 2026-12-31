@@ -155,7 +155,7 @@ computer (the picture's bytes arrived in both), otherwise with fake CLIs; not ye
 `ui`. `ccx advanced` (same as `ccx -h --all`) lists every group: memory and context (with `mem` and `handoff`),
 accounting and reports (with `verify` and `lead`), between agents (the commands open sessions call: `peek`, `board`, `say`,
 `reply`), advanced (the work queue, the hub, several projects, installing: `q`, `init`, `projects`, `where`, `intake`,
-`sync`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`, `demo`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
+`sync`, `mcp`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`, `demo`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
 `ab`, `bench`, `improve`, `namecheck`); `ccx dev trial ...` is `ccx trial ...`. In `ccx run -h`, `ccx resume -h`,
 `ccx verify -h` and `ccx lead -h` the rarely used options sit under an "advanced" heading. This is help layout only:
 every command and option keeps its name and parses as before (`tests/data/cli_surface.json` froze the full list
@@ -1210,8 +1210,26 @@ the person turns it on (`ccx config set hooks.antigravity_start true`, then `ccx
 it out; experimental, #610, not yet run by a real Antigravity). That hook shows only the notice, a handoff to
 Antigravity or `any`, and one line when a handoff to another tool is unread, as `injectSteps`, and prints nothing at
 all when there is nothing to take over; its input has no `source`, so a conversation id it has
-seen before counts as resumed. Without a hook, the task-checkpoint skill tells the model to run the
-same command when the person says "continue". Two layers: the rules above live once in `ccx/takeover.py`; each tool
+seen before counts as resumed (see below). Without a hook, the task-checkpoint skill tells the model to run the
+same command when the person says "continue".
+
+**An old conversation is told too** (#1829, experimental: made-up session files only). Someone works in Claude Code, goes on in
+the same folder with Codex, and writes in the old Claude Code window the next day: before it answers, that conversation is told which tool
+worked here since you last wrote in it, what you asked there, the files it changed inside this workspace (six named, the rest counted; as its log says, so
+an edit that failed counts too), and whether it finished, stopped midway or may still be at work, with the same read-only command for more. It is
+asked to begin its answer with one line about that and to read those files again. When the other tool only ran commands and finished, it is asked to
+mention it only if that matters. It works both ways between Claude Code and Codex, in a window that was never closed as in one opened again,
+with or without a `.ccx/` in the project. A handoff the other tool left counts, and so does its answer to one of yours (taken over, or
+blocked and why). At most six sessions of each tool are told of at once (it says when there may be more). Each session of the other tool is told once in a conversation; again, with everything not said yet, only when you were away from
+that conversation for 30 minutes and the other one worked on. Nothing is said when the other tool only answered in words, or changed only files
+elsewhere, nor to a sub-agent. What the tool did by itself meanwhile (a task in the background that woke it, one long turn) hides nothing. The first
+time in a conversation begun before this version, ccx goes by the last thing the tool itself wrote there, by the time in the record.
+The step has half a second. What it could not finish it looks at again at your next message, and if that fails as well it says so. For
+Antigravity it comes from its start hook, together with a handoff written to it since; whether that hook runs when an old conversation is opened
+again is not known. Its own other windows, and tools without a reader (DeepSeek), are not looked at. This too passes your words
+from one vendor's session to the other's model; `hooks.takeover false` turns it off.
+
+Two layers: the rules above live once in `ccx/takeover.py`; each tool
 only says where its sessions for a folder are and where the last turn stands (a reader named by `takeover` in its
 adapter, see `ccx/agents/_template.py`). Claude Code, Codex and Antigravity have readers; a tool without one is skipped, and a
 new tool needs only its reader (a test registers a made-up third tool that way). The read command reads a tool whose
@@ -2101,7 +2119,7 @@ other agent with its own reason. The rules:
   one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
   `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
   tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
-  in the worst case be tried by every tool you have set up. Tried with fake CLIs only. With `run.go_on` on (off as shipped) a job that waited
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only. With `run.go_on = true` (off as shipped) a job that waited
   for a limit to come back goes on by itself, and each vendor may then have one more turn ([go-on](go-on.md)); so may it when you type `ccx resume`.
 - **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
   the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
@@ -2168,7 +2186,9 @@ other agent with its own reason. The rules:
   is a small program that starts the real one), nobody goes on, and `quota_no_switch`, `capacity_recovery` or
   `takeover.not_switched` names it. The same when ccx could not look at all programs. While it still runs, `ccx resume`,
   `ccx task resume`, `--carry-on` and the queue do not go on with that job either; `--not-agent PID` (with `ccx resume` and
-  `--carry-on`) says that you looked and it is another program.
+  `--carry-on`) says that you looked and it is another program. In a write run its own next step (a stronger model, say) does not
+  start either when ccx sees it at work, nor do the later runs of `ccx batch --merge` or the docs stage of `ccx way --preset`. The receipt's `needs_lead` names
+  an agent that still runs, and the rows of `ccx q run` have the same words (#2148; tried with fake CLIs only).
   On Windows a program of its own that ccx may not read is passed over.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)

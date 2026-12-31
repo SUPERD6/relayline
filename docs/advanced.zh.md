@@ -87,7 +87,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `intake` | 不推荐（直接把 issue 链接给总管会话）。你在自己的私有 GitHub 仓库里提 issue 当任务：`status`、`list`、`pull`、`ask`、`done`（`--pr`、`--branch`、`--cost`、`--unverified`、`--close`） | 实验性（需要 `intake.github`；没在真实仓库上验证过） |
 | `sync` | 把技能、记忆、钩子、MCP 接进两个工具；Windows 上 PATH 里只有 `ccx.cmd` 时，再补一个 Git Bash 认的 `ccx`（`command`）；不带 `--apply` 只演练；`--only skills,memory,hooks,mcp,command` | 普通功能 |
 | `config` | `set`、`get`、`list` | 普通功能 |
-| `uninstall` | 移除 ccx 的钩子和标记块，以及 `ccx sync` 和 `ccx skills install` 自己建的技能链接、`ccx sync` 登记的 MCP 服务；后来被改过的、没有记录的留着并点名。它不删记录：最后列出还留着什么（你的 hub、设置的备份、各项目里的 `.ccx` 文件夹、程序本身）、在哪、怎么删；不带 `--apply` 只演练 | 普通功能 |
+| `mcp add`、`mcp status`、`mcp remove`、`mcp config` | 用各家自己的命令，把这个文件夹的项目经 MCP 接到这台电脑上的 Claude Code、Codex、Antigravity，并看能不能用；`config 名字` 打印给别的软件用的那一段；不带 `--apply` 只演练；`--jobs look`（默认）、`read`、`write`，`--check 名字=命令`，`--max-usd`（[说明](mcp-jobs.zh.md#接入)） | 实验性 |
+| `uninstall` | 移除 ccx 的钩子和标记块，以及 `ccx sync` 和 `ccx skills install` 自己建的技能链接、`ccx sync` 和 `ccx mcp add` 登记的 MCP 服务；后来被改过的、没有记录的留着并点名。它不删记录：最后列出还留着什么（你的 hub、设置的备份、各项目里的 `.ccx` 文件夹、程序本身）、在哪、怎么删；不带 `--apply` 只演练 | 普通功能 |
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |
 | `agents` | 每个智能体 CLI：厂商、能做什么、测过的版本 | 普通功能 |
 | `models` | 每个工具现在用哪个模型；`use 新模型 --for 旧模型`（`--agent`）、`back`（`--agent`）、`--check`（去问各工具有没有新型号）、`--json`：见[功能详解](features.zh.md) | 实验性（只做过工程检查） |
@@ -123,12 +124,16 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 或等补审（`review.late`）、或等你同意 AI 第一次改这里的文件（`ccx held 文件夹 --kind first --ok`；在网页上或 `ccx run` 开工前同意的，不会叫它开始）时，等的东西一到，ccx 自己再跑一次 `ccx q run`，你当时写的 `--max-usd`、`--max`、`--lanes` 照旧。
 你停掉的、带 `--once` 跑的、窗口被关掉的不会；里面有按量付费的、或者可能派给按量付费的，也不会，要你自己再跑。要改文件又只能共用项目文件夹的块
 （有没提交的改动，或者不在 git 里），点没点头都一块一块轮着做；点过头的，只读但带检查的块也不和它们同时跑。额度用完不算一次，点没点头都一样。点过头的单子里，点了名的那家包月快用完（用量过了 `quota.avoid_above`，
-出厂 80%）、用完后会或可能会接着扣钱时，还没开工的块也换一家开工，和做到一半额度用完时一样，回执里写明跳过了谁（`passed_over`）；别家也接不了的，`ccx q ls` 写明在等哪家的额度、等到什么时候。`ccx q run` 的输出里 `list` 写明什么时候再运行
+出厂 80%）、用完后会或可能会接着扣钱时，还没开工的块也换一家开工，和做到一半额度用完时一样，回执里写明跳过了谁（`passed_over`）；别家也接不了的，`ccx q ls` 写明在等哪家的额度、等到什么时候。点过头的单子里，要改文件的块不用等前一块被收下：前一块是在自己的副本里做的、检查通过、别家的 AI 审过没发现问题，后一块就在一个已经带着那份改动的新副本里开工（前面有几块就先并到一起），
+`ccx q ls` 在它那一行写 `built on q1, lands after`（接着 q1 做的，排在它后面收）。最后 `ccx q accept --all-ready` 按先后一次收下，后一块不会丢下前一块单独进来。所以你退回前一块的话，接着它做的那些也收不了，要重做；除非前一块在它自己的副本里改好（`ccx resume`）再收下。
+照旧要等的：没有检查、没审、只有自己那家审过、审出问题、「没核实」、被判不对、之后又改过的，还有和另一块也要用到的活改了同一处的。因此有别的块在等的那一块总会审一遍，哪怕单看它的改动不用审：至少多叫一次 AI，审出问题时还有一轮修改和一次复审。
+你点头之前就做完的也算：单子跑到一半再 `ccx q nod` 一次，认的是那时已经做完的各块（输出里的 `goes_on_from`）。
+带 `--gate`、设了 `[worktree] base = "upstream"`、前一块和别的块共用一个会话（`--lanes`）、只读的块、自己指定了分支（`from_branch`）的块，都不这样做。`ccx q run` 的输出里 `list` 写明什么时候再运行
 （`next`：`now` 现在、`at` 到某个时间、`no` 不用，`why` 是原因）。之后新加或改过的块要再点一次，对这一批
 `ccx stop` 以后也要再点；`ccx q nod --off` 是收回点头，队列又变回有什么就做什么。`ccx stop --all` 停的是那一刻在跑的几批：
 当时没在跑的一批，点过的头还在，`ccx stop --lift` 以后你再跑 `ccx q run` 就接着做。还没同意 AI 改这里的文件时，`ccx q nod` 当场就说（`first_change`），并给出要你输入的那一行；在那之前只做只读的块。
 该审、但审的几家都没额度没审成的块，`ccx q ls` 和 `ccx q accept` 会写 `not reviewed: ...`，照旧能收下。合进主分支、调高花费上限、删除，还有在
-L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会自己再跑 `ccx q run`（[go-on.zh.md](go-on.zh.md)，Windows）。
+L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会自己再跑 `ccx q run`（[go-on.zh.md](go-on.zh.md)）。
 实验性：只用假 CLI 跑过。
 
 ### 维护（`ccx -h --all` 只列名字）
@@ -261,7 +266,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `run.stall_minutes`（0） | 这么久没有任何事件就结束这次尝试，标 `stalled`；确认它全停干净了，由 `defaults.crash_fallback` 里的另一家接着做（[说明](timeouts.zh.md#卡住检测实验性默认关)） | 实验性 |
 | `run.offline_stop`（`true`） | 断了连接、各家 AI 的服务一家都连不上：停下、留着已做的，不换别家（[说明](timeouts.zh.md#电脑睡着断网硬盘快满实验性)） | 实验性 |
 | `run.min_free_mb`（100） | ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工；0 = 不看 | 实验性（100 是估的） |
-| `run.go_on`（`false`） | Windows：额度用完、重启、断电停下的活自己接着做，插着电源时会叫醒电脑（[说明](go-on.zh.md)） | 实验性 |
+| `run.go_on`（`false`） | 额度用完、重启、断电停下的活自己接着做。`lists`：只接整份点过头的排队；`true`：单独的活也接（Windows）。Windows 上靠定时，插着电源时会叫醒电脑；排队的在开新对话时、`ccx ui` 开着时也会接上，三个系统都行（[说明](go-on.zh.md)） | 实验性 |
 | `run.keep_awake`（`false`） | 有活在跑、又插着电源时，不让电脑自己睡（Windows、macOS；[说明](go-on.zh.md)） | 实验性 |
 | `run.preflight_files`（`false`） | 简报或 `git diff -- 路径` 检查点名的文件不存在就在启动子 agent 前停下（额外的窄规则；关闭时与以前完全一样）；`--no-preflight-files` 跳过（[简报检查](brief-check.zh.md)） | 实验性 |
 | `run.max_usd`（0） | 每件活的上限，不管从哪条命令或连接派的；按官方 API 价折算成美元，包月订阅不会因此另外扣钱；写了 `--max-usd` 以它为准；0 = 不限 | 普通功能 |
@@ -279,7 +284,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `backup.before_upgrade`（`true`） | ccx 换了版本后，第一条命令先把 ccx 自己的数据打一包再写东西；ccx 从不自动删这些包（[backup.zh.md](backup.zh.md)） | 实验性（从一个真的旧版本试过，Linux、假 Claude；没在真电脑上试） |
 | `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 实验性（真实钩子超时未验证） |
 | `hooks.antigravity_start`（`false`） | `ccx sync` 往 Antigravity 的 `~/.gemini/config/hooks.json` 里加 ccx 自己的开工钩子组，新开的 Antigravity 对话会被告知哪里的活停在半路（设回 `false` 再同步或 `ccx uninstall` 就拿掉；#610） | 实验性（没在真的 Antigravity 上跑过） |
-| `hooks.takeover`（`true`） | 开场时提示一次：另一家在这个工作区的会话，或这一家自己的上一段对话（#1693），断在半路（`false` 只关这条自动提示） | 实验性（收尾标记在一台机器的真实会话上核对过，#1201） |
+| `hooks.takeover`（`true`） | 开场时提示一次：另一家在这个工作区的会话，或这一家自己的上一段对话（#1693），断在半路；回到旧对话时也说一次，你上次在那里说话之后别家在这里干了什么（#1829）（`false` 只关这两条自动提示） | 实验性（收尾标记在一台机器的真实会话上核对过，#1201） |
 
 ### 提示、上下文和记忆
 

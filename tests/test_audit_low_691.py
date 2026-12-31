@@ -37,7 +37,7 @@ def test_write_keeps_line_endings_and_leaves_no_temp_file(tmp_path):
 def test_failing_mcp_add_is_a_one_line_error_naming_the_command():
     argv = [sys.executable, "-c", "import sys; print('no such server', file=sys.stderr); sys.exit(3)"]
     with pytest.raises(RuntimeError) as e:
-        sync._run_mcp(argv, "codex mcp add demo")
+        sync.run_mcp(argv, "codex mcp add demo")
     msg = str(e.value)
     assert "codex mcp add demo" in msg and "exit 3" in msg and "no such server" in msg
     assert "\n" not in msg
@@ -45,7 +45,7 @@ def test_failing_mcp_add_is_a_one_line_error_naming_the_command():
 
 def test_mcp_add_that_cannot_start_is_a_runtime_error():
     with pytest.raises(RuntimeError, match="could not run"):
-        sync._run_mcp(["/definitely/not/a/real/binary-691"], "claude mcp add-json -s user demo")
+        sync.run_mcp(["/definitely/not/a/real/binary-691"], "claude mcp add-json -s user demo")
 
 
 def test_doctor_summary_says_to_install_a_missing_cli():

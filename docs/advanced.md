@@ -89,7 +89,8 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `intake` | not recommended (give the lead session the issue link instead): tasks you file as issues in a PRIVATE GitHub repository: `status`, `list`, `pull`, `ask`, `done` (`--pr`, `--branch`, `--cost`, `--unverified`, `--close`) | Experimental (needs `intake.github`; not verified against a real repository) |
 | `sync` | link skills, memory, hooks and MCP into both tools, and on Windows add a `ccx` for Git Bash where only a `ccx.cmd` is on PATH (`command`); dry run unless `--apply`; `--only skills,memory,hooks,mcp,command` | Shipped |
 | `config` | `set`, `get`, `list` | Shipped |
-| `uninstall` | remove ccx hooks and blocks and the skill links `ccx sync` and `ccx skills install` made and the MCP servers `ccx sync` added; what was changed since, or has no record, stays and is named. It deletes no records: the end lists what is still there (your hub, copies of settings, `.ccx` folders in projects, the program), where, and how to remove it; dry run unless `--apply` | Shipped |
+| `mcp add`, `mcp status`, `mcp remove`, `mcp config` | connect the project of this folder to the Claude Code, Codex and Antigravity installed here over MCP, through each tool's own command, and look whether it works; `config NAME` prints the entry for another program; dry run unless `--apply`; `--jobs look` (default), `read` or `write`, `--check NAME=COMMAND`, `--max-usd` ([guide](mcp-jobs.md#connect-it)) | Experimental |
+| `uninstall` | remove ccx hooks and blocks and the skill links `ccx sync` and `ccx skills install` made and the MCP servers `ccx sync` and `ccx mcp add` added; what was changed since, or has no record, stays and is named. It deletes no records: the end lists what is still there (your hub, copies of settings, `.ccx` folders in projects, the program), where, and how to remove it; dry run unless `--apply` | Shipped |
 | `repair` | re-count ledger rows written before a counting fix; dry run unless `--apply` | Shipped |
 | `agents` | each agent CLI: vendor, abilities, tested version | Shipped |
 | `models` | which model each tool runs; `use MODEL --for OLD` (`--agent`), `back` (`--agent`), `--check` (ask the tools for new ones), `--json`: [details](features.md#tiers-configtierstoml-override-in-hubccxtierstoml) | Experimental (engineering checks only) |
@@ -137,12 +138,19 @@ Pieces that change files and have to share the project folder (it has uncommitte
 under a yes none of them runs beside a piece that only reads and has a check. A
 usage limit counts as no try, with a yes or without. Under a yes, a piece that names a tool whose plan is nearly used up (past `quota.avoid_above`,
 80% as shipped) and would then go on, or may go on, for money begins on another tool, as it would go on there after a limit in the middle; its receipt says who was passed over (`passed_over`).
-When nobody else can take it either, `ccx q ls` says which limit it waits for and until when. The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
+When nobody else can take it either, `ccx q ls` says which limit it waits for and until when. Under a yes, a piece that writes does not wait until the one before it is accepted, if that one was done in a copy of its own, its check passed
+and an AI of another vendor reviewed it and found nothing: it begins in a new copy that already holds that work (of several pieces, all of it joined), and
+`ccx q ls` writes `built on q1, lands after` in its line. `ccx q accept --all-ready` then takes them in order, in one go; a later one never without
+the one it was built on. So when you turn the earlier one down, what was built on it cannot be accepted either: it has to be done again, unless the earlier one is put right in its own copy (`ccx resume`) and accepted.
+Still waited for: a piece with no check, no review, or one by its own vendor only, with findings, "not verified", judged wrong, changed since, or one that changes the same place as
+another that is needed too. A piece that others wait for is therefore always reviewed, also when its change alone would not have asked for it: one more AI call at least, and when that finds something a round of repair and a second review.
+What was done before your yes counts too: a new `ccx q nod` in the middle of a list goes by the finished pieces as they are then (`goes_on_from` in its answer). Not with `--gate`, `[worktree] base = "upstream"`, from a piece that shares its session with another one (`--lanes`), nor for a piece that
+only reads or names a branch (`from_branch`). The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
 later, and everything after a `ccx stop` on the batch, waits for a new `ccx q nod`; `ccx q nod --off` takes the yes back, and
 the queue runs whatever is ready again. `ccx stop --all` stops the batches that run at that moment: one that waited
 keeps its yes and goes on with your next `ccx q run` after `ccx stop --lift`. Where no AI may change files yet, the answer of `ccx q nod` says so at once (`first_change`), with the line you type; until then only the pieces that read are done. A piece whose review was due but could not
 be made (every reviewer at its limit) is shown as `not reviewed: ...` by `ccx q ls` and by `ccx q accept`; it can still be accepted. Not part of it: landing in the main branch, a higher cap, deleting, and, in a project
-at L0, changing files. With `run.go_on`, ccx starts `ccx q run` again itself ([go-on.md](go-on.md), Windows). Experimental: run
+at L0, changing files. With `run.go_on`, ccx starts `ccx q run` again itself ([go-on.md](go-on.md)). Experimental: run
 with fake CLIs only.
 
 ### Maintenance (`ccx -h --all` lists names only)
@@ -287,7 +295,7 @@ say why.
 | `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled`; once it is certain that all of it is over another agent of `defaults.crash_fallback` goes on ([details](timeouts.md#stall-detection-experimental-off-by-default)) | Experimental |
 | `run.offline_stop` (`true`) | an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool ([details](timeouts.md#the-computer-sleeps-has-no-network-or-has-almost-no-disk-left-experimental)) | Experimental |
 | `run.min_free_mb` (100) | start no run while fewer MB are free where ccx's folder, the project or the temp folder is; 0 = do not look | Experimental (100 is an estimate) |
-| `run.go_on` (`false`) | Windows: work a usage limit, a restart or a power cut stopped goes on by itself, waking the computer when it is plugged in ([details](go-on.md)) | Experimental |
+| `run.go_on` (`false`) | Work a usage limit, a restart or a power cut stopped goes on by itself. `lists`: only a queue whose whole list you said yes to. `true`: single runs too (Windows). On Windows an alarm starts it, waking the computer when it is plugged in; a queue also goes on when a conversation begins or `ccx ui` is open, on every system ([details](go-on.md)) | Experimental |
 | `run.keep_awake` (`false`) | while a run is at work and the computer is plugged in, it does not go to sleep by itself (Windows, macOS; [details](go-on.md)) | Experimental |
 | `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or a `git diff -- PATH` check names is missing (extra, narrow rules; off = exactly as before); `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
 | `run.max_usd` (0) | cap of every job, whichever command or connection starts it, in $ at API prices (a subscription does not charge them); `--max-usd` wins; 0 = no limit | Shipped |
@@ -305,7 +313,7 @@ say why.
 | `backup.before_upgrade` (`true`) | the first command after ccx changed its version packs ccx's own data before it writes anything; packs are never deleted by ccx ([backup.md](backup.md)) | Experimental (tried from one real older version on Linux with a stand-in Claude; not on a real computer) |
 | `hooks.timeout_s` (2.0) | seconds a session hook may run | Experimental (the live hook timeout is not verified) |
 | `hooks.antigravity_start` (`false`) | `ccx sync` puts ccx's SessionStart group into Antigravity's `~/.gemini/config/hooks.json`, so a new Antigravity conversation is told where work stopped mid-task (`false` plus a sync, or `ccx uninstall`, takes it out; #610) | Experimental (not run by a real Antigravity) |
-| `hooks.takeover` (`true`) | at session start, say once that another tool's session in this workspace, or this tool's own earlier conversation (#1693), stopped mid-task (`false` turns off only this automatic notice) | Experimental (stop marks checked on one machine's real sessions, #1201) |
+| `hooks.takeover` (`true`) | at session start, say once that another tool's session in this workspace, or this tool's own earlier conversation (#1693), stopped mid-task; and in an old conversation, once, what another tool did here since you last wrote in it (#1829) (`false` turns off only these automatic notices) | Experimental (stop marks checked on one machine's real sessions, #1201) |
 
 ### Prompt, context and memory
 

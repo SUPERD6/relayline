@@ -1239,11 +1239,11 @@ def test_a_sub_agent_does_not_replace_the_data(hub, monkeypatch, capsys):
 
 # what is below <hub>/ccx and not in a pack: at work, a reading or cache, made again by itself, or what a person allowed
 LEFT = set("""go-on.json go-on.lock go-on-work.lock go-on-error.txt archived.jsonl runs backups backup.json backup.lock ledger.lock settings.lock autonomy.lock takeover.lock autonomy.json grants.jsonl
-    held held.more codex-zst-usage takeover-seen.json quota-refresh.json quota-refresh.jsonl quota.jsonl quota-stops.jsonl
+    held held.more codex-zst-usage takeover-seen.json went-on.json quota-refresh.json quota-refresh.jsonl quota.jsonl quota-stops.jsonl
     codex-quota-cache.json queue-runs projects.json projects.scanning now-readers now-reader-locks desk-readers models-told.stamp
     models-check.stamp startup-upkeep.stamp start-notice-seen.json agent-readiness.json agents-asked.jsonl agent-home wake
     ui-actions ui-actions.jsonl task-locks trial.json skill-backups session-claims report put-off mcp-calls.jsonl intake.log
-    hook-timeouts.jsonl hook-errors.jsonl notify-hooks.jsonl dispatch-stopped.json discussions context-turns.json
+    mcp hook-timeouts.jsonl hook-errors.jsonl notify-hooks.jsonl dispatch-stopped.json discussions context-turns.json
     context-hints.json codex-hooks-anchor.txt codex-catalogs README.md now-github- backup- desk-seen.json memory.lock memory.os.lock notify resources
     start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json
     cli-check cli-check.json cli-check.lock cli-check.stamp cli-check-told.stamp closed-projects.json closed-projects.os.lock modules.json

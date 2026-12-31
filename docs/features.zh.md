@@ -129,7 +129,7 @@ ccx resume <run_id> --image now.png "还是不对，你看"
 `ccx -h` 只列 8 个日常命令：`setup`、`doctor`、`run`、`show`、`resume`、`stop`、`undo`、`ui`。
 `ccx advanced`（等于 `ccx -h --all`）列出所有分组：记忆和上下文（含 `mem`、`handoff`）、账本和报告（含 `verify`、`lead`）、
 智能体之间（开着的会话互相调用的 `peek`、`board`、`say`、`reply`）、进阶（工作队列、hub、多个项目、安装接线：`q`、`init`、
-`projects`、`where`、`intake`、`sync`、`config`、`uninstall`、`repair`、`agents`、`ask`、`now`、`demo`）、维护，开发者用的放最后。`ccx dev` 列出开发者命令
+`projects`、`where`、`intake`、`sync`、`mcp`、`config`、`uninstall`、`repair`、`agents`、`ask`、`now`、`demo`）、维护，开发者用的放最后。`ccx dev` 列出开发者命令
 （`trial`、`ab`、`bench`、`improve`、`namecheck`）；`ccx dev trial ...` 就是 `ccx trial ...`。`ccx run -h`、
 `ccx resume -h`、`ccx verify -h`、`ccx lead -h` 里不常用的选项放在 "advanced" 标题下。只改帮助排版：每个命令和选项
 名字不变、照旧解析（`tests/data/cli_surface.json` 冻结了完整清单，有测试核对）。
@@ -555,8 +555,20 @@ git 状态，以及用户要求交回时怎么交，#1828；什么都不写，�
 SessionStart 钩子，要用户打开才装（`ccx config set hooks.antigravity_start true`，再 `ccx sync --apply`：ccx 只往
 `~/.gemini/config/hooks.json` 里加自己的 `ccx-takeover` 一组，设回 `false` 再同步或 `ccx uninstall` 就拿掉；实验性，#610，还没在真的 Antigravity
 上跑过）。这个钩子只给接手提示、写给 Antigravity 或 any 的交接，以及写给别家还没看的交接一行提示，用 `injectSteps` 输出，没有可接的活时什么都不输出；它的输入里
-没有 `source`，所以见过的对话 id 算续接。没有钩子时，task-checkpoint 技能让模型在
-用户说「继续」时跑同一条命令。分两层：上面这些规则在 `ccx/takeover.py` 里只写一份；每一家只说明自己在这个文件夹的会话记录在哪、
+没有 `source`，所以见过的对话 id 算续接（见下一段）。没有钩子时，task-checkpoint 技能让模型在
+用户说「继续」时跑同一条命令。
+
+**旧对话也会被告知**（#1829，实验性：只用编出来的会话记录试过）。你在 Claude Code 里做了一半，换到 Codex 在同一个文件夹接着做，第二天又回到 Claude Code 的旧窗口说话：
+它回答之前会先被告知，你上次在这段对话里说话之后是哪一家在这里干过活、你在那边说的是什么、在这个工作区里改了哪些文件（写出六个，其余报个数；照那边的记录算，没改成的也会算进去），
+以及那边是做完了、断在半路，还是可能还在干，并给出同一条只读命令去看细节。ccx 要它第一句先把这件事告诉你，并重新读那些文件；那一家只跑过命令、已经收尾的，只在有关时才提。
+Claude Code 和 Codex 两个方向都行；窗口一直没关、或关了再打开都行；项目里有没有 `.ccx/` 都行。那一家留下的交接、对你的交接的答复（接下了，或接不了和原因）也会一起说。
+每家一次最多说六个会话（可能还有更多时会说明）。那一家的每个会话，在一段对话里只说一次；只有你离开这段对话满 30 分钟、那边又接着干了，才再说一次，把还没说过的都补上。那一家只是说了话、或只改了别处的文件，就不提；子智能体也看不到。
+这一家自己在这期间做的事（后台任务结束把它叫醒、一轮跑很久）不会盖掉别家的活。这个版本之前就开着的对话，头一次按记录里的时间，从这一家自己最后写下的东西算起。
+这一步最多用半秒；没查完的，下一次你说话时再查，还查不完就直说没查完。
+Antigravity 靠它的开场钩子，连同这之后写给它的交接一起说；重新打开旧对话时这个钩子会不会跑，还不知道。同一家的另一个窗口、没有读取器的一家（DeepSeek）不看。
+这也会把你在一家说的话交给另一家的模型；`hooks.takeover false` 一起关掉。
+
+分两层：上面这些规则在 `ccx/takeover.py` 里只写一份；每一家只说明自己在这个文件夹的会话记录在哪、
 最后一轮停在哪（适配器里的 `takeover` 指向它的读取器，见 `ccx/agents/_template.py`）。现在 Claude Code、Codex 和 Antigravity 有读取器；
 没有读取器的一家直接跳过，接新的一家只加它的读取器（有测试注册一个编出来的第三家来验证）。读进度的命令能读适配器里填了
 `sessions` 的一家，或只填了 `handoff` 的一家（Antigravity：它的用量还不读）。Antigravity 的读取器还分不出「在等用户批准」
@@ -1227,7 +1239,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
   换几家都还是同一件活、同一个上限（`--max-usd`），换家不重给。第一行写明经过了哪几家、各自为什么停：
   `reassigned claude (out of quota)→codex (out of quota)→antigravity`（收据里的 `went_through`，MCP 派活工具里的 `moved`）。
   都用完时，`quota_no_switch` 写每家怎么停的，以及接过这件活的几家里最早几点重置。没设上限的话，一件活最坏会把你装好的每一家都试一遍。只用假 CLI 试过。
-  打开了 `run.go_on`（出厂关）时，等过一次额度的活会自己接着做，那时每家可以再轮一次（[说明](go-on.zh.md)）；你自己敲 `ccx resume` 也一样。
+  `run.go_on` 设成 `true`（出厂关）时，等过一次额度的活会自己接着做，那时每家可以再轮一次（[说明](go-on.zh.md)）；你自己敲 `ccx resume` 也一样。
 - **没登录的那家跳过。** 算它轮过了，照额度用完的办法换下一家，一开始就派给它的也一样。登录只有你能做，所以收据写明是哪家：
   `needs_login`，第一行也写（`codex looks logged out: log in once with ...`），别家把活做完了也照样写。停下的那家还有程序在跑，就先不换；只是日志里出现了 login 之类的字样、说不准的，也不换，`hint` 会写明。
   到了时间上限（`defaults.timeout_sec`）还在干活的不换家：可能只是活太长。活停在它那里并说清楚。
@@ -1262,7 +1274,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
   （macOS 不让看它自带程序的环境）；Windows 上只认得出最后一次尝试里父进程链没断的。不看的情形：`blocked` 或 `failed` 后升档升到另一家，以及只读的活因额度或满载换家（#2064；只用假 CLI 试过）。
   前一家的 AI 自己不在此列：不管因为什么换，也包括上面两种不看的情形，它没停就不开始下一家。ccx 会等自己启动的那个程序结束；5 秒后还有和它的命令行同名的程序在跑
   （npm 装的 Codex 是一个小程序，再由它启动真正的那个），就谁也不接，`quota_no_switch`、`capacity_recovery` 或 `takeover.not_switched` 会点名。ccx 没能看全所有程序时也一样不换。
-  它还在跑的时候，`ccx resume`、`ccx task resume`、`--carry-on` 和队列也不会接着做这件活；你看过、确认那是别的程序，就给 `ccx resume` 或 `--carry-on` 加 `--not-agent 编号`。Windows 上它启动的程序里不让 ccx 读的会漏看。
+  它还在跑的时候，`ccx resume`、`ccx task resume`、`--carry-on` 和队列也不会接着做这件活；你看过、确认那是别的程序，就给 `ccx resume` 或 `--carry-on` 加 `--not-agent 编号`。能改文件的活里，ccx 看到它还在跑时，同一家的下一步（比如换更强的型号）也不开始，`ccx batch --merge` 后面的几次运行和 `ccx way --preset` 的写文档阶段一样要等。回执的 `needs_lead` 会点名还在跑的 AI，`ccx q run` 的每一行也写同样的话（#2148；只用假 CLI 试过）。Windows 上它启动的程序里不让 ccx 读的会漏看。
 - **自动审查**的审查者额度用完时，不再试共用同一份额度的另一个型号，直接问下一家的审查者；没有别家时审查记 `not-run` 并写明原因。
   （Antigravity 的两份额度算两份。）`[review] mode = "tests"` 时还没做到：那里只问第一个审查者。
 

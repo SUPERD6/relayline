@@ -1052,8 +1052,10 @@ def _held_at_start(req: Request, p: Paths, cfg: dict, to: str) -> bool:
     not begin on it: that would be a failure of the job, which only waits for a limit now."""
     cli = _program_of(cfg, to)
     own, given = list(cfg["permissions"][cli][req.mode]), [str(x) for x in (provider_of(cfg, to) or {}).get("args") or []]
+    start = (req.branch_preview or {}).get("base_sha") or req.from_branch           # its files are not those in the folder
     return bool(
         req.mode == "read" and agents.unsafe_to_read(p, cfg, to) or _module_refused(req, to, req.cwd, cfg)
+        or start and repofiles.others_in(cli, req.cwd, start)
         or not allowlist.handwritten(cfg, to, [("", own), ("", given)], agents.get(cli).model_args)["allowed"]
         or repofiles.why_not(cli, req.cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, own + given), note=False)
         or not (agents.cli_version(cli) or getattr(agents.cli_version, "__wrapped__", agents.cli_version)(cli)))   # a busy machine may miss it once
@@ -2566,7 +2568,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     itself = None                        # that because the agent before it is not over (takeover_run.itself_at_work)
     kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
-    ended = (None, None, record)         # the last agent's process: (pid, its start, its run)
+    ended, ran = (None, None, record), ""       # the last agent's process: (pid, its start, its run); and which program that was
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
     words_before: list[str] = []         # the last words of those that had this job, for the one that goes on
@@ -2663,10 +2665,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             oc, kept_back = oc or Outcome(ok=False, kind="refused", error=why), why
             _write_record(run_dir, record)
             break
-        if (had := record["attempts"]) and had[-1]["agent"] != spec["agent"] and (why := takeover.itself_at_work(record, ended, cli)):
+        told = moving or quota_move == len(record["attempts"]) or oc and oc.kind == "capacity"         # those say it below
+        if why := takeover.next_held_back(record, ended, ran, spec["agent"], write=req.mode == "write", told=bool(told)):
             kept_back = itself = why
-            if not moving and quota_move != len(had) and oc.kind != "capacity":        # those say it below
-                takeover.nobody_went_on(record, {"from": had[-1]["agent"], "itself": True, "not_switched": f"nobody took over: {why}"[:300]})
             _write_record(run_dir, record)
             break
         to = spec["agent"]
@@ -3020,7 +3021,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         look_at_repo_settings()           # before anything else starts here
         if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
             return _closed_by_another(p, run_id, run_dir)
-        ended = (record.get("pid"), record.get("pid_start"), record)        # for what it may have left running (takeover_run)
+        ended, ran = (record.get("pid"), record.get("pid_start"), record), cli       # for what it may have left running (takeover_run)
         record["pid"] = None          # #828: the child is gone; a late `ccx stop` must not kill a pid the OS has reused
         _write_record(run_dir, record)
         dt = round(time.time() - t0, 1)
@@ -3551,7 +3552,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
     agent_over = False  # an incomplete look can also leave agent_running empty
     if oc and record["attempts"] and not itself:     # for who goes on with the job in another run: they look again, so no wait here
-        agent_over = takeover.itself_at_work(record, ended, cli, wait=0, closing=True) is None and ended[0] is not None
+        agent_over = takeover.itself_at_work(record, ended, ran, wait=0, closing=True) is None and ended[0] is not None
         if record.get("agent_running"):              # the checks and reviews below may take long, and be cut off
             _write_record(run_dir, record)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
