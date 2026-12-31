@@ -81,6 +81,36 @@ the live UI; static export remains read-only.
   <img alt="Architecture: Claude Code, Codex and DeepSeek connect to ccx, each can lead or take work; a lead hands a brief to another, which runs headless and returns JSON; ccx routes, reruns the check, asks another vendor to review, and writes a receipt for every delegated run (cost, check, review, verdict, undo) into the ledger, and reads the other tools' sessions for the shared working context; below: the personal layer (hub: shared memory, skills, MCP, ledger), the project layer (.ccx: context.md, journal, board, handoffs, checkpoints, undo snapshots, queue) and ccx ui, a local page with the receipts and where tokens go. Gemini CLI: a worker adapter, not run for real" src="assets/architecture-light.svg" width="100%">
 </picture>
 
+## Show it a picture
+
+```
+ccx run --to claude --image shot.png "the button is cut off, as in the picture: find out why"
+ccx run --to codex --image before.png --image after.png "make it look like the second one"
+ccx resume <run_id> --image now.png "still wrong, look"
+```
+
+The model gets the picture itself, not only the name of the file. PNG, JPEG, GIF and WebP, up to 5 MB each, 20 for a job and
+20 MB together; what a file is, its first bytes say, not its name. A file that is none of these, is too large or is not there stops the
+command before anything starts.
+
+- **Codex and Claude Code can be given pictures.** Gemini CLI, Antigravity, dsh and the providers (DeepSeek and others) cannot, or ccx does
+  not know that they can: named with `--to`, they are not started and the message says who can. ccx itself picks one that can for the work,
+  also when the quota ends and another vendor goes on. A reviewer that can comes first; when there is none, the review says that it did
+  not see them.
+- **They stay with the job.** They are copied into the run's folder at the start, so you can move or delete the file. A
+  retry, another AI that takes over, the reviewer and `ccx run --after` get them; `ccx resume` sends only what that conversation has not
+  seen. If you hand such a job by name to an AI that cannot see them (`--after RUN --to gemini`), it goes on and is told which
+  pictures it is missing, so that it asks instead of guessing. The same is said of one whose copy is gone.
+- **The receipt says which ones went to whom**: `"pictures": "shot.png; sent to codex, claude"`. `run.json` has their checksums too.
+- **A picture may lie anywhere**, not only in the project: screenshots rarely do. It goes to the service of the AI that does the
+  work and of the one that reviews it, so name only what they may see.
+- If the service itself refuses a picture (a damaged file, a screenshot many thousand pixels long), give the task again with `--new` and a
+  smaller one: the old conversation may keep the refused picture.
+- The queue (`ccx q`), `ccx batch`, `ccx ask`, `ccx way`, `ccx discuss`, the MCP job tools and the chat page take none yet; `ccx relay continue` hands none on.
+
+**Experimental**: tried with the real `codex` 0.180.0 and `claude` 2.1.358 against a stand-in for their services on the same
+computer (the picture's bytes arrived in both), otherwise with fake CLIs; not yet with a real model.
+
 ## Commands: everyday first, nothing removed
 
 `ccx -h` lists the eight everyday commands only: `setup`, `doctor`, `run`, `show`, `resume`, `stop`, `undo`,
@@ -2339,7 +2369,10 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `--branch fix-login` makes it `fix-login-<run_id>`. The run id is always at the end, so the name is a new one and ccx
   knows the branch again when it merges or clears away. Pieces of a list and of `ccx batch` stay on `ccx/<run_id>`. Add
   `--dry-run` to see the folder, the branch (with `RUN_ID` in it) and the commit it starts from; nothing is made. A folder
-  that is not there, one inside the project and a name git does not take are refused before anything starts. On a drive
+  that is not there, one inside the project and a name git does not take are refused before anything starts. While the
+  folder is not there or takes nothing (its drive is not plugged in or is locked), a list stops with its pieces still to do, none counted as
+  failed, and a half-done one waits for the drive; `ccx batch` skips the pieces that need it and does the others; a one-time yes
+  is not used up. On a drive
   that can be unplugged name a folder on it, not the empty folder it is mounted at: that one is there without the drive
   too, and `git worktree lock` the worktrees on it, or git forgets them after some months; `ccx project prune` leaves a locked one alone until `git worktree unlock`. With `--base upstream` the run fetches first, so it can start from a newer commit than `--dry-run` showed.
   **Start on another branch (experimental, tested with fake agents).** Use
@@ -2394,7 +2427,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   chain breaks (a record missing or unreadable, a loop, over 20 resumes), the merge is refused with `cannot tell
   where this run started` rather than measured from the merge-base.
   Both merges take the branch the run's worktree has checked out, and
-  only when it is `ccx/<id>` of the run or of a run up its resume chain; a worktree on a detached HEAD or moved to
+  only when it is `ccx/<id>` (or the name begun with `--branch`) of the run or of a run up its resume chain; a worktree on a detached HEAD or moved to
   another branch is refused (`the worktree is not on a branch` / `the worktree is on X, not ...`) rather than merged
   by the branch name the queue noted when the run ended; `ccx q accept` then says to switch the worktree back
   (`git -C <worktree> switch ccx/<id>`, given only when that is the branch ccx made for this work) and accept again,

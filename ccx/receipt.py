@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, printed, remotemain, staging, wholejob, worktree_files
+from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, pictures, printed, remotemain, staging, wholejob, worktree_files
 from .assessment import assess, files_before, not_seen_to_run, not_verified, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
@@ -545,6 +545,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         #                                                                                the one go on with them its sub-agent asked for
         if record.get(key):
             out[key] = record[key]
+    if said := pictures.line(record):
+        out["pictures"] = said
     from .takeover_run import hands, how_to_log_in, logins
     if needs := logins(record):              # also when another agent went on and did the job
         out["needs_login"] = needs

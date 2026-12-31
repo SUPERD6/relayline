@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import uuid
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path, PurePosixPath
 
@@ -51,7 +52,10 @@ def worktree_path(root: Path, run_id: str, location: str = "sibling") -> Path:
     if location == "inside":
         return canonical(root / ".ccx" / "worktrees" / run_id)
     if location != "sibling":           # a folder for the worktrees of all projects: two of them may have one name
-        return canonical(Path(location) / SIBLING_WORKTREE_DIR / gitpaths.place_name(root) / run_id)
+        try:
+            return canonical(Path(location) / SIBLING_WORKTREE_DIR / gitpaths.place_name(root) / run_id)
+        except OSError as e:            # a locked drive on Windows
+            raise _not_usable(location, e) from e
     return canonical(root.parent / SIBLING_WORKTREE_DIR / root.name / run_id)
 
 
@@ -67,23 +71,57 @@ def made_by_ccx(folder: Path) -> bool:
     return up.parent.name == SIBLING_WORKTREE_DIR or (up.name, up.parent.name) == ("worktrees", ".ccx")
 
 
+class NoPlace(diskroom.NotStarted, ValueError):
+    """The run did not start: the folder that worktree.location names cannot be used now (its drive is not plugged in)."""
+
+
 def _named_folder(root: Path, wt: Path, location: str, look: bool = False) -> None:
     """Get the folder that worktree.location names ready for this project, with the note by which ccx knows later whose the
     worktrees in it are. Raises before anything is made when it cannot be used; `look`: only that."""
-    folder = canonical(location)
+    try:
+        _use_folder(root, wt, canonical(location), look)
+    except NoPlace:
+        raise
+    except OSError as e:                     # there, and locked or read-only
+        raise _not_usable(location, e) from e
+
+
+def _not_usable(location: str, e: OSError) -> diskroom.NotStarted:
+    said = f"worktree.location: {location} cannot be used now ({e.strerror or e}); nothing was started"
+    return (diskroom.DiskFull if diskroom.is_full(e) else NoPlace)(said)
+
+
+def place_away(worktree: str | None) -> str | None:
+    """Why this worktree cannot be reached now, when it is in a folder that worktree.location named and that whole folder is
+    not to be seen (its drive is not plugged in, or locked). None when it is, or when the worktree alone is gone: somebody
+    deleted that one. In ccx's other two places a folder that is gone was moved or deleted."""
+    at = Path(worktree) if worktree else None
+    if at is None or not made_by_ccx(at) or not re.search("-[0-9a-f]{8}$", at.parent.name) or os.path.isdir(at.parents[2]):
+        return None
+    return (f"its work so far is in {at}, and the folder {at.parents[2]} is not to be seen now. Plug in or unlock its drive, then go "
+            "on. If it is gone for good: `ccx q done <id> --ok 0`, and add the piece again")
+
+
+def _use_folder(root: Path, wt: Path, folder: Path, look: bool) -> None:
     if not folder.is_dir():
-        raise ValueError(f"worktree.location: there is no folder {folder}. Make it first, or set another place")
+        raise NoPlace(f"worktree.location: there is no folder {folder}. Plug in its drive or make it first, or set another place")
     if folder.is_relative_to(root):
-        raise ValueError(f"worktree.location: {folder} is in the project itself; for that, set it to inside")
+        raise NoPlace(f"worktree.location: {folder} is in the project itself; for that, set it to inside")
     if wt.parent.parent != folder / SIBLING_WORKTREE_DIR:
-        raise ValueError(f"worktree.location: a link in {folder} leads elsewhere, to {wt.parent}")
+        raise NoPlace(f"worktree.location: a link in {folder} leads elsewhere, to {wt.parent}")
+    # a drive may take nothing any more, also where all the folders and the note are there. Not by `tempfile`: on Windows, Python
+    # before 3.13 tries again without an end where writing is refused
+    probe = next((d for d in (wt.parent, wt.parent.parent) if d.is_dir()), folder) / f".ccx-try-{uuid.uuid4().hex}"
+    os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    with suppress(OSError):             # it was taken: a scanner that holds it now does not matter
+        probe.unlink()
     if look:
         return
     wt.parent.mkdir(parents=True, exist_ok=True)
     if gitpaths.noted_project(wt.parent) is None:
         atomic_text(wt.parent / gitpaths.PROJECT_NOTE, str(root))
     if worktree_repo(wt) != root:
-        raise ValueError(f"worktree.location: {wt.parent / gitpaths.PROJECT_NOTE} names another project")
+        raise NoPlace(f"worktree.location: {wt.parent / gitpaths.PROJECT_NOTE} names another project")
 
 
 def branch_name(start: str | None, run_id: str) -> str:
@@ -277,7 +315,7 @@ def place_preview(cwd: Path, name_start: str | None = None, base: str | None = N
     name = branch_name(name_start, "RUN_ID")
     for up in [str(x) for x in PurePosixPath(name).parents][:-1]:       # git has no room for team/x beside a branch `team`
         if _git(root, "show-ref", "--verify", "-q", f"refs/heads/{up}")[0] == 0:
-            raise ValueError(f"--branch: there is a branch {printed.shown(up)}, and git takes no branch {printed.shown(up)}/... beside it")
+            raise ValueError(f"{'--branch: ' if name_start else ''}there is a branch {printed.shown(up)}, and git takes no branch {printed.shown(up)}/... beside it")
     return {"folder": str(wt), "branch": name, "from": branch["base_sha"] or None}
 
 

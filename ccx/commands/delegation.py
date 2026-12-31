@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
-               personcheck, plan_check, prepare, printed, quota, quotaprobe, router, usage, wholejob)
+               personcheck, pictures, plan_check, prepare, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
@@ -128,7 +128,7 @@ def _hidden_start(a, prev=None, *, after=None) -> bool:
 
 
 def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None, *,
-                cwd=None, hidden=False, base: dict | None = None) -> dict:
+                cwd=None, hidden=False, shown=(), base: dict | None = None) -> dict:
     """Re-run this exact command detached; the run id is fixed up front so the caller can poll it. `procs`, when
     given, gets the detached process (for `--bg --wait N`, which waits on it in the same call)."""
     from .common import detach
@@ -138,6 +138,7 @@ def _background(argv: list[str], p, procs: list | None = None, piped: str | None
         raise ValueError("CCX_BG_ID names no run id reserved here; nothing was started")
     run_id = given or ledger.new_run_id(p)       # its folder made here: no other run can draw the same id
     log = p.runs / run_id / "bg.log"
+    pictures.leave(log.parent, shown)
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)
     word = personcheck.hand_on(p, [onlyperson.CAP_BG])
@@ -209,7 +210,7 @@ def _look_at_words(a) -> None:
 
 
 def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, cwd, hidden=False, brief_warnings: list | None = None,
-                   base: dict | None = None, piped: str | None = None, before: str | None = None) -> int:
+                   base: dict | None = None, piped: str | None = None, before: str | None = None, shown=()) -> int:
     """`--bg`: detach and print the run id. `--bg --wait N` (one call instead of `--bg` then `ccx show --wait`):
     the id goes to stderr at once (flushed: a lead whose tool call is cut off still has it), then this process waits
     up to N s. Finished: the final compact result on stdout (exit 0 / 2 as a foreground run). Not finished:
@@ -217,7 +218,7 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, cwd, hidden=False,
     once with the end of its log; refusals write a finished record (_bg_refused /
     _bg_not_delegated) and end it the same way."""
     procs: list = []
-    bg = _background(argv, p, procs, piped, cwd=cwd, hidden=hidden, base=base)
+    bg = _background(argv, p, procs, piped, cwd=cwd, hidden=hidden, shown=shown, base=base)
     if brief_warnings:
         bg["brief_warnings"] = brief_warnings
     if before:
@@ -621,6 +622,8 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
             payload[key] = getattr(a, key)
     if getattr(a, "no_copy", False):
         payload["no_copy"] = True
+    if getattr(a, "image", None):
+        payload["image"] = pictures.agreed(pictures.named(a))
     return {"kind": "cli_dispatch", "project": project or cwd, "executor": executor, "payload": payload}
 
 
@@ -895,6 +898,17 @@ def _step_of(p, prev: dict, req=None):
         yield
 
 
+def pictures_go(a, to: str | None, cfg: dict, p=None, before: dict | None = None) -> None:
+    """Refuse here, before --bg detaches anything, what `--image` names and cannot go along, and an AI named for the work
+    that cannot be shown a picture."""
+    if a.image:
+        now = pictures.named(a)
+        if before:                                              # with those that the job has: not too many together
+            pictures.gathered(p, Request(to="", brief="", pictures=now), before)
+        if to and (to in NAMES or provider_of(cfg, to)):        # an unknown name: said where it is looked up
+            pictures.refuse(Request(to=to, brief="", images=tuple(a.image)), to, cfg)
+
+
 def _run_task(a, admission, held) -> int:
     from . import after, carry_on
     carry_on.check(a)
@@ -943,6 +957,7 @@ def _run_task(a, admission, held) -> int:
         raise ValueError("--bg needs the task as text, --brief-file FILE, or - to read it from stdin")
     if a.wait is not None and not a.bg:
         raise ValueError("--wait N goes with --bg (a foreground run already waits until it is done)")
+    pictures_go(a, a.provider or (a.to if a.to != "auto" else None), cfg, p, before)
     dry_run = bool(getattr(a, "dry_run", False))
     if dry_run and a.bg:
         raise ValueError("--dry-run only shows the plan, in the foreground: drop --bg")
@@ -986,12 +1001,12 @@ def _run_task(a, admission, held) -> int:
     if not_taken := role and roles.notice(role_settings, runs_with):
         print(f"ccx: {not_taken}", file=sys.stderr, flush=True)
     named = getattr(a, "branch", None)
-    if (copy := a.worktree and apply_mode(_run_spec(a, text))["mode"] == "write") and a.bg or named is not None:
-        try:                                     # the place and the branch, as the run itself would refuse them
+    if (copy := a.worktree and apply_mode(_run_spec(a, text))["mode"] == "write") or named is not None:
+        try:                                     # the place and the branch, as the run itself would refuse them, before a yes is used up
             if named is not None and (before or not copy):
                 raise ValueError(BRANCH_NEEDS)
             place_preview(folder, named, getattr(a, "base", None), branch)
-        except ValueError as e:
+        except (ValueError, diskroom.NotStarted) as e:
             _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
             raise
     own_id = None
@@ -1065,13 +1080,13 @@ def _run_task(a, admission, held) -> int:
         _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True, agreed=bool(admission))
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
-                              before=getattr(a, "done_before", None))
+                              before=getattr(a, "done_before", None), shown=pictures.named(a))
     text = _brief(a)
     user_task = _user_task(a, text)
     caller = _caller(a.caller)
     spec = _run_spec(a, text)
     if before:                                   # sized by the whole job, which was given out already
-        spec.update(goes_on=True, brief=after.whole(p, before, text))
+        spec.update(goes_on=True, brief=after.whole(p, before, text), pictures=spec["pictures"] or bool(pictures.rows_of(before)))
     if person_named_to(caller, a.to, a.force) and not a.proposal:
         # with --project or --autonomy it is a manager's dispatch, which keeps small work like a lead's (#172): the
         # refusal then says so, as the same words outside a listed project do start (#1662)
@@ -1139,7 +1154,7 @@ def _run_task(a, admission, held) -> int:
             to = kw.get("provider") or kw["to"]
             require_installed(cfg, to)       # #1658: also before a yes is used up
             require_space(cfg, p, Path(a.cwd or os.getcwd()))
-            first = Request(brief=text, **asked)
+            first = Request(brief=text, images=tuple(a.image or ()), **asked)
             can_start(first, to, cfg)
             check_left(first, p, cfg, spends_yes=not admission and bool(a.grant is not None or a.approved or person_proposal))
     approved = bool(admission or a.approved or person_proposal)
@@ -1203,7 +1218,7 @@ def _run_task(a, admission, held) -> int:
         jobcost.look(p, before, {**caps(a, cfg), "caps_agreed": bool(admission)}, ask=True, after=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
-                              before=getattr(a, "done_before", None))
+                              before=getattr(a, "done_before", None), shown=pictures.named(a))
     lead = lead_session_id(caller)
     cwd = Path(a.cwd or os.getcwd())
     if role and not a.brief_file:
@@ -1234,9 +1249,11 @@ def _run_task(a, admission, held) -> int:
                   user_words_text=admission.files.get("user_words_file") if admission else None,
                   restart_task=admission.files.get("restart_task") if admission else None,
                   before_start=admission.start if admission else None, caps_agreed=bool(admission),
+                  images=tuple(a.image or ()), pictures=pictures.named(a),
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
         from ..delegate import carried_on, hold_limits
+        req.pictures = pictures.gathered(p, req, before)
         return _dry_run(p, hold_limits(p, req, before, cfg) if before else cfg if prev else carried_on(p, req, cfg)[1], req, route)
     if preauth:
         try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
@@ -1696,7 +1713,7 @@ def _cmd_task(a, held) -> int:
         except (OSError, ValueError, KeyError):
             rec = {"run_id": last.get("run_id")}
         barred = (joblimits.of(p, rec) or {}).get("not_these") or ()        # ccx's own pick is no word of the person that lets one in again
-        there = others(last["to"], load_config(p))
+        there = pictures.able_first(rec, others(last["to"], load_config(p)), load_config(p))
         to = next((x for x in there if x not in barred), None)
         if to is None:          # no other tool installed: none is named (#1199 step 4)
             kept = [x for x in there if x in barred]
@@ -1911,7 +1928,7 @@ def _pipeline_resume(a, p) -> int:
     from .. import pipeline, pipeline_resume
     require_hub()
     given = [flag for flag, on in (
-        ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
+        ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--image", a.image), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
         ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--no-fallback", a.no_fallback), ("--model", a.model),
         ("--auto-escalate", hasattr(a, "auto_escalate")), ("--subagents", hasattr(a, "subagents")), ("--context", hasattr(a, "context")),
@@ -1975,6 +1992,9 @@ def _cmd_resume(a, admission=None) -> int:
             _brief(a)
         _user_task(a)
         prev = ledger.load_run(p, a.run_id)          # an unknown run id fails here, not in the detached child
+        from ..takeover_run import provider
+        cfg = load_config(p)
+        pictures_go(a, provider(prev, p, cfg, a.model) or prev.get("to"), cfg, p, prev)
         if a.check:                                  # the same check the child makes, before anything detaches
             _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
         sweep(p)
@@ -1991,7 +2011,8 @@ def _cmd_resume(a, admission=None) -> int:
                         a.reviewer, a.review)
         piped = _brief(a) if a.brief == ["-"] and not a.brief_file else None       # first: nobody is asked for a task that is not there
         _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True, agreed=bool(admission))
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=prev.get("cwd"), hidden=_hidden_start(a, prev), piped=piped)
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=prev.get("cwd"), hidden=_hidden_start(a, prev), piped=piped,
+                              shown=pictures.named(a))
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   resume_overrides=tuple(k for k, said in (
@@ -1999,6 +2020,7 @@ def _cmd_resume(a, admission=None) -> int:
                       ("share_context", hasattr(a, "context"))) if said),
                   subagents=getattr(a, "subagents", "auto"), share_context=getattr(a, "context", None),
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
+                  images=tuple(a.image or ()), pictures=pictures.named(a),
                   user_task=_user_task(a), before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
@@ -2901,6 +2923,12 @@ def cmd_propose(a) -> int:
     return 0
 
 
+def _image_flag(ap) -> None:
+    ap.add_argument("--image", metavar="FILE", action="append", help="a picture (PNG, JPEG, GIF, WebP) the AI is to see, a "
+                    "screenshot or a drawing; once for each. Who takes the job over or reviews it sees it too; an AI that "
+                    "cannot be given one is not started")
+
+
 def _no_copy_flag(ap) -> None:
     ap.add_argument("--no-copy", action="store_true", help="with `[snapshots] no_git` on, in a folder that is not in git: "
                     "start without copying the folder first; what the run changes cannot be undone then")
@@ -2932,6 +2960,7 @@ def register(sub) -> None:
     r.add_argument("--role", type=role_name,
                    help="experimental: configured role: agent/model/effort and optional run defaults")
     r.add_argument("--brief-file")
+    _image_flag(r)
     r.add_argument("--strict-brief", action="store_true", help="experimental: refuse dispatch on static brief "
                    "warnings (default: warn on stderr and in the receipt, then continue)")
     r.add_argument("--preflight-files", action=argparse.BooleanOptionalAction, default=None,
@@ -2998,8 +3027,8 @@ def register(sub) -> None:
                    "HEAD with a note). ccx fetches only that upstream first when [worktree] fetch is on (default)")
     base.add_argument("--from-branch", metavar="NAME", help="experimental; with --worktree: start a write run from an existing "
                       "local or remote-tracking branch (e.g. topic or origin/topic), without fetching")
-    r.add_argument("--branch", metavar="START", help="with --worktree: what the name of its new branch starts with, then "
-                   "comes the run id (team/ gives team/20300131-093000-1a2b; default ccx/). --dry-run shows folder and branch")
+    r.add_argument("--branch", metavar="START", help="experimental; with --worktree: what the name of its new branch starts "
+                   "with, then comes the run id (team/ gives team/20300131-093000-1a2b; default ccx/). --dry-run shows folder and branch")
     adv.add_argument("--quota", action="append", metavar="AGENT=USED",
                    help="share of a subscription's quota already used (claude=0.8; default: read by ccx, "
                         "`ccx quota`); the fuller it is, the dearer that quota is priced, so pay-per-token "
@@ -3136,6 +3165,7 @@ def register(sub) -> None:
                     "--yes and --max-usd are taken")
     rs.add_argument("brief", nargs="*")
     rs.add_argument("--brief-file")
+    _image_flag(rs)
     rs.add_argument("--grant", metavar="ID", help="one-use verified spend grant for this run and follow-up")
     rs.add_argument("--user-task-file", help="UTF-8 original task for test review; otherwise keep the saved task")
     rs.add_argument("--bg", action="store_true", help="run detached, as ccx run --bg (needs the text, "

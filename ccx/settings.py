@@ -350,8 +350,8 @@ SETTINGS = {
                                 "works there too; without the copy the run does not start (`--no-copy` starts it; default "
                                 "false: such a run cannot be undone)"),
     "worktree.location": Setting(str, "sibling | inside | the full path of a folder: new git worktrees beside the repository "
-                                      "(default), in <repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore), or in "
-                                      "<folder>/.ccx-worktrees/<repo>-<8 characters>/<run_id>",
+                                      "(default), in <repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore), or (experimental) "
+                                      "in <folder>/.ccx-worktrees/<repo>-<8 characters>/<run_id>",
                                  after=_location),
     "worktree.fetch": (_bool, "true | false: fetch the current upstream before a new worktree (default true; "
                               "warn only, never pull or change the local base)"),

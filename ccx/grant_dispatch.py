@@ -5,7 +5,7 @@ import hashlib
 import math
 from pathlib import Path
 
-from . import fixrounds, grants, ledger, project, queue as wq, queuerules, snapshots, workspace
+from . import fixrounds, grants, ledger, pictures, project, queue as wq, queuerules, snapshots, workspace
 from .budget_hold import Holds
 from .config import load_config
 from .modes import resolve_mode
@@ -30,6 +30,8 @@ def operation(p, a, files=None) -> dict:
             payload.pop(key, None)           # not given: the same operation as before the option existed
     if not payload.get("no_copy"):
         payload.pop("no_copy", None)
+    if not payload.get("image"):
+        payload.pop("image", None)
     if getattr(a, "role", None):
         payload["explicit"] = sorted(a._explicit - {"--grant", "--approved", "--bg", "--wait"})
     kind = "spend"
@@ -45,6 +47,9 @@ def operation(p, a, files=None) -> dict:
                 text = raw.decode("utf-8-sig")
                 files[key] = text if key == "user_words_file" else text.replace("\r\n", "\n").replace("\r", "\n")
                 payload[key] = {"path": str(workspace.canonical(path)), "sha256": hashlib.sha256(raw).hexdigest()}
+        if payload.get("image"):
+            files["image"] = pictures.read(a.image)
+            payload["image"] = pictures.agreed(files["image"])
         brief = files.get("brief_file", " ".join(a.brief) if a.brief != ["-"] else "")
         if not brief.strip():
             raise ValueError("--grant requires task text or --brief-file")

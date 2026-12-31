@@ -443,9 +443,10 @@ def _request(a, argv: list[str], what: str) -> dict:
     except OSError:                                         # the folder it was typed in is gone
         folder = Path(".")
     words, rest = [], iter(argv)
-    # the file with the task, as it can be read from anywhere
+    # the file with the task and its pictures, as they can be read from anywhere
     named = {v: str(Path(v).resolve()) if _from_here(v, True) or v[:1] == "~" else v
-             for k in ("brief_file", "user_task_file", "user_words_file") if isinstance(v := getattr(a, k, None), str) and v != "-"}
+             for v in (*(getattr(a, k, None) for k in ("brief_file", "user_task_file", "user_words_file")), *(getattr(a, "image", None) or ()))
+             if isinstance(v, str) and v != "-"}
     placed = hasattr(a, "cwd") and not (a.cmd == "run" and a.project)      # that names the folder itself
     for x in rest:
         if hasattr(a, "cwd") and x.partition("=")[0] == "--cwd":
