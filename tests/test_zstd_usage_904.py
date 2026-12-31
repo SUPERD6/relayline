@@ -164,8 +164,8 @@ def test_plain_and_compressed_fold_the_same_way(fake, exclude):
     assert got == want
     assert fake.decoded() == [plain.name + ".zst"]
     if not exclude:
-        assert [(e["session"], e["model"]) for e in got[0]] == [
-            ("forked", "m1"), ("second", "m2"), ("second", "m2")]
+        assert [(e["session"], e["model"], e["usage"]["input_tokens"] + e["usage"]["cached_input_tokens"]) for e in got[0]] == [
+            ("forked", "m1", 300), ("second", "m2", 50), ("second", "m2", 40), ("second", "m2", 7)]   # its first total is its own (#2327)
 
 
 def test_a_compressed_file_named_after_an_excluded_session_is_left_out_whole(fake):
