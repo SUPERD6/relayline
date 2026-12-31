@@ -110,6 +110,7 @@ ADAPTER = Adapter(
                                           # CONTRIBUTING.md
     repo_files_always=False,              # True: the same files can undo the permissions of a run; asked before a write run too
     repo_files_off=False,                 # True: `invocation` leaves them out of read runs; False: ccx asks a person
+    second_folder=False,                  # True: ccx can let it write in one more repository (`ccx run --also`)
     services=(),                          # where its model is reached, e.g. ("https://api.example.com",)
     label="",                             # the name people read ("" = NAME), e.g. "Example CLI"
     login_files=(),                       # files under home() that exist once logged in (never read); () = the

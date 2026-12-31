@@ -20,8 +20,6 @@ KEY = "also"                    # in the run's record: {"cwd": the second folder
 # of the second folder, but kept under its own name in there
 ITS_OWN = ("copies", "repo_settings_marks", "repo_settings_root", "repo_settings_changed", "diffstat")
 
-CAN = ("claude", "codex")
-
 
 @dataclass(frozen=True)
 class Beside(Paths):
@@ -107,9 +105,10 @@ def able(agents, cfg: dict) -> list[str]:
 
 def cannot(agent: str, cfg: dict) -> str | None:
     """Why this agent cannot be given a second folder; None when it can."""
+    from . import agents
     pv = provider_of(cfg, agent)
     cli = pv.get("agent", "claude") if pv else agent
-    if cli not in CAN:
+    if cli not in agents.NAMES or not agents.get(cli).second_folder:
         return f"{agent} cannot be let into a second folder: only Claude Code and Codex can (--also)"
     if cli == "codex" and (cfg.get("security") or {}).get("credential_guard", False) is not False:
         return f"{agent} cannot be let into a second folder while security.credential_guard is on: its rules know one folder (--also)"

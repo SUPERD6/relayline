@@ -645,13 +645,13 @@ class TestTheParts(TwoFolders):
         home = Path(self.tmp.name) / "codex-home"
         home.mkdir(exist_ok=True)
         (home / "config.toml").write_text('[sandbox_workspace_write]\nwritable_roots = ["/mine"]\n', encoding="utf-8")
-        old = os.environ.get("CODEX_HOME")
-        os.environ["CODEX_HOME"] = str(home)
-        self.addCleanup(lambda: os.environ.pop("CODEX_HOME") if old is None else os.environ.update(CODEX_HOME=old))
+        env = mock.patch.dict(os.environ, {"CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(home)})
+        env.start()
+        self.addCleanup(env.stop)
         self.assertEqual(codex_agent.reach_args("config", Path("/b")), ["-c", f'sandbox_workspace_write.writable_roots={json.dumps(["/mine", str(Path("/b"))])}'])
         self.assertEqual(codex_agent.reach_args("config"), [])
         self.assertEqual(codex_agent.reach_args("config", Path("/b"), False), ["-c", f'sandbox_workspace_write.writable_roots={json.dumps([str(Path("/b"))])}'])
         off = {"clean": False}
         self.assertTrue(codex_agent.reads_own_config({}, off, False, []))
-        for extra, lean, args in (({"CODEX_HOME": "x"}, False, []), ({}, True, []), ({}, False, ["--ignore-user-config"])):
+        for extra, lean, args in (({"CODEX_HOME": "x", "CODEX_SQLITE_HOME": "x"}, False, []), ({}, True, []), ({}, False, ["--ignore-user-config"])):
             self.assertFalse(codex_agent.reads_own_config(extra, off, lean, args))

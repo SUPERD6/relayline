@@ -480,6 +480,7 @@ READERS = {"read_row", "read_entry", "read_event"}          # the owner's reader
 LOOKS = {"exists", "is_file", "stat", "resolve"}            # asking about the file, not reading it
 NAMED_ELSEWHERE = {
     ("config.py", "ledger.jsonl"): "Paths.ledger: where the hub keeps it",
+    ("beside.py", "ledger.jsonl"): "Beside.ledger: a name of its own, so that the hub's is not taken for the second folders'; no such file is written",
     ("commands/board.py", "board.jsonl"): "asks only whether the project has a board, on every prompt",
     ("project.py", "board.jsonl"): "left_outside asks only whether there is anything in it (#1425)",
     ("queuecopy.py", "queue.jsonl"): "queue.load asks it for the lines, queue.journal for the file they are in",
