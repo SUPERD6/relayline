@@ -1049,6 +1049,14 @@ def test_manual_resume_reviews_the_whole_chain(tmp_path, monkeypatch, history):
         fix["resumed_from"] = fix["run_id"]
     ledger.write_record(p.runs / fix["run_id"], fix)
     _local_agents(tmp_path, monkeypatch, FAKE_WRITE="a.py=x = 3\n")
+    if history in ("missing", "missing_tests", "cycle"):
+        # An incomplete chain alone cannot authorize a resume. Establish the job
+        # settings separately, leaving the broken writer history in place.
+        before = Path("a.py").read_bytes()
+        code, out = run_ccx(run_env(tmp_path), "resume", "--review", "on", fix["run_id"], "set x to 3")
+        assert code == 3 and "job limits" in out["error"], out
+        assert Path("a.py").read_bytes() == before
+        ledger.write_record(p.runs / fix["run_id"], {**fix, "job_limits": {}})
     if history == "inherited_snapshot":
         monkeypatch.setattr(delegate, "chain_snapshot", lambda *args: None)
         rec = delegate.run(Request(to="claude", resume_run=fix["run_id"], brief="set x to 3",

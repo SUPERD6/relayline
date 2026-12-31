@@ -66,7 +66,8 @@ def _tests_inside(file: Path) -> bool:
         return False
 
 
-def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tuple | None, left: list[str]) -> tuple[str, str]:
+def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tuple | None, left: list[str],
+          only: Callable[[list[str]], list[str]] | None = None) -> tuple[str, str]:
     if not snap:
         return "unknown", "no snapshot from before the run"
     tree, names, untracked = found or (None, [], [])
@@ -82,6 +83,9 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
                if (had or n in names) and not n.startswith(".ccx/") and not _COMPILED.search(n)}
     if any(not had and n not in untracked and n in (snap.get("untracked") or []) for n, had in changed.items()):
         return "unknown", "Git tracks files now that were there before the run, untracked"
+    if only:                                             # one piece of several done as one run: the others' changes stay in
+        mine = set(only(list(changed)))
+        changed = {n: had for n, had in changed.items() if n in mine}
     if any(_BUILD.search(n) and not is_test_settings(n) for n in changed):
         return "unknown", "a build file or a list of dependencies was changed, and the tests may need that as much as the code"
     if any(not had and not (Path(start["repo"]) / n).is_relative_to(cwd.resolve()) for n, had in changed.items()):
@@ -93,7 +97,7 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
     kept = [n for n in named if not _a_test(n)]
     code = {n: had for n, had in changed.items() if not _a_test(n) and n not in named}
     if not code:
-        return "unknown", "nothing but tests, or files the command names, was changed" if changed else "nothing was changed"
+        return "unknown", "nothing but tests, or files the command names, was changed" if changed else "nothing was changed" if not only else "of the files this piece names, none was changed"
 
     def passes(name: str, **kwargs) -> tuple[bool | None, str, list[str]]:
         """(does it, or None; why it cannot be told; the files its Python programs came from)."""
@@ -139,23 +143,25 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
     return "yes", f"it does not pass {put_back}"
 
 
-def before(checks: Checks, cwd: Path, snap: dict | None) -> Callable[[dict], None]:
-    """To be called before the check runs: the folder is taken as it is now. The answer looks at the check once it passed."""
+def before(checks: Checks, cwd: Path, snap: dict | None, only: Callable[[list[str]], list[str]] | None = None) -> Callable[[dict], None]:
+    """To be called before the check runs: the folder is taken as it is now. The answer looks at the check once it passed.
+    `only`: of the changed files (named from the top of the repository), those whose change is asked about; all when None."""
     try:
         failed: list[str] = []
         found = (full_tree(cwd), changes(Path(snap["repo"]), snap, failed, names_only=True)[0], list(untracked_changed(snap))) if snap else None
         found = None if failed else found
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         found = None
-    return lambda check: look(check, checks, cwd, snap, found)
+    return lambda check: look(check, checks, cwd, snap, found, only)
 
 
-def look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tuple[str | None, list[str], list[str]] | None) -> None:
+def look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tuple[str | None, list[str], list[str]] | None,
+         only: Callable[[list[str]], list[str]] | None = None) -> None:
     """Write `reached` and why into `check`. `found`: the folder as the check found it, without what the check itself
     wrote: (its tree, the names of the changed files, those of them that Git did not track before the run). Never fails a run."""
     began, left = time.monotonic(), []
     try:
-        reached, why = _look(check, checks, cwd, snap, found, left)
+        reached, why = _look(check, checks, cwd, snap, found, left, only)
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
         reached, why = "unknown", f"could not be looked at: {' '.join(str(e).split())[:160]}"
     why += "".join(f"; a copy could not be removed: {path}" for path in left)

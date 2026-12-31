@@ -1,5 +1,6 @@
 """`ccx ui --chat` (docs/chat-page.md): what the page may ask for, its made-up data, its words, and one click through in a real
 browser. No AI, no hub, no cost. How a sentence is heard: tests/test_chat_hear.py."""
+import http.client
 import json
 import os
 import re
@@ -130,6 +131,24 @@ class Demo:
         return self("job", id=job)["job"]
 
 
+def test_the_test_command_of_the_made_up_projects():
+    demo = Demo()
+    plan = demo("plan", text="修好导出按钮，Codex 写", open="p-docs")["plan"]
+    assert (plan["tests"]["state"], plan["tests"]["cmd"], "check" in plan) == ("found", "npm test", False)
+    assert demo("answer", need="tests-p-docs", option="nothing") == "bad_request"
+    demo("answer", need="tests-p-docs", option=plan["tests"]["ask"]["options"][0]["key"])
+    plan = demo("plan", text="修好导出按钮，Codex 写", open="p-docs")["plan"]
+    assert (plan["tests"]["state"], plan["check"]) == ("agreed", "project-tests")
+    job = demo("start", plan=plan["id"])["done"]["job"]["id"]
+    demo.now += 60
+    assert demo("job", id=job)["check_ran"] == "npm test"
+    demo("answer", need="tests-p-docs", say="npm run all")
+    assert demo("plan", text="修好导出按钮", open="p-docs")["plan"]["tests"]["cmd"] == "npm run all"
+    demo("answer", need="tests-p-docs", option="off")
+    assert demo("plan", text="修好导出按钮", open="p-docs")["plan"]["tests"]["state"] == "found"
+    assert demo("plan", text="修好导出按钮", open="p-photos")["plan"]["tests"]["state"] == "none"
+
+
 def test_a_plan_starts_nothing_and_a_start_takes_it_once():
     demo = Demo()
     plan = demo("plan", text="修好导出按钮，Codex 写，Claude 审", open="p-shop")["plan"]
@@ -251,6 +270,51 @@ def test_a_split_is_not_promised():
     assert got["wish"]["split"] is True and "not_split" in got["plan"]["notes"]
 
 
+def test_two_jobs_in_one_sentence_are_offered_one_by_one():
+    demo = Demo()
+    text = "分工做：Codex 写导出，Claude 写说明"
+    ask = demo("plan", text=text, open="p-shop", lang="zh")["ask"]
+    first, second, whole = ask["options"]
+    assert "还不会" in ask["ask"] and first["say"] == "先派：写导出（Codex）" and first["then"] == [second["text"]] and second["then"] == [first["text"]]
+    for o, who in ((first, "codex"), (second, "claude")):
+        got = demo("plan", text=o["text"], open="p-shop")
+        assert got["plan"]["by"]["agent"] == who and "split" not in got["wish"]
+    got = demo("plan", text=text, open="p-shop", picked=whole["key"], wish={"task": text, "split": True})
+    assert "not_split" in got["plan"]["notes"] and got["wish"]["task"] == text
+
+
+def test_only_one_of_them_means_that_nobody_else_takes_part():
+    demo = Demo()
+    installed = {a["agent"] for a in demo("look")["agents"] if a.get("installed", True)}
+    got = demo("plan", text="只用 Claude，把标题改成绿色", open="p-shop")
+    assert got["wish"]["to"] == {"agent": "claude"} and set(got["wish"]["not_these"]) == installed - {"claude"} and got["wish"]["task"] == "把标题改成绿色"
+    assert got["plan"]["by"]["agent"] == "claude" and "reviewer" not in got["plan"]
+    wish = {**got["wish"], "reviewer": {"agent": "codex"}, "not_these": [a for a in got["wish"]["not_these"] if a != "codex"]}           # then a reviewer is clicked
+    again = demo("plan", text="只用 Claude，把标题改成绿色", open="p-shop", wish=wish)
+    assert again["plan"]["reviewer"]["agent"] == "codex"
+    got = demo("plan", text="只用 Claude，Codex 审，把标题改成绿色", open="p-shop")
+    assert got["plan"]["reviewer"]["agent"] == "codex" and "codex" not in got["wish"].get("not_these", [])
+
+
+def test_the_job_to_go_on_with_is_picked_from_the_last_ones():
+    demo = Demo()
+    ask = demo("plan", text="继续昨天那个活，按钮改成绿色", open="p-shop", lang="zh")["ask"]
+    *jobs, new = ask["options"]
+    can = {j["id"]: j for j in demo("look", lang="zh")["jobs"] if "go_on" in j["can"]}
+    assert 0 < len(jobs) <= chatdesk.LAST and all(o["key"].partition("/job:")[2] in can and o["text"] == "按钮改成绿色" for o in jobs)
+    ends = [can[o["key"].partition("/job:")[2]] for o in jobs]
+    assert ends == sorted(ends, key=lambda j: j.get("ended_at") or j["started_at"], reverse=True) and all(j["title"] in o["say"] for j, o in zip(ends, jobs))
+    assert "plan" in demo("plan", text="继续昨天那个活，按钮改成绿色", open="p-shop", picked=new["key"], wish={"task": "继续昨天那个活，按钮改成绿色"})
+
+
+def test_a_job_whose_time_cannot_be_read_is_offered_without_it(monkeypatch):
+    def refused(at=None):
+        raise OSError(22, "Invalid argument")
+    monkeypatch.setattr(chatdesk, "time", type("Clock", (), {"localtime": staticmethod(refused), "strftime": time.strftime}))
+    seen = {"projects": [{"id": "p", "name": "shop"}], "jobs": [{"id": "j", "title": "the button", "project": "p", "can": ["go_on"], "ended_at": -2720.0}]}
+    assert chatdesk.Page._go_on(seen) == [("j", {"zh": "the button · shop", "en": "the button · shop"})]
+
+
 def test_a_named_model_is_never_swapped_for_another():
     demo = Demo()
     assert demo("plan", text="Codex 写，Opus 审，改登录", open="p-shop")["plan"]["reviewer"]["model"] == "opus"
@@ -353,21 +417,143 @@ def test_the_demo_page_is_known_as_made_up(monkeypatch):
     assert made == [False, True]
 
 
-def test_the_command_is_off_by_default_and_says_what_it_needs(capsys):
-    a = cli.build_parser().parse_args(["ui"])
-    assert a.chat is False
-    for argv, said in ((["--chat", "--demo", "--workbench"], "live page"), (["--chat", "--changes"], "live page")):
+@pytest.mark.parametrize("argv, page", [
+    ([], "chat"), (["--chat"], "chat"), (["--port", "0"], "chat"), (["--project", "."], "chat"), (["--window"], "chat"), (["--chat", "--demo"], "chat"), (["--chat", "--days", "3"], "chat"),
+    (["--overview"], "overview"), (["--overview", "--project", "."], "overview"), (["--days", "14"], "overview"), (["--days", "7"], "overview"), (["--demo"], "overview"), (["--overview", "--demo"], "overview"), (["--workbench"], "workbench")])
+def test_which_page_opens(argv, page, tmp_path, monkeypatch):
+    """The chat page by itself; what only the overview has (--days, --demo, --export) still means the overview."""
+    opened = []
+
+    class Page:
+        url = "http://127.0.0.1:1/#k=x"
+        once = lambda self: self.url                                             # noqa: E731
+
+        def __init__(self, p, project=None, days=7, **kw):
+            opened.append(("chat" if kw["chat"] else "workbench" if kw["workbench"] else "overview", project, days))
+
+        def serve(self):
+            return "test"
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    monkeypatch.setattr(ui, "UI", Page)
+    monkeypatch.setattr("ccx.chatdesk_window.open_window", lambda url: True)
+    monkeypatch.setattr("ccx.demo.build", lambda base: Paths(tmp_path / "hub"))
+    monkeypatch.setattr("ccx.demo.env", lambda base: {})
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["ui", *argv, *([] if "--window" in argv else ["--no-open"])]) == 0
+    assert opened == [(page, tmp_path if "--project" in argv else None, {"14": 14, "3": 3}.get(argv[-1] if argv else "", 7))]
+
+
+def test_the_setting_for_desktop_agents_keeps_its_page(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    monkeypatch.setattr("ccx.commands.ui._serve", lambda p, project, days, a: opened.append(a.chat) or 0)
+    (tmp_path / "hub" / "ccx").mkdir(parents=True)
+    (tmp_path / "hub" / "ccx" / "tiers.toml").write_text("[ui]\nagent_friendly = true\n", encoding="utf-8")
+    for argv in ([], ["--chat"]):
+        assert cli.main(["ui", *argv]) == 0
+    assert opened == [False, True]
+
+
+def test_pages_that_do_not_go_together_are_said_so(capsys):
+    for argv, said in ((["--chat", "--demo", "--workbench"], "live page"), (["--chat", "--changes"], "live page"), (["--chat", "--overview"], "live page"), (["--overview", "--workbench"], "of its own"),
+                       (["--overview", "--changes"], "of its own"), (["--project", "no-such-folder"], "--overview")):
         assert cli.main(["ui", *argv]) == 2
         assert said in capsys.readouterr().err
 
 
+def follow(srv, key=None, method="GET", site="same-origin"):
+    """What the Overview link gets: the code, and where it leads."""
+    c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
+    c.request(method, "/overview?k=" + (srv.token if key is None else key), headers={"Sec-Fetch-Site": site} if site else {})
+    r = c.getresponse()
+    r.read()
+    return r.status, r.headers.get("Location")
+
+
+def test_the_overview_is_opened_from_the_chat_page_and_outlives_it(tmp_path):
+    p = Paths(tmp_path / "hub")
+    srv = ui.UI(p, None, chat=True, api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=lambda: ui.UI(p, None, 14))
+    at = threading.Thread(target=srv.serve, daemon=True)
+    at.start()
+    try:
+        for key in ("", "another", "%ff"):
+            assert follow(srv, key) == (403, None)                                               # not without the page's key
+        assert follow(srv, site="cross-site") == follow(srv, site="same-site") == (403, None)    # nor from a page that is elsewhere
+        assert follow(srv, method="HEAD") == (405, None) and srv.beside is None
+        code, out = follow(srv)
+        old = srv.beside
+        assert code == 303 and out == old.url and old.port != srv.port and old.token != srv.token and old.days == 14
+        assert get(old, "/api/data")[0] == 200 and get(srv, "/api/data")[0] == 404              # each serves its own, and keeps its own key
+        assert follow(srv, site=None) == (303, out)                                              # the one that is open
+        old.why_stopped = "page closed"
+        old.httpd.shutdown()
+        assert follow(srv)[1] not in (None, out)                                                 # it was closed: another
+        srv.why_stopped = "page closed"
+        srv.httpd.shutdown()
+        at.join(1.5)
+        assert at.is_alive() and get(srv.beside, "/api/data")[0] == 200                          # the chat page is closed, the overview is not
+        srv.beside.stop()
+        at.join(10)
+        assert not at.is_alive()
+    finally:
+        srv.stop()
+
+
+def test_a_page_that_an_ai_opened_leads_to_no_other(tmp_path):
+    srv = ui.UI(Paths(tmp_path / "hub"), None, chat=True, inside="why", api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=lambda: pytest.fail("opened"))
+    threading.Thread(target=srv.serve, daemon=True).start()
+    try:
+        assert follow(srv) == (403, None)
+    finally:
+        srv.stop()
+
+
+def test_an_overview_that_cannot_be_started_is_said(tmp_path):
+    def full():
+        raise OSError("no port")
+    srv = ui.UI(Paths(tmp_path / "hub"), None, chat=True, api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=full)
+    threading.Thread(target=srv.serve, daemon=True).start()
+    try:
+        assert follow(srv) == (500, None) and srv.beside is None
+    finally:
+        srv.stop()
+
+
+def test_the_overview_does_not_open_while_the_shared_folder_is_away(tmp_path, monkeypatch):
+    srv = ui.UI(Paths(tmp_path / "hub"), None, chat=True, api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=lambda: pytest.fail("opened"))
+    threading.Thread(target=srv.serve, daemon=True).start()
+    monkeypatch.setattr(ui, "hub_away", lambda p: "away")
+    try:
+        assert follow(srv) == (409, None)
+    finally:
+        srv.stop()
+
+
+def test_made_up_data_has_no_overview_of_the_real_projects(served):
+    assert follow(served) == (404, None)
+
+
 # -- its words, and that it can be served from elsewhere later
+
+def _inside(js: str, at: int) -> str:
+    """The first argument of a call whose bracket opens just before `at`."""
+    depth = 0
+    for end in range(at, len(js)):
+        depth += (js[end] in "([{") - (js[end] in ")]}")
+        if depth < 0 or not depth and js[end] == ",":
+            return js[at:end]
+    return js[at:]
+
 
 def test_both_languages_have_every_word_the_page_asks_for():
     js = (STATIC / "chat.js").read_text(encoding="utf-8")
     assert WORDS["zh"].keys() == WORDS["en"].keys()
     asked = set(re.findall(r'\bt\("(\w+)"[,)]', js))
     assert len(asked) > 40 and asked <= WORDS["en"].keys(), asked - WORDS["en"].keys()
+    either = {w for m in re.finditer(r'\bt\((?!")', js) for w in re.findall(r'[?:] "(\w+)"', _inside(js, m.end())) if not w.endswith("_")}
+    assert len(either) > 15 and "before_unknown_skip" in either and either <= WORDS["en"].keys(), either - WORDS["en"].keys()
+    judged = {*re.findall(r'proof [!=]== "(\w+)"', js), *(w for a in re.findall(r"\[([^\[\]]*)\]\.includes\(\w+\.proof\)", js) for w in re.findall(r'"(\w+)"', a))}
+    assert "own_word" in judged and judged <= SPEC["words"]["proof"]["words"].keys(), judged
     for made in ("e_", "rev_", "rev_none_", "no_rev_", "why_", "proof_", "state_", "taken_", "c_", "g_", "n_"):
         assert any(k.startswith(made) for k in WORDS["en"]), made
     for made, kind, not_there in (("n_", "note", {"no_undo", "cost_unknown"}),              # beside the button and the price
@@ -680,6 +866,7 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
                    "Object.assign(out.data,{findings:[{say:'off by one in the loop',must:true,fixed:'no'}]});"
                    "Object.assign(out.data.job,{mode:'write',proof:'failed',review:'issues',in_folder:'no',can:['answer','accept','go_on']},window.more||{});"
                    "if(window.more?.resolved)out.data.findings[0].fixed='yes';"
+                   "if(window.more?.reached)out.data.reached=window.more.reached;if(window.more?.why_review)Object.assign(out.data,{why_review:window.more.why_review,reviewer_said:''});"
                    "return new Response(JSON.stringify(out),{status:r.status})}})()")
         b.evaluate("document.querySelector('[data-f=s1]').click()")
         b.wait_for("document.querySelector('#job')?.innerText.includes('off by one in the loop')")
@@ -707,6 +894,15 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
         said, button = shown({"proof": "reviewed", "review": "passed", "check": "missing", "state": "done", "x": "No tests were run."})
         assert button == "Accept anyway"
         assert "Reviewed" in said and "Checked" not in said and "cover" not in said
+        # its check passes without the change too (#2380): not called reviewed, and the button says when nobody looked at it either
+        for review, label in (("passed", "Accept anyway"), ("missing", "Accept without a review")):
+            said, button = shown({"proof": "not_tested", "review": review, "check": "weak", "reached": "no", "state": "said_done", "x": "proves little"})
+            assert button == label and "Not verified" in said and "Reviewed\n" not in said
+        # several pieces merged as one run: the run has no check of its own, one of its pieces does. Not two lines that disagree
+        said, button = shown({"proof": "not_tested", "review": "passed", "check": "missing", "reached": "no", "state": "said_done", "x": WORDS["en"]["reached_no"]})
+        assert button == "Accept anyway" and "No tests were run." not in said
+        said, button = shown({"proof": "not_tested", "review": "skipped", "check": "missing", "reached": "no", "why_review": "small", "state": "said_done", "x": WORDS["en"]["reached_no"]})
+        assert WORDS["en"]["no_rev_small"] in said and WORDS["en"]["not_tested"] not in said
         primary = "[...document.querySelectorAll('#jobTop .acts .primary')].map(n=>n.dataset.f)"
         for proof, review, check, resolved, ready in (
             ("failed", "issues", "weak", False, False),
@@ -768,7 +964,7 @@ def test_tests_are_promised_only_where_there_are_some(served, tmp_path):
             b.evaluate(ASK % "'Claude writes, no review. Fix the footer'")
             b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
             said = b.evaluate(plan)
-            assert ("ccx runs the tests afterwards" in said, "it does not test the result" in said) == (tested, not tested), said
+            assert ("When it is done, ccx runs: pytest -q" in said, WORDS["en"]["no_test_found"] in said) == (tested, not tested), said
             assert "No separate review, as you asked." in said and "still run" not in said
             b.evaluate("document.querySelector('[data-f=start]').click()")
             b.wait_for("!!document.querySelector('#job .way')")

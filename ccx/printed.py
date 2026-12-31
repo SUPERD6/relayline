@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from typing import TypeGuard
 
 MASK = "?"
 
@@ -17,7 +18,7 @@ def plain_name(s: str) -> bool:
     return bool(s) and not s.startswith("-") and all((c.isascii() and c.isalnum()) or c in "._/-" for c in s)
 
 
-def is_run_id(rid) -> bool:
+def is_run_id(rid: object) -> TypeGuard[str]:
     """Could `rid` be a run's id: one plain name (`plain_name`), no path. Any other value in a record is not looked
     up and not taken for a branch."""
     return isinstance(rid, str) and plain_name(rid) and "/" not in rid and rid not in (".", "..")

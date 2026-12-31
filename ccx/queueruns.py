@@ -9,7 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import holds, ledger, queue as wq
+from . import holds, ledger, queue as wq, runlinks
 from .osproc import git_exe, pid_alive
 from .runners import same_process
 from .verdicts import receipt_matches
@@ -75,21 +75,13 @@ def _by_start(recs: list[dict]) -> list[dict]:
     """Oldest first by the record's own start time (`ts`, with fractions). The run folder's name only has whole
     seconds and, in an id of an older ccx, 4 random digits, so a first run and its fix round begun in the same second came out in either order.
     Same or missing time: the run another one points to (review_of, resumed_from) goes first, then the folder name."""
-    by_id = {r.get("run_id"): r for r in recs}
-
-    def depth(r: dict) -> int:
-        n, seen = 0, set()
-        while True:
-            up = by_id.get(r.get("review_of") or r.get("resumed_from"))
-            if up is None or id(up) in seen:
-                return n
-            seen.add(id(r))
-            n, r = n + 1, up
+    positions = runlinks.positions(recs, lambda r: r.get("resumed_from"))
 
     def key(r: dict):
         ts = r.get("ts")
-        return (float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0.0, depth(r),
-                str(r.get("run_id") or ""))
+        start = float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0.0
+        location = positions.get(id(r))
+        return start, location.depth if location else 0, str(r.get("run_id") or "")
     return sorted(recs, key=key)
 
 

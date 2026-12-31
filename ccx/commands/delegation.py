@@ -1528,7 +1528,7 @@ def _run_step(req, p, before: dict, begin=None) -> dict:
             try:
                 before = {**ledger.load_run(p, before["run_id"]), "run_id": before["run_id"]}
             except (OSError, ValueError):
-                pass                             # what the ledger's row says of it is all there is
+                pass                             # `run` below stops for a person (joblimits.last_of)
             refuse_if_busy(p, before, then=f"ccx task resume {req.task}")        # `run` asks it of a session that is resumed
             jobcost.take_over(p, req, before)
             req.route = {**(req.route or {}), "again_of": before["run_id"]}      # but for what its review goes by

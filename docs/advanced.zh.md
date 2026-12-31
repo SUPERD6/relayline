@@ -43,7 +43,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file`。保留已记录的子任务设置、子任务预算、`--no-escalate` 和 `--context off`。要改时用 `--subagents auto\|off\|N`（`--no-subagents` 等同 off。只有原生 Codex 接收并发数，Claude 只控制开关）、`--budget USD`、`--auto-escalate`（恢复本机升档设置）或 `--context auto\|on\|off`（只有重开会话时才会分享主会话最近的工作）。 | 普通功能。手动续跑时保留和修改这几项限制仍属实验性，只用假 CLI 验过。 |
 | `stop` | 停掉正在跑的委派（整棵进程树）。`--wait`。只有确认进程已经退出才算停了；确认不了就返回 `status: stop_unknown`、退出码 2，并写明下一步查什么（#1340）。`--abandon`：不再管这个运行，记成 `abandoned`。进程号已经登记的子智能体会继续跑，还没登记的会取消或结束（实验性，只用假 CLI 测过） | 普通功能 |
 | `undo` | 把可写运行改过的文件放回去，已经收进项目的就从项目里撤；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行；运行本身或接续它的运行还在跑时，在副本里的 `--apply` 会被拒绝（先 `ccx stop`；不带 `--apply` 的预演照常，并说明这一点；#888） | 普通功能 |
-| `ui` | 实时页面：`--project`、`--no-open`、`--port`、`--days`、`--export FILE`、`--demo`、`--keep`；`--chat` 打开[聊天页](chat-page.zh.md)，加 `--demo` 用虚构数据，`--window` 开成单独窗口，`--icon` 在 Windows 桌面放图标（实验性）；`--workbench` 改开[工作台](workbench.zh.md)，回复、验收、退回先预览、第二次点击才写（实验性） | 普通功能（`--workbench` 为实验性） |
+| `ui` | 实时页面：打开[聊天页](chat-page.zh.md)（实验性）：`--project`、`--no-open`、`--port`，`--window` 开成单独窗口，`--icon` 在 Windows 桌面放图标，`--chat --demo` 用虚构数据。`--overview` 打开总览，聊天页上也有按钮；`--days`、`--export FILE`、`--demo`、`--keep` 说的是总览；`--workbench` 改开[工作台](workbench.zh.md)，回复、验收、退回先预览、第二次点击才写（实验性） | 普通功能（`--workbench` 为实验性） |
 
 ### 记忆和上下文
 
@@ -98,7 +98,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `now` | 只读显示本项目未完成的事 | 实验性 |
 | `held` | 列出 ccx 停下来等本人看一眼的事，以及该看哪个文件；`--ok`：看过了，可以继续（留给本人在终端里输入，[能认到什么程度](threat-model.zh.md#仓库自带的设置)）。`--kind`、文件夹：只管那一类、那一处；`--lang zh\|en`：用哪种语言问 | 普通功能 |
 | `walk` | 审查之前把改过的网页照步骤点一遍，每步留一张截图：`set --start 命令 --url 地址`（留给本人在终端里设）、`off`、`show 运行编号`；什么都不写：看这个项目设了没有。要在 ccx 旁边装 Playwright（[walk.zh.md](walk.zh.md)） | 实验性，不设置就不开 |
-| `demo` | 用虚构数据看 `ccx ui`，不需要账号：`--no-open`、`--port`、`--export`、`--dir`、`--keep`、`--workbench`（实验性） | 普通功能 |
+| `demo` | 用虚构数据看 `ccx ui` 的总览，不需要账号：`--no-open`、`--port`、`--export`、`--dir`、`--keep`、`--workbench`（实验性） | 普通功能 |
 
 `ccx q run` 和 `ccx q resume` 在把每块活记为开工、给拆分后的几块保存共用上限时，都会重新核对 `[run] max_usd`。
 例如第一块运行时，你把默认上限从 10 美元降到 5 美元，下一块没单独设过上限，就按 5 美元算。
@@ -180,7 +180,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
 --needs --quota`）。除 `route` 和 `propose` 的 `--quota` 是**实验性**（额度排序：只有假 CLI 和回放样本）外，都是**普通功能**，详见 `ccx <命令> -h`。
 
-队列里的写活做完了却没有任何证据（验收没通过、独立审查没通过、你也没下结论）时，记为 `unverified`（未验证），不再记为 `done`（#1339）：依赖它的块继续等，`q ls` 和 `q run` 会列出它。`q accept` 用同一个判断，两边结论一致：验收虽然通过、但可能跑到了任务文件夹里新出现、改过或说不清来历的程序（[#774](threat-model.zh.md)），对两边都不算证据；这时 `q ls` 会写明是哪个程序，后面的块会写明在等谁。`q accept --all-ready` 不收未验证的块，会在 `left_unverified` 里列出来；你放到一边的块（`ccx verify <run_id> --dismiss`）也不收，列在 `left_aside` 里，点名收它照样收。读过它的 diff 后用 `ccx q accept <id>` 接受它（在 worktree 里做的会顺带合并分支）；只读的块、验收或审查通过的块照旧记为 `done`。**实验性**（只用假 CLI 跑过）。
+队列里的写活做完了却没有任何证据（验收没通过、独立审查没通过、你也没下结论）时，记为 `unverified`（未验证），不再记为 `done`（#1339）：依赖它的块继续等，`q ls` 和 `q run` 会列出它。`q accept` 用同一个判断，两边结论一致：验收虽然通过、但可能跑到了任务文件夹里新出现、改过或说不清来历的程序（[#774](threat-model.zh.md)），对两边都不算证据；这时 `q ls` 会写明是哪个程序，后面的块会写明在等谁。`q accept --all-ready` 不收未验证的块，也不收[检查没测到改动](check-baseline.zh.md#检查没测到改动的活)的，会在 `left_unverified` 里列出来；你放到一边的块（`ccx verify <run_id> --dismiss`）也不收，列在 `left_aside` 里，点名收它照样收。读过它的 diff 后用 `ccx q accept <id>` 接受它（在 worktree 里做的会顺带合并分支）；只读的块、验收或审查通过的块照旧记为 `done`。**实验性**（只用假 CLI 跑过）。
 
 ## 配置项（`ccx config set <键> <值>`）
 

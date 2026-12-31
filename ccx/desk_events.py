@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from . import agents, board, gitconfig, holds, ledger, viewdata, viewreader
+from .assessment import not_verified
 
 
 def _decision(entry, summary):
@@ -110,6 +111,8 @@ def _state(p, entry, now):
             or facts["check"] not in ("passed", "self_checked", "weak", "unconfirmed", "missing")
             or facts["review"] not in ("passed", "missing", "skipped", "not-independent", "part")):
         return _unknown()
+    if not_verified(rec):                         # #2380: also when another company reviewed it
+        return {"state": "said_done", "summary": "助手报告已完成，但检查没测到这次改动，还没核实"}
     if rec.get("kind") != "ok_self_checked":
         if facts["check"] == "passed":
             return {"state": "checked", "summary": "任务已完成，检查通过"}

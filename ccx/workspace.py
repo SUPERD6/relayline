@@ -1733,9 +1733,10 @@ def run_snapshot(p: Paths, record: dict, depth: int = 5, stored: bool = False) -
                 if isinstance(snap, dict):
                     snap.setdefault("began_in", snap.get("chain_from") or rec["run_id"])
                 return snap if not (isinstance(snap, dict) and snap.get("store")) or stored or keptgit.active() else None
-            if not rec.get("resumed_from"):
+            parent = rec.get("resumed_from")
+            if not printed.is_run_id(parent):
                 return None
-            rec = ledger.read_record(p.runs / rec["resumed_from"] / "run.json")
+            rec = ledger.read_record(p.runs / parent / "run.json")
         except (OSError, TypeError, ValueError):
             return None
     return None
@@ -3200,39 +3201,57 @@ def _json_or_none(f: Path):
 def chain_running(p: Paths, run_id: str, patience: ledger.Patience | None = None) -> tuple[str, str | None] | None:
     """(a running run that goes on from this one, None): a resume or review fix round, by resumed_from, followed back
     a few links, or its undo snapshot's chain_from. Undoing then would change files under a working agent. Else (the
-    run that may be one, the run whose record cannot be read, so that nobody can tell), or None.
+    run that may be one, the run whose record or parent link cannot be read, so that nobody can tell), or None.
     Shared by `ccx ui` (the Undo button) and `ccx undo --apply` (#888): one judgment, not two."""
+    found = _chain_blocker(p, run_id, patience or ledger.Patience())
+    return found[:2] if found else None
+
+
+def _chain_blocker(p: Paths, run_id: str, patience: ledger.Patience) -> tuple[str, str | None, str | None] | None:
+    """As chain_running, plus the reason when the job outlived its run or a readable record has a broken link.
+    Keep what the scan saw: an unreadable file may age out, a record that says running does not."""
     if not p.runs.exists():
         return None
-    unsure, patience = None, patience or ledger.Patience()
+    broken = unsure = None
     for d in p.runs.iterdir():
         if d.name == run_id:
             continue
         rec, unread = _look_for_undo(d, patience)
         if unread:
-            unsure = unsure or (d.name, d.name)
-        if rec is None or rec.get("state") != "running" and not outlived({**rec, "run_id": d.name}):
+            unsure = unsure or (d.name, d.name, None)
+        left = None
+        if rec is None or rec.get("state") != "running" and not (left := outlived({**rec, "run_id": d.name})):
             continue
         snap = _json_or_none(d / "undo.json")
         if isinstance(snap, dict) and snap.get("chain_from") == run_id:
-            return d.name, None
-        cur, seen = rec, 0
-        while cur and cur.get("resumed_from") and seen < 6:
-            prev = str(cur["resumed_from"])
+            return d.name, None, left
+        cur, current_id, seen = rec, d.name, 0
+        while cur and (prev := cur.get("resumed_from")) not in (None, ""):
+            if not printed.is_run_id(prev):
+                # The running job may still depend on this work. Report the
+                # record that lost its parent, never the untrusted value.
+                who = left or f"run {d.name} is still running"
+                why = (f"{who}. Run {current_id} has an invalid resumed_from link, so ccx cannot tell "
+                       f"whether this job works on the files of run {run_id}")
+                broken = broken or (d.name, current_id, why)
+                break
+            if seen >= 6:
+                break
             if prev == run_id:
-                return d.name, None
+                return d.name, None, left
             cur, why = ledger.look_record(p.runs / prev / "run.json", patience=patience)
+            current_id = prev
             if why in (ledger.REFUSED, ledger.DAMAGED):       # this run does work, on what is not known
-                unsure = unsure or (d.name, prev)
+                unsure = unsure or (d.name, prev, None)
             seen += 1
-    return unsure
+    return broken or unsure   # a known live job takes precedence over a file that can age out
 
 
 def undo_blocked_by(p: Paths, run_id: str) -> tuple[str, bool, str | None, str | None] | None:
     """(the run that is running, whether it is this very run, None, None) when undoing `run_id` now would change files under
     a working agent: its run.json says `running`, or a run that goes on from it does. The third is the run whose record
-    cannot be read when that is why nobody can tell (#1566), the fourth
-    says of one that is over that its agent still runs. None when nothing is in the way.
+    cannot be read when that is why nobody can tell (#1566), the fourth explains an agent that still runs or a broken
+    link in a readable record. None when nothing is in the way.
     `ccx undo --apply` refuses then (#888), as the page's Undo button always did."""
     patience = ledger.Patience()                 # one for all the records it looks at
     rec, unread = _look_for_undo(p.runs / run_id, patience)
@@ -3240,10 +3259,10 @@ def undo_blocked_by(p: Paths, run_id: str) -> tuple[str, bool, str | None, str |
         return run_id, True, run_id if unread else None, None
     if rec and (said := outlived({**rec, "run_id": run_id})):
         return run_id, True, None, said
-    if not (busy := chain_running(p, run_id, patience)):
+    if not (busy := _chain_blocker(p, run_id, patience)):
         return None
-    later = None if busy[1] else ledger.look_record(p.runs / busy[0] / "run.json", patience=patience)[0] or {}
-    return busy[0], False, busy[1], later and later.get("state") != "running" and outlived({**later, "run_id": busy[0]}) or None
+    running, stopped_at, detail = busy
+    return running, False, None if detail else stopped_at, detail
 
 
 def _undo_running_text(run_id: str, busy: str, own: bool, unread: str | None = None, left: str | None = None) -> str:

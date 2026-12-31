@@ -231,6 +231,30 @@ def test_a_page_asks_nothing_else():
         assert past((ROOT / "ccx" / "ui_static" / name).read_text(encoding="utf-8")) <= {f'"/{own}"' for own in rule["pages"]}, name
 
 
+def test_a_page_leads_nowhere_else():
+    rule = tomllib.loads((ROOT / "scripts" / "layers.toml").read_text(encoding="utf-8"))["one_way"]
+    assert rule["leads_to"] == ["/overview?k="]
+    own = {f"/{name}" for name in rule["pages"]}
+    for name in rule["pages"]:
+        if not name.endswith(".ico"):
+            assert leads((ROOT / "ccx" / "ui_static" / name).read_text(encoding="utf-8")) <= own | {*rule["leads_to"]}, name
+
+
+def leads(text):
+    """Where a page sends the person or reaches by itself: links, forms, pictures, the address bar. (`src: f.view` is the picture of a file just chosen.)"""
+    to = r"""\s*["'`]?([^"'`\s;,>)]*)"""
+    return {x for way in (r"\b(?:href|src|action|formaction)\s*(?:[+|&?]*=|:)(?!=)", r"""["'](?:href|src|action|formaction)["']\s*[,:\]]\s*=?""", r"(?<![\w.$])open\s*\((?!\))", r"(?i)http-equiv=.refresh.[^>]*url=",
+                          r"\blocation\s*=(?!=)", r"\blocation\.(?:assign|replace)\s*\(") for x in re.findall(way + to, text)} - {"f.view"}
+
+
+def test_the_guard_sees_a_link_that_leads_elsewhere():
+    assert leads('a.href = "/overview?k=" + key; if (location.hash) x(location.pathname)') == {"/overview?k="}
+    for text in ('<a href="/settings">', "<form action='/settings'>", 'a.href = "/settings"', 'h("a", {href: "/settings"})', 'h("a", {"href": "/settings"})',
+                 'a.setAttribute("href", "/settings")', 'a["href"] = "/settings"', 'location = "/settings"', 'location.href = "/settings"', 'location.assign("/settings")', "location.replace(`/settings`)",
+                 'img.src = "/settings"', '<img src="/settings">', 'open("/settings")', '<meta http-equiv="refresh" content="0;url=/settings">', 'a.href += "/settings"', 'a.href ||= "/settings"'):
+        assert leads(text) == {"/settings"}, text
+
+
 def past(text):
     """What a page asks beside the interface: it may ask with a text that begins with one of these three, and in no other way.
     `attach` only hands a file to the page's server and tells nothing of ccx (ccx/chatdesk_files.py)."""

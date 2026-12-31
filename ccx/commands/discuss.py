@@ -70,12 +70,12 @@ def cmd_discuss(a) -> int:
         detach(sys.argv[1:], log, {"CCX_DISCUSS_ID": did})
         _out({"id": did, "state": "started", **{k: est[k] for k in ("usd_max_est", "usd_min_est", "models")},
               "check": f"ccx discuss --show {did}", "log": str(log),
-              "next": "poll with `ccx discuss --show ID` (turns appear as they finish) or watch `ccx ui`"})
+              "next": "poll with `ccx discuss --show ID` (turns appear as they finish) or watch `ccx ui --overview`"})
         return 0
     d = discuss.run(p, question, names, rounds=a.rounds, caller=_caller(a.caller), context=context,
                     cwd=Path(a.cwd) if a.cwd else None, tier=tiers, did=mine)
     out = discuss.view(d)
-    out["next"] = "the turns as a conversation: `ccx ui` (Discussions)"
+    out["next"] = "the turns as a conversation: `ccx ui --overview` (Discussions)"
     _out(out)
     return 0 if d["state"] == "done" else 1
 
@@ -97,7 +97,7 @@ def register(sub) -> None:
     d.add_argument("--confirmed", action="store_true",
                    help="the person said yes (H4): needed when a lead or a sub-agent starts the discussion; without "
                         "it they only get the estimate")
-    d.add_argument("--bg", action="store_true", help="run detached; follow it with --show ID or in `ccx ui`")
+    d.add_argument("--bg", action="store_true", help="run detached; follow it with --show ID or in `ccx ui --overview`")
     d.add_argument("--show", metavar="ID", help="print a discussion, also one still going (--bg)")
     d.add_argument("--list", action="store_true", help="recent discussions")
     d.set_defaults(fn=cmd_discuss)

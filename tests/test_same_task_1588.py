@@ -18,7 +18,7 @@ from ccx.runners import pid_alive  # noqa: E402
 RUN = ["run", "--from", "claude", "--to", "codex", "--tier", "T1", "--review", "off", "--mode", "read"]
 BUSY = '''import os, runpy, sys, time
 if "exec" in sys.argv:
-    open({seen!r} + "-" + str(os.getpid()), "w").close()
+    open({seen!r} + f"-{{os.getpid()}}-{{time.time_ns()}}", "x").close()      # a later one may get the number of one that ended
     end = time.monotonic() + 100
     while not os.path.exists({go!r}) and time.monotonic() < end:
         time.sleep(0.05)
@@ -57,7 +57,26 @@ class Busy(Env):
             if got := what():
                 return got
             time.sleep(0.05)
-        self.fail("it did not happen in time")
+        self.fail(f"it did not happen in {deadline} seconds\n" + self.as_it_is())
+
+    def as_it_is(self):
+        """For the log of a machine nobody can look at: what there is now, then what each command said (it is let go)."""
+        out = [f"started an AI: {sorted(f.name for f in self.top.glob('seen-*'))}"]
+        for d in sorted((self.hub / "ccx" / "runs").glob("*")):
+            try:
+                rec = json.loads((d / "run.json").read_text(encoding="utf-8"))
+                out.append(f"run {d.name}: {({k: rec.get(k) for k in ('state', 'kind', 'error')})}")
+            except (OSError, ValueError, AttributeError) as e:              # none yet, or just being written
+                out.append(f"run {d.name}: {e!r}, {sorted(x.name for x in d.glob('*'))}")
+        was = [p.poll() for p in self.started]
+        self.go_file.touch()
+        for p, code in zip(self.started, was):
+            try:
+                said = "\n".join(x for x in p.communicate(timeout=30) if x)
+            except (subprocess.TimeoutExpired, ValueError) as e:            # ValueError: read before
+                said = repr(e)
+            out.append(f"$ {' '.join(map(str, p.args[2:]))[:300]}\n  then: {'going on' if code is None else f'ended with {code}'}\n{said[-2000:]}")
+        return "\n".join(out)
 
     def working(self, n=1):
         self.until(lambda: len(list(self.top.glob("seen-*"))) >= n)

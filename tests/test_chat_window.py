@@ -75,7 +75,7 @@ def test_the_browser_is_given_an_address_that_works_once(tmp_path, monkeypatch):
     code = cli.main(["ui", "--chat", "--window"])
     sys.stderr.close()
     said = (tmp_path / "hub" / "ccx" / "ui-window.log").read_text(encoding="utf-8")
-    assert code == 0 and len(opened) == 2 and all("/?once=" in x and keys[0] not in x for x in opened) and "#" not in said and "ccx ui --chat" in said
+    assert code == 0 and len(opened) == 2 and all("/?once=" in x and keys[0] not in x for x in opened) and "#" not in said and "ccx ui in a terminal" in said
 
 
 @pytest.fixture
@@ -134,4 +134,5 @@ def test_elsewhere_it_says_what_an_icon_would_run(capsys):
 
 def test_they_go_with_the_chat_page_only(capsys):
     for flag in ("--window", "--icon"):
-        assert cli.main(["ui", flag]) == 2 and "go with --chat" in capsys.readouterr().err
+        for other in (["--overview"], ["--workbench"], ["--demo"], ["--changes"], ["--export", "x.html"]):
+            assert cli.main(["ui", flag, *other]) == 2 and "go with the chat page" in capsys.readouterr().err

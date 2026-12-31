@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import cli, listwake, onlyperson, oslock, queue, queuerules, settings
+from ccx import cli, ledger, listwake, onlyperson, oslock, queue, queuerules, settings
 from ccx.agents import all_adapters
 from ccx.commands import common, list_on, workqueue
 from ccx.config import display_snapshot, load_config, paths
@@ -474,7 +474,9 @@ def test_the_parts_of_a_piece_that_splits_at_work_are_held_to_the_lower_default(
             return run(req, p)
         if lower:
             settings.set_setting(p, "run.max_usd", "5")
-        return split_in_two(req)
+        rec = split_in_two(req)
+        ledger.write_record(p.runs / rec["run_id"], rec)               # as a run does: its parts look there for what holds for the job
+        return rec
 
     monkeypatch.setattr(workqueue, "run", splits)
     cli.main(["q", "run", "--max", "1", "--max-usd", "8"])

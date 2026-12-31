@@ -99,7 +99,7 @@ files, and clearing files or records away (`ccx/onlyperson.py`). These count too
 `ccx init` with another hub, since the limits are kept there; `--max-usd` for a queue's pieces (`ccx q run`), for a pipeline that goes
 on (`ccx resume w-...`), above what a job had (`ccx resume`, `ccx run --after`) or above your `[run]` caps (`ccx run`, `ccx way`); `ccx discuss --confirmed`, a yes to what it costs;
 `ccx roles set`, `ccx roles unset`, `ccx models use` and `ccx models back`, which say who does the work and who reviews it;
-`ccx relay continue --launch` and `ccx fresh --launch`; `ccx report --publish`; `ccx undo --apply`; `ccx ui --chat --icon`, which puts an icon on your
+`ccx relay continue --launch` and `ccx fresh --launch`; `ccx report --publish`; `ccx undo --apply`; `ccx ui --icon`, which puts an icon on your
 desktop.
 
 - **An AI ccx started** can type any ccx command. These are not done for it: ccx answers `only the person` (exit 2), writes
@@ -132,7 +132,7 @@ desktop.
   `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`, `ccx mem accept`. It is told to
   put the question in its result; nothing waits for you. Here ccx lets a command through when it cannot tell, because the
   AI you lead with gives these all day.
-- **A page that such an AI opened** (`ccx ui`, `--workbench`, `--chat`) only shows: nothing pressed there is done (a word on a
+- **A page that such an AI opened** (`ccx ui`, `--overview`, `--workbench`) only shows: nothing pressed there is done (a word on a
   finished job is noted as that AI's view). Open one of your own. **What a check starts** counts as such an AI's, too, whoever had
   ccx run the check: a ccx job that a check tries to start is refused.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped, but
@@ -371,7 +371,7 @@ desktop.
   The entries were measured with the earlier commands, git 2.54.0.windows.1 on Windows 11, 2026-12-01 to 2026-12-02 (`tests/test_read_run_git_766.py` as it was then: real git through `ccx run` with fake CLIs, a repo whose fsmonitor program and hook write marker files): with the switch off every case (Codex and Claude, plain, `--check`, `--context on`) wrote both markers, with it on none did.
   Not covered: a `git status` the sub-agent runs itself can still start a filter (#765, above).
   Not covered, on purpose: a write run (its sub-agent executes the repository's code anyway, so a guard on ccx's own calls would protect nothing;
-  its undo snapshot and tree-state calls are unchanged), and the commands that start no sub-agent (`ccx ui` without `--chat`, the project list;
+  its undo snapshot and tree-state calls are unchanged), and the commands that start no sub-agent (`ccx ui --overview`, the project list;
   not traced one by one).
   Not measured: Linux and macOS (CI runs the new tests), a git older than 2.54.
 

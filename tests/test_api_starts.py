@@ -340,7 +340,7 @@ class TestPlan(Calls):
         for lang in ("en", "zh"):
             ask = self.ask("plan", wish={"task": "change the title"}, lang=lang)["ask"]
             self.assertEqual(ask["options"], [])
-            self.assertIn("`ccx ui --chat --project ", ask["yourself"])
+            self.assertIn("`ccx ui --project ", ask["yourself"])
         # the folder the page was opened in is one, and the work goes there
         self.api = Api(self.p, here=self.work)
         row, = self.ask("look")["projects"]

@@ -120,7 +120,7 @@ ccx run --to codex --brief-file task.md
 - **合入主线。** 同意改文件后，子智能体仍无权推送到远端主线。ccx 会尽量拦截发往项目远端的普通 `git push`，但无法保证拦住所有推送。
   要把已完成的队列任务所在的 worktree 分支合入本地 `main`，先审阅改动，切到 `main`，再运行
   `ccx q accept --into-protected q1`（实验性功能，把 `q1` 换成任务编号）。这条命令不会推送。要更新远端，由你本人推送。
-- `ccx ui` 上每个会改东西的按钮，先显示完整的 `ccx` 命令，再点一次才运行。
+- 总览（`ccx ui --overview`）上每个会改东西的按钮，先显示完整的 `ccx` 命令，再点一次才运行。
 
 ## 安全边界
 
@@ -133,10 +133,10 @@ ccx run --to codex --brief-file task.md
 - 你的记忆、账本和学到的参数都在你自己的 hub 文件夹里；这个仓库没有个人数据，CI 会检查。ccx 运行什么、可能改什么、怎么报告问题：
   [SECURITY.zh.md](SECURITY.zh.md)；防什么、不防什么：[威胁模型](https://github.com/SUPERD6/relayline/blob/main/docs/threat-model.zh.md)。
 
-**不用账号先试：** `ccx demo` 在临时文件夹里用编出来的项目、运行、便签和花费打开 `ccx ui`（离线可用，不用登录 Claude 或 Codex，
+**不用账号先试：** `ccx demo` 在临时文件夹里用编出来的项目、运行、便签和花费打开总览（离线可用，不用登录 Claude 或 Codex，
 不碰你自己的设置）。
 
-在 `ccx ui` 的“一张图”里，即使所有地图都没能加载，派活框也会跟随选中的项目。草稿分项目保留，刷新页面后清空。
+在 `ccx ui --overview` 的“一张图”里，即使所有地图都没能加载，派活框也会跟随选中的项目。草稿分项目保留，刷新页面后清空。
 切换项目或在地图和智能体对话之间切换后，都要重新预览，返回原页面也一样。点“确认执行”前，核对按钮上的项目名。
 
 要改派任务，用派活框里的项目下拉框。目标项目已有草稿时，恢复它自己的草稿和运行模式。目标项目没有草稿时，
@@ -171,7 +171,7 @@ ccx run --to codex --brief-file task.md
 | ⑤ 验收与收据 | ccx 自己重跑你的 `--check`，另一家审查改动，你给结论；收据写明 check 覆盖了哪些测试、这次派活有没有改它自己的测试 | hc2 隐藏测试 28/30（干净行 25/27） | [pg3b](docs/research/2026-11-03-pg3b-receipts.zh.md) 的 29 张 `ok_self_checked` 中 15 张隐藏测试不过，独立审查对 29 张全给 pass；这种 pass 不算做对 |
 | ⑥ 控制与恢复 | `ccx stop`、`ccx resume`、`ccx undo`、`--worktree`、自主度 L0–L2（见下） | 只靠交接文件，下一个智能体说清进度 3/3（受控运行，其中一次中途被杀） | 一个真实长会话起初失败（读到了过期的计划），修后才对 |
 | ⑦ 测量与诚实 | 跨厂商一本账、评测前查干净环境、公开基准、负结果也发布 | 一次真实运行上，API 等价花费和 Claude 自报花费差 1.5% | 价格是 API 等价价；订阅用户实际付的是额度 |
-| ⑧ 界面与上手 | `ccx ui`：一个项目一张图（智能体和它们的对话、记忆连到收据、收据、本周花费）；`ccx demo` 不用账号；`ccx setup` 和 `ccx doctor` | 还没有实测（没做过用户研究） | 在 ccx 自己的测试之外，真实使用还很少 |
+| ⑧ 界面与上手 | `ccx ui`：[聊天页](docs/chat-page.zh.md)（实验性），说你要做什么；还有总览，一个项目一张图（智能体和它们的对话、记忆连到收据、收据、本周花费）；`ccx demo` 不用账号；`ccx setup` 和 `ccx doctor` | 还没有实测（没做过用户研究） | 在 ccx 自己的测试之外，真实使用还很少 |
 
 这些数字在 [docs/measured.zh.md](docs/measured.zh.md) 里的位置：②③在[单个功能的最好情况](docs/measured.zh.md#best-case-features)；④⑤在 [hc1](docs/measured.zh.md#hold-out-set-hc1-2026-10-29) 和 [hc2](docs/measured.zh.md#hc2)；⑥在 [2026-10-24 那张表](docs/measured.zh.md#measured-2026-10-24)；⑦在[省了多少，怎么算](docs/measured.zh.md#how-savings-measured)。
 
@@ -205,7 +205,7 @@ sonnet 当主导，隐藏测试，子智能体是 Codex gpt-6-luna low。内置�
 - **收据多常错：** #223 之前审计 8/209 = 3.8%。这 8 张收据说对，隐藏测试却没过，因为 check 通过了，但没有测到隐藏测试要求的内容。反过来，说错的 51 张收据里有 47 张实际是对的，多数是审查没过（[收据误报审计](docs/research/2026-10-31-verdict-audit.zh.md)）。hc2 这轮 19 张普通 ok 没有误报，95% 上界约 15%，只有 6 张 status=done，不能证明低于 2%。[pg3b](docs/research/2026-11-03-pg3b-receipts.zh.md) 的 29 张自检收据审查全 pass，其中 15 张隐藏测试不过，普通 ok 为 0 张、证据不足。
 - **目前的真实使用：** 几乎没有。一周里真实 hub 记了 283 次运行，只有 5 次（3 到 5 个任务）是 ccx 自测之外的活
   （[dogfood](docs/research/2026-10-31-dogfood.zh.md)，真实使用，不是对照实验；[数字](docs/measured.zh.md#real-use)）。
-- **跨厂商一本账：** 每次子智能体运行以及它自己开的子会话，Claude 和 Codex 记在同一本账上（[CHANGELOG](CHANGELOG.md) 记了 2026-10-30 用 codex-cli 0.164.0 做过一次实机核对；它的原始数字没有保存在仓库里，所以这里不引用任何数目，[状态](docs/measured.zh.md#one-ledger)）。Claude Code 自己有 `/context` 和 `/cost` 看它自己这个会话；ccx 多给的是两家共用的一本账，加上主导每轮重读内容的分部分明细（从主导自己的会话文件读，不在账本里；`ccx lead --breakdown`，以及 `ccx ui` 的“实测与 token 去向”页面）。
+- **跨厂商一本账：** 每次子智能体运行以及它自己开的子会话，Claude 和 Codex 记在同一本账上（[CHANGELOG](CHANGELOG.md) 记了 2026-10-30 用 codex-cli 0.164.0 做过一次实机核对；它的原始数字没有保存在仓库里，所以这里不引用任何数目，[状态](docs/measured.zh.md#one-ledger)）。Claude Code 自己有 `/context` 和 `/cost` 看它自己这个会话；ccx 多给的是两家共用的一本账，加上主导每轮重读内容的分部分明细（从主导自己的会话文件读，不在账本里；`ccx lead --breakdown`，以及 `ccx ui --overview` 的“实测与 token 去向”页面）。
 - **诚实测量：** 负结果也公开（所有和自己做对比过的轮次里 ccx 都更慢；小任务上没省；开发集上精简用法的内置子智能体比它便宜），每个数字带限制，基准可以重跑：题目、隐藏测试、脚本和我们脱敏后的结果行都在 [bench/](bench/README.zh.md)（公开之后，留出集就不再是留出集）；每个数字和它的限制见 [docs/measured.zh.md](docs/measured.zh.md)。
 - **局限：** 留出集只有 10 个任务、只测了 sonnet 主导，金额是 API 等价价，“未见更差”不是统计意义上的非劣检验。开发集的
   任务也在修 ccx 时用过；主导自己做只跑了第一轮；第 5 轮早于干净环境检查。全部数字（包括不利的，
@@ -244,7 +244,7 @@ B3 三组的中位数比分别较低（0.645、0.565、0.538），但配对统�
 
 每一层的命令和选项详见 [docs/features.zh.md](docs/features.zh.md)。
 
-**换主导。** 前一半是 Claude Code 做的，后面想交给 Codex（或反过来）？在 `ccx ui` 的项目页点“交给 Codex 继续”/
+**换主导。** 前一半是 Claude Code 做的，后面想交给 Codex（或反过来）？在 `ccx ui --overview` 的项目页点“交给 Codex 继续”/
 “交给 Claude 继续”，再点一次确认，就会为这个项目运行 `ccx handoff`：把做完了什么、定了什么、下一步写进项目（当前主导的
 对话文件在的话就从它整理）。Claude Code、Codex 在那里
 新开对话会自动看到，说一句“接着做”就行（别的工具要贴一行话，页面会给）。任务时间线会显示每段时间由谁主导。

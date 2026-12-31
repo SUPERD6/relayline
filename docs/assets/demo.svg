@@ -29,7 +29,7 @@
   <style>@keyframes k6{0%,34.00%{opacity:0}34.50%,97%{opacity:1}100%{opacity:0}}</style>
   <text x="28" y="282" fill="#aab3bf" style="animation-name:k7">    cost     $0.0003 (stand-in price), review included · undo: ccx undo &lt;run&gt;</text>
   <style>@keyframes k7{0%,39.67%{opacity:0}40.17%,97%{opacity:1}100%{opacity:0}}</style>
-  <text x="28" y="334" fill="#d9dee5" style="animation-name:k8"><tspan fill="#7f8996">$ </tspan>ccx ui</text>
+  <text x="28" y="334" fill="#d9dee5" style="animation-name:k8"><tspan fill="#7f8996">$ </tspan>ccx ui --overview</text>
   <style>@keyframes k8{0%,45.33%{opacity:0}45.83%,97%{opacity:1}100%{opacity:0}}</style>
   <g style="animation-name:c9"><rect x="28" y="344" width="560" height="106" rx="8" fill="#f6f7f9" stroke="#d8dce3"/><text class="ui" x="44" y="370" font-weight="700" fill="#1c2129">Add slugify() with a test</text><text class="ui" x="572" y="370" text-anchor="end" fill="#1f7a3a">✓ done</text><text class="ui" x="44" y="394" fill="#5b6573">Who  Codex · gpt-6-luna low     Cost  $0.0003</text><text class="ui" x="44" y="416" fill="#5b6573">Check  python -m unittest -q · passed</text><text class="ui" x="44" y="438" fill="#5b6573">Review  pass · claude · haiku · low     Verdict  right (yours)</text></g>
   <text class="ui" x="606" y="394" fill="#aab3bf" style="animation-name:c9">← the same receipt,</text>

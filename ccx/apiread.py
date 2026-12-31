@@ -529,7 +529,8 @@ class Reads:
             elif asked := f.asks():
                 need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on(f, rec), **of, yourself=self._to_type(f, lang, "answer"))
             elif cap:
-                need("cap", rid, "day" if day else "cap", **of, yourself=self._to_type(f, lang, "cap"))
+                by_hand = isinstance(cap, dict) and self._capped_piece(rec) == ""        # told again when that changes
+                need("cap", [rid, "by hand"] if by_hand else rid, "day" if day else "cap", **of, yourself=self._to_type(f, lang, "cap"))
             elif rec.get("kind") == "quota":
                 need("out_of_quota", rid, "quota", **of, yourself=self._to_type(f, lang, "go_on"))
         of_run = {rid: f.job.id for f in good.values() for rid in f.job.ids}
@@ -620,6 +621,21 @@ class Reads:
         cmd = f"ccx q{where} run --retry {piece} --max-usd {n}"
         return say("api_do_piece_cap", self.p, lang=lang, cap=cap, cmd=cmd)
 
+    def _capped_piece(self, rec: dict) -> str | None:
+        """capped_piece, with the folder of the queue that this run is of; "" when no such queue is known for sure: a queue has
+        a piece of that number in every checkout, so its stopped piece has to name this very run (#2299)."""
+        if not (cmd := capped_piece({**rec, "cwd": None})):
+            return None
+        i, retry = rec["label"][2:], " --retry " in cmd
+
+        def has_it(root, it):
+            if retry:
+                return queue.is_stopped(it) and it.get("run") == rec["run_id"]
+            return it["status"] == "todo" and str(root) in (rec.get("asked_in"), rec.get("cwd"))        # never started: it kept no run
+        roots = [r for r, q in self.queues.items() if self._queue_read.get(r) and i in q["items"] and has_it(r, q["items"][i])]
+        where = self._piece_folder(roots[0]) if len(roots) == 1 else ""
+        return where and f"ccx q{where}{cmd.removeprefix('ccx q')}"
+
     def _to_type(self, f: Facts, lang, what: str) -> str:
         """What the person types to go on with a job that stopped, as the "needs you" list of `ccx ui` has it, and what to fill in."""
         if f.no_folder:
@@ -631,18 +647,19 @@ class Reads:
             return say("api_do_go_on", self.p, lang=lang, cmd=f.listed or cmd)
         cap = rec["max_usd"] if isinstance(rec.get("max_usd"), dict) else {}
         flag = "--budget" if rec.get("kind") == "over_budget" else livecap.flag(cap)
-        there = ""
-        if cap and flag != "--max-tokens" and (piece := capped_piece(rec)):            # `ccx q run` takes no cap in tokens
-            cmd, there = piece, "" if " --cwd " in piece else say("api_do_there", self.p, lang=lang)
+        if cap and flag != "--max-tokens" and (piece := self._capped_piece(rec)) is not None:            # `ccx q run` takes no cap in tokens
+            if not piece:
+                return say("api_do_piece_manually", self.p, lang=lang, piece=rec["label"][2:], cap="").strip()
+            cmd = piece
         if day := cap.get("day"):
             name = isinstance(day, dict) and day.get("setting")
             if isinstance(day, dict) and day.get("unreadable"):
-                return clean(say("api_do_day_unreadable", self.p, lang=lang, cmd=cmd) + there)
-            return clean(say("api_do_day", self.p, lang=lang, cmd=cmd, setting=name or "daily_usd") + there)
+                return clean(say("api_do_day_unreadable", self.p, lang=lang, cmd=cmd))
+            return clean(say("api_do_day", self.p, lang=lang, cmd=cmd, setting=name or "daily_usd"))
         with contextlib.suppress(TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
             more = jobcost.raised(rec)
             n = more[more.index(flag) + 1]
-        return clean(say("api_do_" + flag[2:].replace("-", "_"), self.p, lang=lang, cmd=f"{cmd} {flag} {n}", n=n) + there)
+        return clean(say("api_do_" + flag[2:].replace("-", "_"), self.p, lang=lang, cmd=f"{cmd} {flag} {n}", n=n))
 
     def _to_do(self, x: dict, lang) -> str:
         """All that the person does about a row of `waiting.asks`, in the words of the page, with the line to type."""

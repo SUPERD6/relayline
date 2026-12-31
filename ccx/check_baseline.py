@@ -11,7 +11,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from . import own_files
+from . import own_files, testcmd
 from .runners import git_exe, real_objects
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
@@ -349,7 +349,7 @@ class Checks:
 
     def run_there(self, cmd: str, start: dict, name: str, **kwargs) -> dict:
         """`run_baseline` for this run: what the command did to ccx's own files counts here too."""
-        out = run_baseline(start, cmd, self.run_dir, self.timeout, self.runner, name, self.stop_file, **kwargs)
+        out = run_baseline(start, cmd, self.run_dir, self.timeout, self._as_agreed, name, self.stop_file, **kwargs)
         self._added(out.get("check") or {})
         return out
 
@@ -359,8 +359,15 @@ class Checks:
             self.record["own_files_longer"] = sorted({*check["own_files_longer"],
                                                       *(self.record.get("own_files_longer") or [])})
 
+    def _as_agreed(self, cmd: str, cwd: Path, *args, **kwargs) -> dict:
+        """The runner for a tree from before the work or without it, where an earlier round may have left other scripts."""
+        return testcmd.refused(self.record, cmd, Path(cwd), place=False) or self.runner(cmd, cwd, *args, **kwargs)
+
     def __call__(self, cmd: str, **kwargs) -> dict:
         checks = self.record.setdefault("checks", [])
+        if not_run := testcmd.refused(self.record, cmd, self.cwd):
+            checks.append(not_run)
+            return not_run
         look = self.reach() if self.reach else None        # before the check writes anything
         if self.stop_file is not None:
             kwargs["stop_file"] = self.stop_file
@@ -390,7 +397,7 @@ class Checks:
         extra_seconds = 0
         if cmd not in self.baselines:
             name = "check.baseline" + (f".{len(self.baselines) + 1}" if self.baselines else "")
-            baseline = {"cmd": cmd, **run_baseline(self.start, cmd, self.run_dir, self.timeout, self.runner, name,
+            baseline = {"cmd": cmd, **run_baseline(self.start, cmd, self.run_dir, self.timeout, self._as_agreed, name,
                                                    self.stop_file)}
             self.baselines[cmd] = baseline
             self.record.setdefault("check_baseline", baseline)

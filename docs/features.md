@@ -10,7 +10,7 @@ and off by default.
 
 ## Desktop agent mode for `ccx ui` (experimental, off by default)
 
-Run `ccx config set ui.agent_friendly on`, then open or reload the live `ccx ui` home page.
+Run `ccx config set ui.agent_friendly on`, then run `ccx ui`: it opens the overview in this layout instead of the chat page. A home page that is open takes it on after a reload.
 To switch in the browser, open the printed address first, then visit `/settings` on the same host and port
 in that tab. The agent view also has the setting at the bottom. Reopen the home page to apply a change.
 Only a terminal can restore the ordinary overview with `ccx config set ui.agent_friendly off`. Set `ui.lang` to `zh` or `en`
@@ -35,7 +35,7 @@ No desktop agent has been tested live. ccx does not read the screen or drive the
 
 ## See delegated work
 
-`ccx ui` links to **Runs** (`/runs` or `/#/runs`). All saved runs, including live ones, have project/status/date
+`ccx ui --overview` links to **Runs** (`/runs` or `/#/runs`). All saved runs, including live ones, have project/status/date
 filters, sender, agent:model:effort, task, API-equivalent cost, wall time and receipt. Lists and details refresh
 every five seconds. Each `/runs/<id>` page has five open sections:
 
@@ -69,12 +69,12 @@ the live UI; static export remains read-only.
 | | What | Where it stands |
 |---|---|---|
 | **1. Each other's lead and sub-agent** | Claude Code leads and Codex works, or the other way round; DeepSeek leads too (as `dsh`, or as Claude Code on a DeepSeek model) and takes work (through Claude Code, Codex, or `dsh`); Gemini CLI takes work (experimental, untested). One adapter per CLI; `ccx agents` lists what each can do, the version tested, official or community. | Both directions run for real; DeepSeek as lead (dsh, and Claude Code on DeepSeek) and as sub-agent (all three routes) for real; Gemini experimental, untested |
-| **2. Two models talking directly** | `ccx ask` gets a quick second opinion from the other vendor; `ccx resume` follows up in the same sub-session; `ccx say --to codex --now` pushes a message into a live Codex session (in the Codex desktop app not run live yet; `ccx send` can also do it); `ccx say` / `ccx board` let open Claude Code, Codex and DeepSeek sessions in one project write to each other (each turn sees what is new for it; Claude Code desktop only sees it on its next turn, a DeepSeek session runs `ccx board` itself); `ccx discuss` lets 2–3 models from different vendors talk a costly decision through (propose, find faults, judge; at most 3 rounds) and shows it as a conversation in `ccx ui`. From outside: Remote Control from your phone, or `ccx intake` takes tasks you file as labelled issues in a private repository and reports back there ([docs](intake.md); `ccx intake` is not recommended, give the lead the issue link instead). | The first three work for real; `ccx discuss` ran for real twice, two vendors and then three (Codex, Claude, DeepSeek; [notes](research/2026-10-25-discuss-three-vendors.md)); `ccx intake` experimental: only with a stand-in `gh`, not real GitHub |
+| **2. Two models talking directly** | `ccx ask` gets a quick second opinion from the other vendor; `ccx resume` follows up in the same sub-session; `ccx say --to codex --now` pushes a message into a live Codex session (in the Codex desktop app not run live yet; `ccx send` can also do it); `ccx say` / `ccx board` let open Claude Code, Codex and DeepSeek sessions in one project write to each other (each turn sees what is new for it; Claude Code desktop only sees it on its next turn, a DeepSeek session runs `ccx board` itself); `ccx discuss` lets 2–3 models from different vendors talk a costly decision through (propose, find faults, judge; at most 3 rounds) and shows it as a conversation in `ccx ui --overview`. From outside: Remote Control from your phone, or `ccx intake` takes tasks you file as labelled issues in a private repository and reports back there ([docs](intake.md); `ccx intake` is not recommended, give the lead the issue link instead). | The first three work for real; `ccx discuss` ran for real twice, two vendors and then three (Codex, Claude, DeepSeek; [notes](research/2026-10-25-discuss-three-vendors.md)); `ccx intake` experimental: only with a stand-in `gh`, not real GitHub |
 | **3. Shared memory** | A personal layer (your hub: memory, skills, MCP, ledger) and a project layer (`.ccx/`: context, journal, handoffs, checkpoints). The session-start hook brings only the other side's new lines; `ccx handoff` passes the baton, `ccx fresh` moves a long conversation to a fresh one of the same tool. A **shared work context** ([docs](shared-context.md)): what a session has been doing lately, read by code from each tool's session file, goes with delegated tasks (`ccx run --context`), on demand (`ccx peek`) and as one line per turn — each tool still keeps its own context. | Works for real; shared work context: first try right 36/36 vs 7/36 without, on tasks built to need it ([A/B](research/2026-10-25-shared-context-ab.md)) |
 | **4. Splitting the work** | A five-question difficulty score → agent, model, effort and the odds; when doing it yourself is cheaper, or the task should be split first, it says so instead of delegating. `ccx batch` / `ccx q` run pieces in parallel (warm lanes are experimental and not recommended; see the results below); `ccx task resume` continues a long task after a stop. | Routing works for real but priors are uncalibrated; the queue only with stand-ins |
 | **5. Cheap and fast** | Slim sub-agent start-up; B3 lean switches are separately experimental and not recommended (results below); `ccx lead` shows what every turn of the lead re-reads (`--breakdown` part by part, `--cache` where the prompt cache broke, `--suggest` a model for the lead itself); `ccx sum` gives the lead only what matters of a big output. | The tools exist; their savings depend on use. B3 separately showed no reliable saving |
 | **6. Check before you trust** | ccx reruns the acceptance command itself (`--check`); another vendor's model reviews the diff (`--review`); every run gets a verdict (`ccx verify --ok 0 --reason wrong`), and runs nobody judged get a probable one from the evidence after 12 hours; `ccx trial` runs a week-long comparison. | The checks work for real; the automatic verdicts haven't been spot-checked yet. **Not a promise that quality holds:** when the lead delegates, quality can drop (pg1: 12/30 right against 25/30 when the lead does it itself, with a cheap luna-low worker, so part of the drop is the model choice, not only ccx; round 5's first ccx run, before that round's fixes, was 17/20 against 19/20 for self, and its later ccx runs scored 18-20/20; separately, the B3 lean-switch setting `clean = true` lost 3 pairs against the daily setup, 27/30 against 30/30, and failed its registered rule), and a passing check is not proof the work is correct. Numbers: [pg1](measured.md#external-benchmark-polyglot-pg1-2026-10-31), [round 5](measured.md#round-5-dev-set), [B3 report](research/2026-10-31-b3-lean-switches.md) |
-| **7. You stay in control** | Config changes are a dry run first and backed up before applying; `ccx undo` reverts a run's edits; `--worktree` keeps Codex's edits (and Claude's Edit/Write) off your working tree; Claude's shell commands can still reach other folders (Codex's `--mode read` is a sandbox; Claude's is not a write barrier); sub-agents can't delegate further; `ccx ui` shows on this machine who works on what and what waits for your call, and its buttons (stop, verify, one more round, budget) show the exact `ccx` command and run it only on a second click. | Works for real; `ccx ui` opened in Edge and the app's built-in browser only |
+| **7. You stay in control** | Config changes are a dry run first and backed up before applying; `ccx undo` reverts a run's edits; `--worktree` keeps Codex's edits (and Claude's Edit/Write) off your working tree; Claude's shell commands can still reach other folders (Codex's `--mode read` is a sandbox; Claude's is not a write barrier); sub-agents can't delegate further; `ccx ui --overview` shows on this machine who works on what and what waits for your call, and its buttons (stop, verify, one more round, budget) show the exact `ccx` command and run it only on a second click. | Works for real; the overview opened in Edge and the app's built-in browser only |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
@@ -184,7 +184,7 @@ provides the same data for UI work; this change adds no page or frontend control
 ## Open work in this project: `ccx now` (experimental)
 
 After `ccx run --bg` or `ccx resume --bg` returns an ID, a task may still be preparing its worktree.
-For up to ten minutes, `ccx now`, `ccx ui` and the workbench show the ID as waiting for its first run record. This
+For up to ten minutes, `ccx now`, the overview of `ccx ui` and the workbench show the ID as waiting for its first run record. This
 does not confirm execution or a queue entry. The API flags `jobs` as incomplete in `unread` until the job
 can be listed. If the local process has gone, check the ID before retrying. A recent start
 that cannot be assigned to a project counts towards `incomplete` without exposing its ID. The start marker
@@ -275,6 +275,9 @@ Only the `ccx.py` and `bin/` launchers suppress `__pycache__` writes for `now`.
 
 ## See it live: `ccx ui`
 
+`ccx ui` opens the [chat page](chat-page.md) (experimental): one box to say what you want done, and who is doing what. This section is about the overview,
+behind its *Overview* button or opened with `ccx ui --overview`.
+
 The home page's **Today** line keeps the weekly totals and adds recorded delegation spend in API-equivalent
 dollars (plus quota units in `[billing] mode = "subscription"`), each vendor's quota use, and the count from
 `needsyou.waiting()` (cached in the page's Reader until the ledger or recent run files change). Links open today's
@@ -333,7 +336,7 @@ judged. Every page below stays where it was: the overview with every to-do and b
 
 <img alt="ccx ui home page: one project on one map — spend on top, shared memory, the agents and their conversation, receipts (demo data)" src="assets/ui/map-en.png" width="100%">
 
-`ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you; also
+`ccx ui --overview` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you; also
 jobs, stops, issues and queue entries that belong to no run, each with what to do or type, since the page cannot answer those),
 who works on what (one column per agent, new agents get their own), and how the quota windows are going. Click a
 block for the reason, the evidence and its buttons (a run stopped by the machine itself, `kind: env`, shows its fix
@@ -367,7 +370,7 @@ the background, after its `--dry-run` says it would merge: a protected branch ch
 and refuses a detached or moved worktree, see [Safety](#safety)). After a verdict the side panel moves on to the next piece that waits for you (also j / k). Each
 project card says who leads it, with a link to its switch-lead panel; text meant for your lead (not a command) is
 labelled "paste this to your lead".
-Its **Agent conversation** page shows what the agents wrote to each other on the board (`ccx say`), newest thread first; a thread stopped by the machine-message cap and a message that asks you (`@person`) show as to-dos, and you can reply from the page: shown first, written on a second click as you (via ui), at most 4000 characters, never run ([board](board.md#seeing-it-and-answering-in-ccx-ui)). `ccx ui --export snapshot.html` writes a static copy, with `[redacted]` in place of what looks like a key or a password (and of a commit's full number); read it before you hand it on; `ccx config set ui.lang zh|en` picks the language.
+Its **Agent conversation** page shows what the agents wrote to each other on the board (`ccx say`), newest thread first; a thread stopped by the machine-message cap and a message that asks you (`@person`) show as to-dos, and you can reply from the page: shown first, written on a second click as you (via ui), at most 4000 characters, never run ([board](board.md#seeing-it-and-answering-in-ccx-ui---overview)). `ccx ui --export snapshot.html` writes a static copy, with `[redacted]` in place of what looks like a key or a password (and of a commit's full number); read it before you hand it on; `ccx config set ui.lang zh|en` picks the language.
 Its **Measured & where tokens go** page (read only) has three parts. (1) The published numbers (the hold-out and round-5 tables: arm, right, cost per success, wall median; the hold-out's external-repository rows, the clean ones, as their own small table; each table's limits in one line and a link to [measured](measured.md); a test checks every cell, by arm and run, against the tables in measured.md and measured.zh.md), then your own numbers from your ledger (runs, ok rate, API-equivalent $ per ok run, by mode and by agent), labelled "your runs, not a controlled comparison". (2) Where tokens go: one ledger across Claude and Codex, grouped by task (else label, else run); each run shows its fresh, cached, cache-write and output tokens and API-equivalent $ (and, when its logs say so, how many requests its own conversation made, the input of its first request and the mean input of one: the prefix re-sent each time, which is what a token-saving change has to lower; child sessions' requests are not counted there, while the token columns do include them), then its own child sessions (Codex children from the run record's `codex_children`, Claude ones from the sub-run's `<session>/subagents/*.jsonl`) and their share of the run; a run's own total already includes them. A run that resumes or continues an earlier one shows only what its children added (the earlier run's record is taken off, whatever the filter or group), and a Claude session taken up by several runs gives each run only the helper turns of its own time window. The share is not capped: above 100 % the page says the counts disagree. Filters: today / 7 days / all, and a project ("All projects" shows all of them even when `ccx ui --project` was used). Totals by agent come biggest first. The newest 40 tasks are listed and the page says how many were left out, with their tokens and $. (3) Lead conversations: the lead sessions that delegated, newest first; opening one reads its session file then (not before) with the same functions as `ccx lead --breakdown` and `ccx lead --cache`: what every turn re-reads, part by part, the advice, and the turns where the prompt cache broke with the likely cause. Only a session the ledger names is read; answers are capped in size; every label and line of session text is escaped; an empty hub says what to run.
 **Who leads**, on each project page (and under a task's history): the lead now, when each lead worked (from the
 handoff records in `.ccx/handoffs/`), and "Continue with Codex" / "Continue with Claude" (and DeepSeek where `dsh` is
@@ -614,7 +617,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      now"` (experimental, fake CLIs only). It gets the task as first given, what was asked since and a page on what is there now,
      and works in the same folder. It stays the same job: label, check, review and mode go on unless you name others, and the review
      and `ccx undo` cover the work of all its runs, as with a resume. A named reviewer that now does the work itself is
-     replaced. What was said of the job on the `ccx ui --chat` page holds as well, also after `ccx resume`,
+     replaced. What was said of the job on the chat page of `ccx ui` holds as well, also after `ccx resume`,
      with `--carry-on` of a conversation ccx had in that job, and in an AI's `ccx_run`: an agent that is to take no part neither
      works, takes over nor reviews until you name it, at the page or with `--to` in a terminal (`ccx_run` refuses it, as does a
      `--model` of its without `--to`; an AI that types the command in your terminal cannot be told from you for certain, so it is not stopped);
@@ -868,7 +871,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      how much was used: go on with a higher `--max-usd` (0 = no limit), which only you can give, no AI ([what only you decide](threat-model.md#what-only-you-decide)). `ccx task resume` keeps a cap that was
      named for the step it goes on with. Another task given to a session that had finished
      (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
-     is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
+     is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (the command that ccx suggests also has `--if-run RUN`: when that piece has another run by then, or the folder has another queue, nothing is started or changed, #2301; `ccx q run --max-usd` caps
      each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it, also when it is the usual
      `[run] max_usd`: what one leaves is there for the next, and parts that are split again use the same cap. The N of a later `ccx q run --max-usd N` is for all of them together, until another is typed: it takes the place of the usual cap, and of the piece's own one when it is lower; 0: no limit of the list's. A part stopped at it goes on with `--retry ID --max-usd N` for that part, and N is its own cap from then on; a lower one typed for the list after that holds for it too).
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
@@ -2378,7 +2381,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Of a file whose name looks like a key or a password file (the list below, `ccx/keyfiles.py`) the reviewer is told only
   that it is new, changed, renamed or gone (in most reviews also how many lines changed), not what is in it or was in it, and is asked not to open it and to say when you
   should look at it yourself: a review says nothing about what is in such a file. The same goes for the diff that `ccx way`
-  hands on, for a review that comes later, for the page of `ccx ui`, and for the change you ask `ccx ui --chat` or the MCP for. What looks like a key
+  hands on, for a review that comes later, for the pages of `ccx ui`, and for the change you ask the chat page or the MCP for. What looks like a key
   in the output of the check is taken out before it is kept or handed on (`[redacted]`), and for the reviewer passwords and the like
   too. Names and shapes are all it goes by: a key written into an ordinary file is in the diff like any text, and a
   reviewer can read what is in the folder. Text that was copied or moved from a key file to an ordinary name is known
@@ -2451,10 +2454,25 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   yourself, files in its worktree that are not committed), say `ccx q done <id> --ok 1` once more; when the piece's
   worktree is gone, once is enough for its first delivery, not for a repair. After that second word what waits starts
   whether the work is in the project or not, so do not say it before the merge. A repair of a piece that was merged
-  before is merged by hand, on its own: ccx counts it as merged when a commit made since the repair began is in the
-  project, or when the repair changed nothing. (Where ccx did not write down that beginning, a commit after the merge
-  that it recorded is enough.) With `--gate`, a yes to an older run does not release what waits once a
-  newer run of the piece is what counts: say yes to that one (#2303).
+  before lands on its own: say yes to it, then `ccx q accept <id>` merges what is new on its branch, with the joint check, and
+  takes only the repair back when that fails (#1649). Merged by hand instead, ccx counts it as merged when a commit made
+  since the repair began is in the project, or when the repair changed nothing. (Where ccx did not write down that
+  beginning, a commit after the merge that it recorded is enough.)
+  A yes is to the run that you looked at. When the work went on after it (`ccx resume`, also under another label, before or after your yes, finished or
+  still at work), what waits with `--gate` does not start until you say yes to the last run as well
+  (`ccx verify <that run> --ok 1`), and `ccx q accept` does not take that piece in, with or without `--gate`. `ccx q ls`, the
+  answer to your yes (`not_looked_at`) and `ccx q run` name both runs. An answer to a question about a change, other work in
+  the same conversation, a run that never began and one in the piece's worktree that could write, ended well and changed nothing are no later version of the work (#2296, #2303, #2322).
+  When a piece only read and stopped because files have to change, the run that was let do so (`ccx run --after`) is its last run, and
+  what only reads after that is an answer about it, unless that change was taken back and put aside, or it changed nothing (#2335).
+  A piece that you said nothing about yet is taken in by what its last run shows (its check, its review), when that
+  run ended well and nothing was found in the first run (what was found there is settled by your yes to the last one); the yes of
+  `ccx q accept` is written down for its first run, the answer names the run that nobody looked at, and with `--gate` what
+  waits starts after your yes to that one. In two cases `ccx q done <id>` is to the run that
+  went on and ended, and the answer names it (`judged_run`): the queue still has the piece as at work, because ccx itself was cut
+  off while it went on with it; or the piece is to change files and its first run's AI could not do the task or said nothing, git shows no changed file, nobody
+  judged it and exactly one run went on with it. A first run that a time limit, a cap or you stopped after it changed files did
+  leave something to look at: when you went on with it by `ccx resume`, your yes is to that one, and the answer names the run after it (`not_looked_at`).
   After `ccx q done <id> --ok 0` for a piece that was done, everything built on it waits, also behind a piece in between
   that is done. If that piece in between is right without it, merge it by hand first when its work is still in a worktree, then
   say `ccx q done <that piece> --ok 1` again, and what comes after it can start. A piece that never got done and was given up holds nobody who did the next one without it. The answer of `ccx q done` (`not_merged`) says what still waits and what does not

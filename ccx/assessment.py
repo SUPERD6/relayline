@@ -195,6 +195,33 @@ def not_seen_to_run(check: dict) -> str:
     return str(check.get("none_ran") or check.get("unconfirmed") or "")
 
 
+def misses_the_change(check: object) -> bool:
+    """#2380: it passed, and ccx saw it pass without the change too (ccx/check_reach.py). Never true where nobody looked, or
+    where that could not be told."""
+    return isinstance(check, dict) and check.get("passed") is True and check.get("reached") == "no"
+
+
+def missed(record: dict) -> bool:
+    """misses_the_change of a run or its receipt, or of a piece in it: in `ccx batch --merge` each has a check of its own, and
+    `pieces_not_tested` names those whose check misses what they changed (merge.finish)."""
+    return misses_the_change(record.get("check")) or bool(record.get("pieces_not_tested"))
+
+
+NOT_TESTED = ("not verified: the check passes without this change too, so it says nothing about it, whoever reviewed it. That is "
+              "normal when the change is not meant to alter what the program does. Look at the change, then accept it with "
+              "`ccx verify {run} --ok 1`, or add a test that fails without it")
+
+
+def not_verified(record: dict) -> str:
+    """What to say of work that ended well and whose check misses the change, "" for any other: it is no failure and nobody is
+    sent to do it again, but it counts as done only once somebody who looked accepts it."""
+    said = assess(record)
+    if (not missed(record) or record.get("ok") is not True or said["delivery"] != "done"
+            or said["review"] == "issues" or said["decision"] in ("accepted", "rejected")):
+        return ""
+    return NOT_TESTED.format(run=record.get("run_id"))
+
+
 def task_program(check: dict) -> str:
     """#774 (Windows): what to say about a check whose program may have come from the folder the sub-agent worked in,
     "" when there is nothing. A passed check with something to say is weak evidence until somebody has looked."""

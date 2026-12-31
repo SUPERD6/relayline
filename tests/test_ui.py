@@ -625,7 +625,7 @@ class TestLang(Env):
         r = self.ccx("run", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off", "change x")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         out = self.ccx("mem", "delta", "--as", "claude", "--peek").stdout
-        self.assertIn("`ccx ui`", out)
+        self.assertIn("`ccx ui --overview`", out)
         self.ccx("config", "set", "ui.lang", "zh")
         self.assertIn("件事等你处理", self.ccx("mem", "delta", "--as", "claude", "--peek").stdout)
 
