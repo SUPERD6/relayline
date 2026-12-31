@@ -716,8 +716,8 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
     if not kind:                                          # else _fix still needs the note
         owed.drop(p, rid)
         try:
-            from . import archive, queuerules
-            queuerules.late_review(wholejob.Earlier(p)(rec))
+            from . import archive, nod, queuerules
+            queuerules.late_review(wholejob.Earlier(p)(rec), nod.each_other)
             archive.after_run(p, rec)
         except Exception:  # noqa: BLE001 — housekeeping: the review stands
             pass
@@ -726,12 +726,29 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
 
 def _as_the_whole(p: Paths, rec: dict, review: dict) -> dict:
     """The fix of work that two companies reviewed for each other: a review of the fix alone (it began from files that
-    were committed since) does not make a review of the whole by somebody without a hand in it."""
+    were committed since) does not make a review of the whole by somebody without a hand in it. It names who reviewed
+    which part, the fix too, when that is known of all of it."""
     from .workspace import run_snapshot
-    if (review.get("verdict") != "pass" or review.get("mutual") or not (rec.get("first_review") or {}).get("mutual")
-            or (run_snapshot(p, rec) or {}).get("chain_from")):
+    first = rec.get("first_review") or {}
+    if review.get("verdict") != "pass" or not first.get("mutual") or (run_snapshot(p, rec) or {}).get("chain_from"):
         return review
-    return {**review, "mutual": True, "independent": False, "note": rec["first_review"].get("note") or MUTUAL_NOTE}
+    out = {k: v for k, v in review.items() if k != "parts"} | {"mutual": True, "independent": False, "note": first.get("note") or MUTUAL_NOTE}
+    parts = _parts_with_fix(rec, first, review)
+    return {**out, "parts": parts} if parts else out
+
+
+def _parts_with_fix(rec: dict, first: dict, review: dict) -> list[dict]:
+    """The parts of `first`, a review by each other, and those of the fix `rec` that `review` passed; [] when one of them is not known,
+    or was not all seen."""
+    had, new = first.get("parts") or [], review.get("parts") if review.get("mutual") else None
+    if any(x.get("fixed_in") for x in new or []):
+        return new                                        # they are in there already
+    if new is None and own_review({"review": review}) == "passed":                 # by somebody who wrote nothing of the fix
+        who = " + ".join(dict.fromkeys(x["agent"] for x in rec.get("written") or []))
+        new = [{"wrote": who, "by": review.get("by"), "verdict": "pass", "run_id": review.get("run_id")}] if who else None
+    if not had or not new or first.get("status", "done") != "done":
+        return []
+    return [*({**x, "fixed_in": rec["run_id"]} if x.get("verdict") == "issues" else x for x in had), *new]
 
 
 def _why_no_fix(p: Paths, rec: dict, note: dict) -> str | None:
@@ -844,7 +861,7 @@ def _ended(run: dict) -> bool:
 def _take_over(p: Paths, rec: dict, fix: dict) -> None:
     """The fix is there and linked: what it stands for from now on. Nothing in here undoes it. A piece of the queue
     stays with the run whose review found the problems when the fix broke off: that one says what is wrong with it."""
-    from . import lanes, queuerules
+    from . import lanes, nod, queuerules
     told = review_status(fix) == "issues" or check_status(fix) in ("failed", "broken")
     with suppress(Exception):
         review = _as_the_whole(p, fix, fix.get("review") or {})
@@ -855,4 +872,4 @@ def _take_over(p: Paths, rec: dict, fix: dict) -> None:
     with suppress(Exception):
         if (_ended(fix) or told) and queuerules.piece_of(rec):
             lanes.commit_block(fix)                       # as `ccx q run` does: a merge of the piece takes commits only
-            queuerules.late_fix(rec, fix)
+            queuerules.late_fix(rec, fix, nod.each_other)

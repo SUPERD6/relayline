@@ -35,7 +35,8 @@ review_status(record) -> str         the independent review
     "not-run"       it was due but did not run (an error, the --max-usd cap, `ccx stop`)
     "owed"          it was due, nobody could give one, and ccx makes it later ([review] late, ccx/owed.py): not done
     "mutual"        two companies wrote the change and each passed the part the other wrote: finished, but no review of
-                    the whole by somebody who had no hand in it, so never the review an automatic merge needs
+                    the whole by somebody who had no hand in it, so never the review an automatic merge needs. Under the
+                    person's yes to a list it counts for its piece (nod.each_other), when each_by_another
     "part"          it passed, but it saw only what this run changed: files that earlier runs of the same work left changed
                     (`files_before`, as somebody edited or committed in between) were not in it. Counts as a missing one
     "unknown"       unclear, downgraded, partial, or fields of the wrong type
@@ -54,6 +55,10 @@ review_shown(review) -> str           what to show for `record["review"]`, the o
     receipt and hand-over takes its word from here or from review_word, never from `verdict` alone
 review_word(review) -> str            the same for a line of text: such a pass keeps its "pass" and says why it does not
     count, "pass (not independent: counts as not reviewed)"; "not reviewed yet" and "reviewed by each other" are whole
+
+each_by_another(record) -> bool        a "mutual" review whose record names for each part who wrote it and who reviewed it, never the
+    same one; each part passed, or its problems were fixed and the fix passed with somebody who did not write that (`fixed_in`). Not when
+    earlier runs left files changed that were not in it
 
 given_up(record) -> bool               the work was rejected or put aside (a soft verdict does not count)
 
@@ -359,7 +364,21 @@ NOT_COUNTED = {"not-independent": " (not independent: counts as not reviewed)",
 OPEN = "issues (found in run {run}, and no review has seen it since)"
 NOT_YET = "not reviewed yet"
 MUTUAL = "reviewed by each other"               # two companies, each the part the other wrote: the person decides
+EACH_OTHER = "each part was reviewed by a company that did not write it, no third company saw the whole"
 NOT_CERTAIN = " (incomplete or in doubt: not counted as passed)"
+
+
+def each_by_another(record: object) -> bool:
+    """See the module docstring."""
+    if review_status(record) != "mutual" or record.get("files_before_error") or files_before(record):
+        return False
+    parts = record["review"].get("parts")
+
+    def seen(x: object) -> bool:
+        if not isinstance(x, dict) or not all(isinstance(x.get(k), str) and x[k] for k in ("wrote", "by", "run_id")):
+            return False
+        return x["by"].split(":")[0] != x["wrote"] and (x.get("verdict") == "pass" or x.get("verdict") == "issues" and bool(x.get("fixed_in")))
+    return isinstance(parts, list) and bool(parts) and all(map(seen, parts))
 
 
 def given_up(record: dict) -> bool:

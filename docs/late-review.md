@@ -17,7 +17,7 @@ only, never with the real ones.
 |---|---|---|
 | `not reviewed yet` | a review was due and nobody without a hand in the work could give it | Not finished. `ccx autonomy` and `ccx q accept --all-ready` leave it alone. You may still accept it: that is recorded as accepted unreviewed, and the review still comes |
 | `pass` | an agent of a company that wrote none of it reviewed the whole change, now or later | The same as any independent review |
-| `reviewed by each other` | two companies (or more) wrote the change, one after the other, there is no other one that can review it, and each part passed with a company that did not write it | Finished, but nobody without a hand in it has seen the whole. An automatic merge refuses it: it goes in on your word |
+| `reviewed by each other` | two companies (or more) wrote the change, one after the other, there is no other one that can review it, and each part passed with a company that did not write it | Finished, but nobody without a hand in it has seen the whole. An automatic merge refuses it: it goes in on your word. In a list you said yes to it counts as reviewed, see [below](#in-a-list-you-said-yes-to) |
 
 Work that is not due a review (a small change with a check that covers it) is never marked.
 
@@ -71,6 +71,15 @@ does not guess who wrote what: the work stays `not reviewed yet` until a third c
 somebody edited a new, uncommitted file of the job between two of its runs, or any file while a run was being reviewed as it
 ended, and when a file that `.gitignore` left out at the hand-over is in the change later. Where only one of the two changed
 something in the end, the other reviews that once both can work again, and it still counts as reviewed by each other, not as independent.
+
+<a id="in-a-list-you-said-yes-to"></a>
+**In a list you said yes to** (`ccx q nod`)**.** There, reviewed by each other counts as reviewed: when the piece's check passed too, it is done, the next
+piece goes on from it, and `ccx q accept --all-ready` takes it with the others. The price: no third company saw the whole. `ccx q ls` and the answer of
+`ccx q accept` say so in its line (`each part was reviewed by a company that did not write it, no third company saw the whole`), and the receipt of the run names who
+wrote and who reviewed each part. Every part has to be reviewed by a company that did not write it, a fix after such a review too: one that nobody
+reviewed again, or of which the record does not say who reviewed what, waits for you. So does a piece without a check, one that builds on earlier changes
+which were not in that review, one you changed or turned down, every piece of a list you stopped, took your yes back from or run with `--gate`, and one that was
+reviewed like that before you said yes. Without a yes nothing changes: such work waits for your word.
 
 **Limits**
 

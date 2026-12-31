@@ -1316,6 +1316,130 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual((it()["status"], self.accept_all()), ("unverified", []))
         self.assertEqual([x["id"] for x in self.j("q", "--cwd", str(self.repo), "accept", i)["accepted"]], [i])
 
+    def under_a_yes(self, *codex, claude=(), check="python -c 1", beside=False):
+        """`after` waits for `one`; the person says yes to the list and it runs. -> (id of one, of after, a look at a piece). `beside`: with a
+        third at once, that does the same, so each has a copy of its own."""
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nlate = true\nmode = "on"\n', encoding="utf-8")
+        self.steps("codex", *codex)
+        self.steps("claude", *claude)
+        one, after = (self.j("q", "--cwd", str(self.repo), "add", name, "--brief", f"write {name}.py", "--minutes", "5", "--mode", "write", "--to", "codex",
+                             *(("--check", check) if check else ()), *more)["id"] for name, more in (("one", ()), ("after", ("--dep", "q1"))))
+        if beside:
+            self.two_places()
+        self.j("q", "--cwd", str(self.repo), "nod")
+        self.run_list()
+        return one, after, lambda i: wq.load(self.repo)["items"][i]
+
+    def run_list(self, *args):
+        return self.ccx("q", "--cwd", str(self.repo), "run", *args).stdout
+
+    def line(self, i):
+        return next(x for x in self.ccx("q", "--cwd", str(self.repo), "ls").stdout.splitlines() if x.startswith(f"{i} "))
+
+    HALVES = ({"files": {"one.py": ONE}, "quota": True}, {"files": {"three.py": "three = 3\n"}})
+    BOTH = (HALVES[0], *HALVES)
+
+    def test_under_a_yes_a_piece_two_reviewed_for_each_other_is_done_and_the_next_goes_on_from_it(self):
+        one, after, it = self.under_a_yes(*self.BOTH, claude=[{"files": {"two.py": TWO}}] * 2, beside=True)
+        self.assertEqual((it(one)["status"], it(after)["status"]), ("unverified", "todo"))
+        self.quota("codex", 0.1)
+        self.assertEqual(self.pay()[0]["review"], "reviewed by each other")
+        self.assertEqual({(x["who"], "def two" in x["prompt"]) for x in self.reviews()}, {("claude", False), ("codex", True)})     # none its own
+        self.assertEqual(it(one)["status"], "done")
+        self.assertIn(assessment.EACH_OTHER, self.line(one))
+        out = self.run_list()
+        self.assertEqual((it(after)["status"], [b["id"] for b in it(after)["built_on"]]), ("done", [one]), out)
+        self.assertFalse((self.repo / "one.py").exists())                   # nothing lands by itself
+        got = json.loads(self.ccx("q", "--cwd", str(self.repo), "accept", "--all-ready").stdout)["accepted"]
+        self.assertEqual({x["id"]: x.get("reviewed") for x in got}, {one: assessment.EACH_OTHER, after: None, "q3": assessment.EACH_OTHER})
+        self.assertTrue(all((self.repo / f).exists() for f in ("one.py", "two.py", "three.py")))
+
+    def test_not_when_the_yes_was_taken_back_stopped_or_each_is_to_be_accepted_first_or_nothing_checked_it(self):
+        def gate():
+            wq.set_meta(self.repo, "nod", lambda q: {**q["meta"]["nod"], "gate": True})
+        for name, change, check in (("back", lambda: nod.end(self.repo), "python -c 1"), ("stopped", lambda: nod.stopped(self.repo), "python -c 1"),
+                                    ("gate", gate, "python -c 1"), ("another brief", lambda: wq.update(self.repo, "q1", brief="another"), "python -c 1"),
+                                    ("no check", lambda: None, None)):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                one, after, it = self.under_a_yes(*self.HALVES, claude=({"files": {"two.py": TWO}},), check=check)
+                change()
+                self.quota("codex", 0.1)
+                self.assertEqual(self.pay()[0]["review"], "reviewed by each other")
+                self.assertEqual((it(one)["status"], self.accept_all()), ("unverified", []))
+                self.assertIn(assessment.EACH_OTHER, self.line(one))
+
+    def test_under_a_yes_a_fix_counts_once_it_was_reviewed_too(self):
+        for beside in (True, False):                                   # in a copy: the fix is reviewed alone. In the folder: the whole anew
+            for says, done in ((("issues", "pass"), "done"), (("issues", "issues"), "unverified")):
+                with self.subTest(beside=beside, says=says):
+                    self.tearDown()
+                    self.setUp()
+                    n = 1 + beside
+                    one, _, it = self.under_a_yes(*[self.HALVES[0]] * n, claude=[{"files": {"two.py": TWO}}] * n + [{"files": {"two.py": TWO + "# fixed\n"}}] * n,
+                                                  beside=beside)
+                    first = it(one)["run"]
+                    self.quota("codex", 0.1)
+                    self.says("codex", *says * n)
+                    self.pay()
+                    if beside or done == "done":
+                        self.assertNotEqual(it(one)["run"], first)
+                    if not beside:
+                        self.assertEqual(it(one)["status"], "unverified")            # nobody saw the fix yet
+                        self.pay()
+                    rec = self.rec(it(one)["run"])
+                    self.assertEqual(it(one)["status"], done, rec["review"])
+                    if done == "done":
+                        self.assertEqual([(x["wrote"], x["by"].split(":")[0], x["verdict"], x.get("fixed_in")) for x in rec["review"]["parts"]],
+                                         [("codex", "claude", "pass", None), ("claude", "codex", "issues", rec["run_id"]), ("claude", "codex", "pass", None)]
+                                         if beside else [("codex", "claude", "pass", None), ("claude", "codex", "pass", None)])
+                        self.assertEqual(self.accept_all(), [one, "q3"] if beside else [])
+
+    def test_the_parts_of_a_fix_are_named_only_when_all_are_known(self):
+        first = {"mutual": True, "verdict": "issues", "parts": [{"wrote": "codex", "by": "claude:x", "verdict": "issues", "run_id": "a"}]}
+        rec = {"run_id": "f", "written": [{"agent": "claude", "vendor": "anthropic"}]}
+        passed = {"verdict": "pass", "by": "codex:x", "run_id": "b"}
+        both = {"verdict": "pass", "mutual": True, "independent": False, "parts": [
+            {"wrote": "claude", "by": "codex:x", "verdict": "pass", "run_id": "c"}, {"wrote": "codex", "by": "claude:x", "verdict": "pass", "run_id": "d"}]}
+
+        def runs(rec, first, review):
+            return [x["run_id"] for x in latereview._parts_with_fix(rec, first, review)]
+        self.assertEqual((runs(rec, first, passed), runs(rec, first, both)), (["a", "b"], ["a", "c", "d"]))
+        merged = {**both, "parts": latereview._parts_with_fix(rec, first, both)}
+        self.assertEqual(runs(rec, first, merged), ["a", "c", "d"])                     # not twice
+        for name, args in (("own vendor", (rec, first, {**passed, "independent": False})), ("not all seen", (rec, first, {**passed, "status": "partial"})),
+                           ("no writer", ({"run_id": "f"}, first, passed)), ("first not all seen", (rec, {**first, "status": "partial"}, passed)),
+                           ("an older record", (rec, {"mutual": True, "verdict": "issues"}, passed)), ("fix has no parts", (rec, first, {**both, "parts": None}))):
+            self.assertEqual(runs(*args), [], name)
+
+    def test_which_reviews_by_each_other_count(self):
+        def part(wrote="codex", by="claude:x", **kw):
+            return {"wrote": wrote, "by": by, "verdict": "pass", "run_id": "r", **kw}
+
+        def counts(*parts, rec=(), **review):
+            return assessment.each_by_another({"review": {"verdict": "pass", "mutual": True, "independent": False, "parts": list(parts), **review}, **dict(rec)})
+        good = part(), part("claude", "codex:x")
+        self.assertTrue(counts(*good) and counts(part()) and counts(part(verdict="issues", fixed_in="f"), part("claude", "codex:x")))
+        for name, got in {"its own half": counts(part(), part("claude")), "problems left": counts(part(verdict="issues"), good[1]), "no parts": counts(),
+                          "not all seen": counts(*good, status="partial"), "found something": counts(*good, issues=["x"]), "unclear": counts(part(verdict="unclear")),
+                          "work before it": counts(*good, rec={"files_before": {"files": ["a.py"]}}), "not known": counts(*good, rec={"files_before_error": "x"}),
+                          "damaged": counts(None, "x", 3), "who": counts(part(by=None)), "one company": counts(*good, mutual=False)}.items():
+            self.assertFalse(got, name)
+        self.assertFalse(any(map(assessment.each_by_another, (None, {}, {"review": None}, {"review": {"verdict": "pass", "independent": True}}))))
+
+    def test_a_restart_that_finds_the_piece_reviewed_already_writes_it_down_as_done(self):
+        one, after, it = self.under_a_yes(*self.HALVES, claude=({"files": {"two.py": TWO}},))
+        run = it(one)["run"]
+        self.quota("codex", 0.1)
+        self.pay()
+        for yes in (True, False):
+            wq.update(self.repo, one, status="doing", live=run)
+            if not yes:
+                nod.end(self.repo)
+            out = self.ccx("q", "--cwd", str(self.repo), "resume").stdout
+            self.assertEqual(it(one)["status"], "done" if yes else "unverified", out)
+
     def paying(self):
         return subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "owed", "--run"], env=self.env,
                                 stdout=subprocess.PIPE, text=True, cwd=self.repo)

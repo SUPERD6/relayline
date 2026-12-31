@@ -255,6 +255,17 @@ class TestWhatIsHandedOn(HandOn):
                 self.assertNotIn(after, self.starts())
                 self.assertNotIn(after, self.q("ls", "--long")["ready"])
 
+    def test_a_piece_two_companies_wrote_when_each_reviewed_what_the_other_wrote(self):
+        parts = [{"wrote": "codex", "by": "claude:x", "verdict": "pass", "run_id": "r"}, {"wrote": "claude", "by": "codex:x", "verdict": "pass", "run_id": "s"}]
+        review = {"verdict": "pass", "mutual": True, "independent": False, "by": "claude:x + codex:x"}
+        for name, more, on in (("each the other's", {"parts": parts}, True), ("not known who", {}, False), ("its own", {"parts": [parts[0], {**parts[1], "by": "claude:x"}]}, False)):
+            with self.subTest(name):
+                self.setUp()
+                _, after = self.two({"review": {**review, **more}})
+                self.assertEqual(after in self.starts(), on)
+        self.q("nod", "--off")
+        self.assertFalse(self.starts())
+
     def test_not_what_was_judged_or_changed_since(self):
         first, after = self.two()
         self.assertIn(after, self.starts())

@@ -1,9 +1,9 @@
 """A piece of a list goes on from what the pieces before it left on their branches, before anybody accepted those (`ccx q nod`).
 
 Only under the person's yes to the list, and only from work that ccx itself found good: it is done and as it was left, its check
-passed and an independent review passed. What has no check or no review, what a review found problems in, what is "not verified"
-and what somebody turned down is waited for as before. Nothing lands by it: `ccx q accept` lands the pieces later, each after those
-it was built on, and none without them.
+passed and an independent review passed (or two companies wrote it and each passed what the other wrote, nod.each_other). What has
+no check or no such review, what a review found problems in, what is "not verified" and what somebody turned down is waited for as
+before. Nothing lands by it: `ccx q accept` lands the pieces later, each after those it was built on, and none without them.
 
 `mark` notes in the queue in memory, never on disk, which pieces can start that way: q["starts"] = {id: {"on": the pieces
 they need not wait for, "parts": the commits a new copy has to hold, "sha": one commit that holds them all, "ref",
@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 from . import accept, autonomy, gitstate, ledger, queue as wq, stillthere, wholejob
-from .assessment import assess, late_problems, not_verified, receipt_ok, task_program
+from .assessment import assess, each_by_another, late_problems, not_verified, receipt_ok, task_program
 from .config import load_config, worktree_base
 from .osproc import git_exe
 from .queuerules import mode_of
@@ -46,7 +46,7 @@ def _passed(rec: dict) -> bool:
     said, check = assess(rec), rec.get("check") or {}
     checked = said["check"] in ("passed", "self_checked") or said["check"] == "weak" and not (        # it changed tests that were there
         check.get("weak") or check.get("unchanged_tree") or task_program(check))
-    return (checked and said["review"] == "passed" and said["delivery"] == "done" and said["execution"] == "finished"
+    return (checked and (said["review"] == "passed" or each_by_another(rec)) and said["delivery"] == "done" and said["execution"] == "finished"
             and said["decision"] != "rejected" and receipt_ok(rec) and not (rec.get("max_usd") or not_verified(rec) or late_problems(rec)))
 
 
