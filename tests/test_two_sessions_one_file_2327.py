@@ -135,6 +135,7 @@ def test_a_counter_that_goes_on_or_begins_again_counts_each_request_once(fake, a
     ([total(12, 102, 2), total(13, 109, 7)], 9),
     ([request(11, 2), total(12, 102)], 2), ([request(11, 2), total(12, 300)], 2),
     ([request(11, 2), request(12, None, input_tokens=5), total(13, 115, 9)], 11),             # a request that cannot be read
+    ([request(11, 2), request(12, None, input_tokens=5), total(13, 100, 40), total(14, 107, 5)], 7),      # it, then the old total again
     ([total(12, 30, 10), total(13, 31, 1)], 31),                    # its first request was never said by itself
 ])
 def test_a_second_session_after_a_total_and_a_request_that_was_cut_short(fake, rows, second):  # noqa: F811
@@ -147,6 +148,23 @@ def test_a_second_session_after_a_total_and_a_request_that_was_cut_short(fake, r
 def test_a_session_that_comes_back_goes_on_from_its_own_total(fake):  # noqa: F811
     put(head(A, P, 0), total(1, 34, 34), head(B, Q, 10), total(11, 7, 7), head(A, P, 20), total(21, 36, 2), total(22, 40, 4))
     assert children(P, Q) == {P: {A: 40}, Q: {B: 7}}
+
+
+def test_a_session_that_comes_back_with_a_request_that_cannot_be_read(fake):  # noqa: F811
+    put(head(A, P, 0), total(1, 34, 34), head(B, Q, 10), total(11, 7, 7), head(A, P, 20), request(21, None, input_tokens=5),
+        total(22, 41, 2))
+    assert children(P, Q) == {P: {A: 41}, Q: {B: 7}}
+
+
+@pytest.mark.parametrize("rows, who", [
+    ([head(A, P, 0), total(1, 30, 30), lost(2), head(B, Q, 10), total(11, 30, 30), total(12, 34, 4)], {(A, P): 30, (B, Q): 4}),
+    ([head(B, Q, 0), total(-9, 30, 30), lost(-8), total(11, 30, 30), total(12, 34, 4)], {(B, Q): 4}),
+], ids=["of a session before it", "of its parent's history"])
+def test_an_old_total_written_once_more_after_lost_usage_is_not_new(fake, rows, who):  # noqa: F811
+    put(*rows)
+    assert window() == who
+    unread: list = []
+    assert {sid: own["input"] for sid, own in usage.codex_children(Q, 0, unread=unread).items()} == {B: 4} and unread == [B]
 
 
 def test_a_header_written_again_without_its_parent(fake):  # noqa: F811
