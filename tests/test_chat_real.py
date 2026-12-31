@@ -351,6 +351,11 @@ class TestTheTestCommand(OnThePage):
         said = b.evaluate(shown)
         self.assertTrue(cmd in said and WORDS["zh"]["check_passed"] in said, said)
         self.assertEqual(times(), 1)
+        b.call("Emulation.setDeviceMetricsOverride", {"width": 1200, "height": 1500, "deviceScaleFactor": 1, "mobile": False})
+        b.evaluate("document.getElementById('jobFoot').style.paddingBottom='900px'")          # a long job beside it
+        self.assertLess(b.evaluate("document.getElementById('box').offsetHeight"), 150)
+        b.evaluate("document.getElementById('jobFoot').style.paddingBottom=''")
+        b.call("Emulation.clearDeviceMetricsOverride")
         self.shot(b, "tests-ran")
         b.evaluate("document.querySelector('[data-f=close]').click()")
         b.evaluate(SAY % "Codex 写，不用审。在 a.py 里再加上 y")

@@ -35,9 +35,9 @@ header {display:flex; align-items:center; gap:10px; padding:10px clamp(14px,3vw,
 .brand {font:600 21px/1.2 Georgia,"Noto Serif SC","Songti SC",serif}
 .gap {flex:1}
 main {display:grid; grid-template-columns:minmax(0,1fr); max-width:860px; margin:auto; padding:18px clamp(14px,3vw,30px) 60px; gap:26px}
-main.open {max-width:1360px; grid-template-columns:minmax(0,1fr) minmax(0,460px); column-gap:34px}
+main.open {max-width:1360px; grid-template-columns:minmax(0,1fr) minmax(0,460px); grid-template-rows:auto 1fr; column-gap:34px}          /* a long job makes the list taller, not the box */
 main.open #job {grid-column:2; grid-row:1 / span 2}
-#top {display:grid; gap:14px}
+#top {display:grid; gap:14px; align-content:start}
 #aside {display:grid; gap:10px; max-width:860px; margin:auto; padding:14px clamp(14px,3vw,30px) 0}
 #aside:empty {display:none}
 #top h1 {font:500 27px/1.3 Georgia,"Noto Serif SC","Songti SC",serif; margin-top:6px}
