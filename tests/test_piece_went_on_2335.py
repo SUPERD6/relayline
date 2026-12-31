@@ -33,7 +33,9 @@ class TestWentOn(Writes):
     def follows(self, rid):
         it = self.item()
         self.assertEqual((it["status"], it["verdict"], it["verdict_run"], self.item("q2")["status"]), ("done", True, rid, "todo"))
-        self.assertIn("q2", [x["id"] for x in wq.ready(wq.judged(self.p, wq.load(self.work)))])
+        q = wq.judged(self.p, wq.load(self.work))
+        self.assertEqual((q["items"]["q1"].get("newer_run"), [x["id"] for x in wq.ready(q)], [x["id"] for x in wq.ready(q, gate=True)]),
+                         (None, ["q2"], ["q2"]))
 
     def test_a_yes_to_the_run_that_went_on_finishes_the_piece(self):
         for text in (self.ccx("q", "ls").stdout.splitlines()[0], self.ask("look", lang="en")["needs"][0]["yourself"],
@@ -127,6 +129,41 @@ class TestWentOn(Writes):
         self.waits_for(new)
         self.verify(new)
         self.follows(new)
+
+    def asks(self, after):
+        return json.loads(self.ccx("run", "--after", after, "--mode", "read", "and why?").stdout)["run_id"]
+
+    def test_a_question_does_not_stand_in_for_the_run_that_changed_files(self):
+        """Its answer is no version of the work: a yes to it is none to the change, and it takes no yes away."""
+        for after in (0, 1):                                # asked of the run that only read, and of the one that wrote
+            with self.subTest(after=after):
+                rid = self.goes_on()
+                asked = self.asks((self.first, rid)[after])
+                self.verify(asked)
+                self.still_waits()
+                said = json.loads(self.ccx("q", "done", "q1", "--ok", "1", "--note", "looked").stdout)["not_looked_at"]
+                self.assertIn(rid, said["next"])
+                self.assertNotIn(asked, json.dumps(said))
+                self.waits_for(rid)
+                self.verify(asked)
+                self.waits_for(rid)
+                self.verify(rid)
+                self.follows(rid)
+                self.asks(rid)
+                self.follows(rid)
+                self.tearDown()
+                self.setUp()
+
+    def test_a_question_does_not_put_right_what_was_judged_wrong(self):
+        rid = self.goes_on()
+        for ok in "10":
+            self.verify(rid, ok)
+        asked = self.asks(self.first)
+        for look in (lambda: None, lambda: self.verify(asked)):
+            look()
+            q = wq.judged(self.p, wq.load(self.work))
+            self.assertEqual((wq.ready(q), wq.ready(q, gate=True)), ([], []))
+        self.assertIn(rid, self.verify(asked)["not_updated"]["why"])
 
     def test_a_yes_reaches_it_from_a_run_under_another_label(self):
         rid = self.goes_on("--label", "by-hand")

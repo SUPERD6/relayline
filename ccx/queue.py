@@ -1263,7 +1263,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     `only`: mark no other pieces. `rows`, `recs`: the ledger and the records by run, where the caller has them already."""
     from . import ledger, notin
     from .assessment import MUTUAL, assess, check_not_counted, unverified_write, why_stop
-    from .wholejob import only_an_answer, said as said_of, whole
+    from .wholejob import only_an_answer, said as said_of, whole, work_in
 
     also = set(also)
     items = {i: it for i, it in q["items"].items() if it.get("run") and (only is None or i in only) and (it.get("status") == "done" or i in also)}
@@ -1388,7 +1388,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         if not rejected and not went_on and bound == first and decision_runs is None and item_id not in also:
             continue
         found, missing, cut_off = redos(item_id, first, linked)
-        did = [x for x in found if not only_an_answer(rec(x[1]), rec(first))]
+        work = work_in(rec(first), (rec(r) for _, r in found))
+        did = [x for x in found if not only_an_answer(rec(x[1]), work)]
         rejected = rejected or any(assess(rec(r))["decision"] == "rejected" for _, r in did)
         ids = frozenset(r for _, r in found) | {first}
         if not isinstance(bound, str) or bound not in ids:

@@ -470,14 +470,15 @@ def _not_the_last(p, root: Path, it: dict, record: dict, state: str = "rejected"
         return {"why": f"{found.error}, so ccx cannot tell whether {rid} is the last run of {item_id} in {root}",
                 "next": f"the verdict on {rid} is written; {item_id} stays {state}. Once that record can be read, give "
                         f"the verdict again: ccx verify {rid} --ok 1"}
-    others = {r: rec for r in found.ids if r != rid and (rec := ledger.look_record(p.runs / r / "run.json")[0])
-              and not wholejob.only_an_answer(rec, record)
+    others = {r: rec for r in found.ids if r != rid and (rec := ledger.look_record(p.runs / r / "run.json")[0])}
+    work = wholejob.work_in(record, others.values())       # another run when this one only read, and that one changed files
+    others = {r: rec for r, rec in others.items() if not wholejob.only_an_answer(rec, work)
               and (rec.get("state") == "running" or not ledger.never_sent(rec))}     # ended before it began: no work
 
     def at(rec: dict) -> float:
         return rec["ts"] if isinstance(rec.get("ts"), (int, float)) else 0
     later = [r for r, rec in others.items()              # not by the clock alone: it may have been set back in between
-             if _redo_of(p, rec, rid)[0] or at(rec) > at(record) and not _redo_of(p, record, r)[0]]
+             if work is not record or _redo_of(p, rec, rid)[0] or at(rec) > at(record) and not _redo_of(p, record, r)[0]]
     if not later:
         return None
     new = max(later, key=lambda r: (at(others[r]), r))
