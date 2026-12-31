@@ -140,7 +140,7 @@ def pytest_addoption(parser):
 
 
 def pytest_terminal_summary(terminalreporter):
-    if not terminalreporter.config.getoption("--file-seconds"):
+    if not terminalreporter.config.getoption("--file-seconds", default=False):
         return
     took = {}
     for report in (r for reports in terminalreporter.stats.values() for r in reports):

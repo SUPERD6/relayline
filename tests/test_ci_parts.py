@@ -75,17 +75,19 @@ def test_learn_takes_the_mean_of_the_logs_and_keeps_what_they_do_not_have(tmp_pa
     (tmp_path / "tests" / "test_gone.py").unlink()
     (tmp_path / "1.txt").write_text(
         "2026-12-31T05:47:48.7Z ##[group]Run python scripts/test_part.py 1/5 --file-seconds\n"
+        "2026-12-31T05:47:49.7Z test_part: part 1/5, 2 files\n"
         '2026-12-31T06:47:48.7Z file seconds: {"tests/test_a.py": 10.4, "tests/test_gone.py": 3.0}\n'
         '2026-12-31T06:49:48.7Z file seconds: {"tests/test_a.py": 9.6}\n', encoding="utf-8")
-    (tmp_path / "2.txt").write_text('file seconds: {"tests/test_a.py": 30.0}\n', encoding="utf-8")
+    job = 'test (windows)\ttest_part: part 1/5, 1 files\ntest (windows)\tfile seconds: {"tests/test_a.py": %s}\n'
+    (tmp_path / "2.txt").write_text(job % 30.0 + job % 40.0, encoding="utf-8")       # two jobs in one file
     part = _script()
     assert part.learn([str(tmp_path / "1.txt"), str(tmp_path / "2.txt")], tmp_path) == part.seconds(tmp_path) == {
-        "tests/test_a.py": 25, "tests/test_kept.py": 9}
-    (tmp_path / "3.txt").write_text("a job that was cut off\n", encoding="utf-8")
+        "tests/test_a.py": 30, "tests/test_kept.py": 9}
+    (tmp_path / "3.txt").write_text(job % 90.0 + "test_part: part 2/5, 1 files\ncut off\n", encoding="utf-8")
     for logs in ([], [str(tmp_path / "2.txt"), str(tmp_path / "3.txt")]):
         with pytest.raises(ValueError):
             part.learn(logs, tmp_path)
-    assert part.seconds(tmp_path)["tests/test_a.py"] == 25
+    assert part.seconds(tmp_path)["tests/test_a.py"] == 30
 
 
 @pytest.mark.parametrize("workers", [[], ["-n", "2"]])
@@ -101,7 +103,7 @@ def test_file_seconds_prints_what_learn_reads(tmp_path, workers):
                           "--file-seconds", *workers, "tests/test_slow.py"], cwd=tmp_path, capture_output=True,
                          encoding="utf-8", errors="replace", timeout=300)
     assert run.returncode == 0, run.stdout + run.stderr
-    (tmp_path / "log.txt").write_text(run.stdout, encoding="utf-8")
+    (tmp_path / "log.txt").write_text("test_part: part 1/1, 1 files\n" + run.stdout, encoding="utf-8")
     (tmp_path / "tests" / "data").mkdir()
     assert _script().learn([str(tmp_path / "log.txt")], tmp_path)["tests/test_slow.py"] >= 2     # set-up counts too
 

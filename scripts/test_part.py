@@ -57,20 +57,22 @@ def seconds(root: Path = ROOT) -> dict[str, int]:
 
 
 def learn(logs: list[str], root: Path = ROOT) -> dict[str, int]:
-    """Write the table from CI logs: per file the mean of the logs that have it. One that no log has keeps its entry."""
+    """Write the table from CI logs: per file the mean of the jobs that ran it. One that none ran keeps its entry."""
     if not logs:
         raise ValueError("--learn takes the logs to read")
     seen: dict[str, list[float]] = {}
     for log in logs:
-        here: dict[str, float] = {}         # a job prints two lines: the files side by side, then the serial tests
+        jobs: list[dict[str, float]] = []       # one file may hold the logs of several (`gh run view --log`)
         for line in Path(log).read_text(encoding="utf-8", errors="replace").splitlines():
+            if "test_part: part " in line:
+                jobs.append({})
             _, found, table = line.partition("file seconds: ")
-            if found and table.startswith("{"):
+            if found and jobs and table.startswith("{"):        # two a job: the files side by side, the serial tests
                 for f, s in json.loads(table).items():
-                    here[f] = here.get(f, 0) + s
-        if not here:
-            raise ValueError(f"no 'file seconds' line in {log}")
-        for f, s in here.items():
+                    jobs[-1][f] = jobs[-1].get(f, 0) + s
+        if not jobs or not all(jobs):
+            raise ValueError(f"no 'file seconds' line of a job in {log}")
+        for f, s in ((f, s) for job in jobs for f, s in job.items()):
             seen.setdefault(f, []).append(s)
     old = seconds(root)
     new = {f: max(1, round(statistics.mean(seen[f]))) if f in seen else old[f]
