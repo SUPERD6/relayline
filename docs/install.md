@@ -126,14 +126,14 @@ python -m pip install --user relayline; if ($?) { python -m ccx setup }
 
 `python -m ccx` is `ccx` under another name: every command on this page works that way, and it needs no PATH entry.
 
-**"ccx" is not recognized (or `claude`, `codex`), though it is installed.** The terminal does not know its folder yet.
+**"ccx" is not recognized (or `claude`, `codex`, `gemini`), though it is installed.** The terminal does not know its folder yet.
 
 1. Open a new terminal first: one that was open during the installation keeps its old PATH.
 2. PowerShell: `Get-Command ccx` (cmd: `where.exe ccx`) shows what is found. Nothing for a ccx from pipx: run
    `pipx ensurepath` and open a new terminal. Meanwhile use `python -m ccx` (installed with pip), or `python ccx.py`
    in a checkout of this repository.
-3. For `claude` or `codex` that ccx does not find, name the program itself: `$env:CCX_CLAUDE_BIN = "C:\full\path\claude.exe"`
-   (`CCX_CODEX_BIN` for Codex) for this terminal. A variable that names a program that is not there counts as not
+3. For `claude`, `codex` or `gemini` that ccx does not find (`Get-Command gemini` shows where it is), name the program itself: `$env:CCX_CLAUDE_BIN = "C:\full\path\claude.exe"`
+   (`CCX_CODEX_BIN`, `CCX_GEMINI_BIN` for the others) for this terminal. A variable that names a program that is not there counts as not
    installed, and `ccx setup` says so.
 
 With a virtual environment of its own (above), run `ccx` from that environment's `bin` (Windows: `Scripts`) folder, or link just `ccx` into a folder on your

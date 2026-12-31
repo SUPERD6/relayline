@@ -111,12 +111,12 @@ python -m pip install --user relayline; if ($?) { python -m ccx setup }
 
 `python -m ccx` 就是 `ccx`，本页的命令都能这样写，不需要 PATH 里有它。
 
-**明明装了，却提示找不到 `ccx`（或 `claude`、`codex`）。** 是这个终端还不知道它在哪个文件夹。
+**明明装了，却提示找不到 `ccx`（或 `claude`、`codex`、`gemini`）。** 是这个终端还不知道它在哪个文件夹。
 
 1. 先开一个新终端：安装时就开着的终端，用的还是旧的 PATH。
 2. PowerShell 里运行 `Get-Command ccx`（cmd 里是 `where.exe ccx`），看找到的是哪一个。用 pipx 装的却什么都没有：运行 `pipx ensurepath`，再开一个新终端。
    在这之前可以用 `python -m ccx`（用 pip 装的），或在本仓库的检出里用 `python ccx.py`。
-3. ccx 找不到 `claude` 或 `codex` 时，直接告诉它程序在哪，对这个终端有效：`$env:CCX_CLAUDE_BIN = "C:\完整路径\claude.exe"`（Codex 用 `CCX_CODEX_BIN`）。
+3. ccx 找不到 `claude`、`codex` 或 `gemini` 时（用 `Get-Command gemini` 这样查它在哪），直接告诉它程序在哪，对这个终端有效：`$env:CCX_CLAUDE_BIN = "C:\完整路径\claude.exe"`（另两个用 `CCX_CODEX_BIN`、`CCX_GEMINI_BIN`）。
    变量指的地方没有程序，就按没装算，`ccx setup` 会说出来。
 
 用上面单独的虚拟环境装的，从这个环境的 `bin`（Windows 上是 `Scripts`）文件夹运行 `ccx`，或者只把 `ccx` 一个文件链接到 PATH 里的某个文件夹
