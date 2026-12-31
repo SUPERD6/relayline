@@ -970,7 +970,11 @@ class TheList(Alarmed):
 
     def test_it_is_not_of_the_conversation_that_happens_to_be_open(self):
         with mock.patch.dict(os.environ, OPENAI_API_KEY="k"):
-            self.waiting(one=[LIMIT, DONE])
+            self.waiting(one=[LIMIT, LIMIT, DONE])
+        self.limit_is_back()
+        with mock.patch.dict(os.environ, ANTHROPIC_API_KEY="k"):
+            self.alarm()
+        self.assertEqual(self.lists()[self.key]["logins"], ["OPENAI_API_KEY"], "as the person started it")
         self.limit_is_back()
         around = {k: "x" for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
                                    "DSH_SESSION_ID", "CCX_LEAD", "CCX_LEAD_SESSION", "HTTPS_PROXY")}

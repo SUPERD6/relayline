@@ -48,8 +48,10 @@ class Watch:
         self.came, self.off = bool(came) and came.get("why") != "news", False   # off: called off right after the alarm started it
         # a person's own `q run` goes by what is checked out now, one that ccx starts by what was when the last one ended
         self.itself = bool(came)
-        was = (waitlist.lists(p).get(self.key) or begun(p, root)).get("branch") if came else checked_out(self.root)
-        self.entry = {**how, "root": str(self.root), "at": None, "n": (came or {}).get("n", 0), "branch": was, "logins": logins()}
+        old = (waitlist.lists(p).get(self.key) or begun(p, root)) if came else {}
+        was = old.get("branch") if came else checked_out(self.root)
+        self.entry = {**how, "root": str(self.root), "at": None, "n": (came or {}).get("n", 0), "branch": was,
+                      "logins": old.get("logins") or [] if came else logins()}
 
     def elsewhere(self) -> str | None:
         """For Nod.elsewhere. Whether it goes on by itself, only `end` can say."""
@@ -225,7 +227,7 @@ def kick(p) -> bool:
         if os.environ.get("CCX_PARENT_RUN") or not (lists := waitlist.lists(p)) or not standby.on(p, load_config(p)):
             return False
         if any(standby.list_gone(p, k, e) for k, e in lists.items()):       # its window was closed: after a restart nobody could tell
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError, oslock.Busy):
                 _put(p, "", None)
             lists = waitlist.lists(p)
         now = time.time()
