@@ -1048,8 +1048,10 @@ def _held_at_start(req: Request, p: Paths, cfg: dict, to: str) -> bool:
     not begin on it: that would be a failure of the job, which only waits for a limit now."""
     cli = _program_of(cfg, to)
     own, given = list(cfg["permissions"][cli][req.mode]), [str(x) for x in (provider_of(cfg, to) or {}).get("args") or []]
+    start = (req.branch_preview or {}).get("base_sha") or req.from_branch           # its files are not those in the folder
     return bool(
         req.mode == "read" and agents.unsafe_to_read(p, cfg, to) or _module_refused(req, to, req.cwd, cfg)
+        or start and repofiles.others_in(cli, req.cwd, start)
         or not allowlist.handwritten(cfg, to, [("", own), ("", given)], agents.get(cli).model_args)["allowed"]
         or repofiles.why_not(cli, req.cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, own + given), note=False)
         or not (agents.cli_version(cli) or getattr(agents.cli_version, "__wrapped__", agents.cli_version)(cli)))   # a busy machine may miss it once

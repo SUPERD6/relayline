@@ -529,7 +529,8 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
     """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`.
     {"next": "now" | "at" (with "at", seconds, and "named": the end of its limit that a tool said, if it did) | "no",
     "why": "cut off" | "ready" | "limit" | "held up" (the last start brought nothing on, "say" why) | "running" | "no nod" |
-    "budget" | "question" | "look" (something a person has to put right or judge) | "done", "ids": the pieces it is about}.
+    "budget" | "question" | "look" (something a person has to put right or judge) | "done", "ids": the pieces it is about,
+    "limited": those of them that a usage limit holds up, where others wait for something else}.
     `left_alone`: is the project at L0? `mine`: asked by the `q run` that works on it."""
     if not mine:
         with suppress(OSError, ValueError, RuntimeError):   # held by another: `ccx q run` notes it, or does not begin
@@ -550,7 +551,7 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
     if go and not wait.get("over") and wait.get("seen") == _stands(view, nod):      # these could not go on, and nothing is new
         named = {"named": wait["named"]} if wait.get("named") else {}
         when = {"next": "at", "at": wait["until"], "why": wait["why"], **named} if wait["until"] else {"next": "no", "why": "look"}
-        return {**when, "ids": go, "say": wait["say"]}
+        return {**when, "ids": go, "say": wait["say"], **({"limited": at_limit} if (at_limit := wait.get("limited")) else {})}
     if go:
         return {"next": "now", "why": "cut off" if cut_off else "ready", "ids": go}
     asks = [i for i in decisions.held(q) if nod.allows(q["items"][i])]
@@ -614,7 +615,9 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
     # each tool it waits for, at a limit it met at work or not started: a part of each, not all of the first
     met = [s["ask"] for s in (stop, *yes.stops) if limit and s.get("kind") == "quota" and s.get("ask")]
     waits = list(dict.fromkeys([*met, *(r["skipped"] for r in left)]))
-    say = say or not limit and (stop.get("ask") or stop.get("stopped")) or "; ".join(one_line(x, 280 // len(waits)) for x in waits)
+    if other := not limit and (stop.get("ask") or stop.get("stopped")):          # and what the rest waits for
+        waits = [other, *(r["skipped"] for r in left if r["id"] in back and r["skipped"] != other)]
+    say = say or "; ".join(one_line(x, 280 // len(waits)) for x in dict.fromkeys(waits))
     dated = yes.dated if limit else set(now["ids"]) <= {        # one for any tool: another may be back sooner
         i for i in back if q["items"][i].get("resume") or q["items"][i].get("to") not in (None, "auto")}
     no_money = not kind and set(now["ids"]) <= {r["id"] for r in left if r.get("refused") == "day_money"}
@@ -637,6 +640,7 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
             until = max(now + WAIT_S * 2 ** (n - 1), named if named and dated and kind == "quota" else 0)
         why = "limit" if kind == "quota" else "held up"
         return {**rec, "wait": {"seen": stands, "n": n, "until": until, "named": named, "why": why,
+                                "limited": None if limit else sorted(back),
                                 "say": one_line(_safe(say or "it could not be started"), 300)}}
     wq.set_meta(root, "nod", make)
     return due(p, root, cfg, yes.left_alone, mine=True)

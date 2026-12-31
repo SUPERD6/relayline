@@ -31,6 +31,7 @@ from typing import NamedTuple
 from . import agents, holds, ledger
 from .config import Paths, hub_dir
 from .gitpaths import worktree_repo
+from .gitstate import git
 from .lang import current, say
 from .transcript import redact, redact_all
 
@@ -552,6 +553,12 @@ class Stop(NamedTuple):
     cause: str | None = None        # what the lines for the person begin with (a key of strings.json); None: their word is no help
     its: list[Item] = []            # what they look at
     record: str = ""                # ccx's own record that cannot be read
+
+
+def others_in(kind: str, cwd: Path, commit: str) -> bool:
+    """Does a run that begins from `commit` find other settings of agent `kind` than there are in the folder now, or can git not say?"""
+    names = [f":(top,glob)**/{n}{end}" for n in agents.get(kind).repo_files for end in ("", "/**")]
+    return bool(names) and git(cwd, "diff", "--quiet", "--no-ext-diff", "--no-textconv", commit, "--", *names).returncode != 0
 
 
 def why_not(kind: str, cwd: Path, mode: str, loads: bool = True, note: bool = True) -> Stop | None:

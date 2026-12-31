@@ -981,7 +981,7 @@ def _limit_line(root: Path, yes, goes_on: bool) -> list[str]:
         return []
     until = f"until {clock(now['named'])}" if now.get("named") else "nobody said until when" + (f", worth a try at {clock(now['at'])}" if now.get("at") else "")
     then = "" if goes_on else f". Then: ccx q{in_folder(root)} run --bg"
-    return [f"{', '.join(now['ids'])} waits for a usage limit to end ({until}){then}. {now.get('say') or ''}".rstrip()]
+    return [f"{', '.join(i for i in now['ids'] if i in now.get('limited', now['ids']))} waits for a usage limit to end ({until}){then}. {now.get('say') or ''}".rstrip()]
 
 
 def _none_here(a, p, root: Path) -> dict | None:
