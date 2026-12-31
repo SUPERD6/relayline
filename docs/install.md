@@ -133,7 +133,8 @@ python -m pip install --user relayline; if ($?) { python -m ccx setup }
    `pipx ensurepath` and open a new terminal. Meanwhile use `python -m ccx` (installed with pip), or `python ccx.py`
    in a checkout of this repository.
 3. For `claude`, `codex` or `gemini` that ccx does not find (`Get-Command gemini` shows where it is), name the program itself: `$env:CCX_CLAUDE_BIN = "C:\full\path\claude.exe"`
-   (`CCX_CODEX_BIN`, `CCX_GEMINI_BIN` for the others) for this terminal. A variable that names a program that is not there counts as not
+   (`CCX_CODEX_BIN`, `CCX_GEMINI_BIN` for the others) for this terminal. Give the `.exe` or `.cmd` file, not the
+   `.ps1` that PowerShell may show first. A variable that names a program that is not there counts as not
    installed, and `ccx setup` says so.
 
 With a virtual environment of its own (above), run `ccx` from that environment's `bin` (Windows: `Scripts`) folder, or link just `ccx` into a folder on your

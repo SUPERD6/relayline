@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import re
 import shutil
 import sys
 import textwrap
@@ -119,6 +120,15 @@ def build_parser(full: bool = False, *, parser_class=argparse.ArgumentParser,
     return ap
 
 
+# a word nobody quoted that looks like an option: `--chek`, `--chek=X`, `-x`. "- done" (a list), "-" (stdin) are text, as
+# argparse has it for the words it places itself
+_OPTION = re.compile(r"--?[^\W\d][\w-]*(=|$)")
+
+
+def _before_dashes(words: list[str]) -> list[str]:
+    return words[:words.index("--")] if "--" in words else words
+
+
 def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.Namespace:
     """parse_args, except that words left over after an option join the brief. `ccx resume R --check X "fix"` and
     `ccx run --check pytest --to codex do it` stopped with "unrecognized arguments": argparse fills a `nargs="*"`
@@ -146,9 +156,11 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
     a._explicit = {x.split("=", 1)[0] for x in options if x.startswith("--")}
     if "--force" in a._explicit and getattr(a, "force", False) is True:
         a._user_force = True
-    if rest and getattr(a, "message", None) == [] and not any(r.startswith("-") for r in rest):
-        a.message, rest = rest, []         # `ccx reply 1 --from deepseek "hi"`: Python 3.13 gives the text to it, 3.11 leaves it (#1851)
-    if rest and not (isinstance(getattr(a, "brief", None), list) and not any(r.startswith("-") for r in rest)):
+    if rest and (a.cmd == "reply" or isinstance(getattr(a, "brief", None), list)) and not any(map(_OPTION.match, _before_dashes(rest))):
+        rest = [*_before_dashes(rest), *rest[len(_before_dashes(rest)) + 1:]]        # text, all of it
+        if a.cmd == "reply":               # Python 3.13 gives `reply 1 --from deepseek "hi"` its text, 3.11 leaves it over (#1851)
+            a.message, rest = a.message + rest, []
+    elif rest:
         ap.error(f"unrecognized arguments: {' '.join(rest)}")
     if isinstance(getattr(a, "brief", None), list):
         # leftovers: after any free-text option; words argparse itself put in the brief: after --check only (the

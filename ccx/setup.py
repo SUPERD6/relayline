@@ -79,10 +79,11 @@ def first_lines(agents: list[str], indent: str) -> list[str]:
 
 def checked_agents() -> list:
     """The adapters setup's first step lists: every tool that takes sub-tasks and is installed, and the ones ccx
-    works with as shipped (a subscription and a model of its own) when they are not, so the person sees them."""
-    from .agents import all_adapters
+    works with as shipped (a subscription and a model of its own) when they are not, so the person sees them; and one the
+    person named a program for that is not there."""
+    from .agents import all_adapters, wrong_bin
     return [ad for ad in all_adapters()
-            if ad.can_work and (find_bin(ad.name) or not (ad.pay_per_token or ad.needs_tier_model))]
+            if ad.can_work and (find_bin(ad.name) or wrong_bin(ad.name) or not (ad.pay_per_token or ad.needs_tier_model))]
 
 
 def found_line(found: list[str]) -> str:
@@ -91,9 +92,9 @@ def found_line(found: list[str]) -> str:
     lacks = [ad.display() + ("" if ad.support == "official" else " (optional)") for ad in checked_agents() if ad.name not in found]
     out = "Found: " + ", ".join(get(a).display() for a in found) + "."
     if lacks:
-        out += " Not installed: " + ", ".join(lacks) + "."
+        out += " Not found: " + ", ".join(lacks) + "."
     if len({get(a).vendor for a in found}) == 1:
-        out += (f" That is enough to start: ccx gives work to {get(found[0]).display()}, checks it and keeps the record. A review by "
+        out += (f" With this alone ccx gives work to {' or '.join(get(a).display() for a in found)}, checks it and keeps the record. A review by "
                 "another company's AI, and going on elsewhere when this one's quota is used up, need a second tool.")
     return out
 

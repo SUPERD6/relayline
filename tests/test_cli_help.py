@@ -229,6 +229,9 @@ def test_a_bare_word_after_a_one_value_option_exits_2(argv, word, capsys):
     (["resume", "R", "--reviewer", "claude", "fix it"], ["fix it"]),
     (["resume", "R", "more", "--reviewer", "claude"], ["more"]),
     (["resume", "R", "--reviewer", "claude"], []),
+    (["resume", "R", "--effort", "low", "-"], ["-"]),
+    (["resume", "R", "--reviewer", "claude", "- fix it"], ["- fix it"]),
+    (["resume", "R", "--reviewer", "claude", "--", "-x", "it"], ["-x", "it"]),
     (["run", "--provider", "deepseek", "x"], ["x"]),
 ])
 def test_a_quoted_brief_or_one_before_the_options_is_still_taken(argv, brief):
@@ -238,6 +241,11 @@ def test_a_quoted_brief_or_one_before_the_options_is_still_taken(argv, brief):
 @pytest.mark.parametrize("argv, words", [
     (["reply", "1", "--from", "deepseek", "hi there"], ["hi there"]),
     (["reply", "1", "hi there", "--from", "deepseek"], ["hi there"]),
+    (["reply", "1", "--from", "deepseek", "- done"], ["- done"]),         # a list, as DeepSeek likes to answer
+    (["reply", "1", "--from", "deepseek", "-"], ["-"]),                   # stdin
+    (["reply", "1", "--from", "deepseek", "--", "-hi", "--there"], ["-hi", "--there"]),
+    (["reply", "1", "one", "--from", "deepseek", "two"], ["one", "two"]),
+    (["reply", "1", "--from", "deepseek", "one", "--cwd", "X", "two"], ["one", "two"]),
     (["reply", "1", "--from", "deepseek"], []),                           # then it is read from stdin
 ])
 def test_a_reply_may_stand_on_either_side_of_its_options(argv, words):
@@ -245,8 +253,10 @@ def test_a_reply_may_stand_on_either_side_of_its_options(argv, words):
     assert (a.id, a.from_, a.message) == (1, "deepseek", words)
 
 
-@pytest.mark.parametrize("argv", [["reply", "1", "hi", "--from", "deepseek", "there"], ["reply", "1", "--form", "deepseek", "hi"]])
-def test_a_reply_in_two_parts_or_with_a_mistyped_option_exits_2(argv):
+@pytest.mark.parametrize("argv", [["reply", "1", "--form", "deepseek", "hi"], ["reply", "1", "hi", "--form=deepseek"],
+                                  ["reply", "1", "--from", "deepseek", "--bogus", "--", "hi"], ["resume", "R", "--bogus", "- done"],
+                                  ["run", "do it", "--to", "codex", "--chek=make test"]])
+def test_words_after_the_options_do_not_hide_a_mistyped_one(argv):
     with pytest.raises(SystemExit) as e:
         cli.parse(argv)
     assert e.value.code == 2

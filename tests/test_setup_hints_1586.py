@@ -47,16 +47,15 @@ class Missing(Env):
                     for text in (setup, doctor, now):
                         self.assertEqual(COMMAND[name] in text, name not in here, text)
                         self.assertEqual(f"CCX_{name.upper()}_BIN" in text, name not in here, text)
-            self.assertNotIn("run `ccx sync`", doctor if not here else "")       # nothing for sync to put right (#1585)
 
     def test_one_tool_is_enough_and_setup_says_what_it_lacks(self):
         code, out = self.said("setup", env=self.with_only("claude"))
         self.assertEqual(code, 0, out)
-        self.assertIn("Found: Claude Code. Not installed: Codex, Gemini CLI (optional). That is enough to start", out)
+        self.assertIn("Found: Claude Code. Not found: Codex, Gemini CLI (optional). With this alone ccx gives work to Claude Code", out)
         self.assertIn("another company's AI", out)
         code, out = self.said("setup", env=self.with_only("codex", "claude"))
-        self.assertIn("Found: Codex, Claude Code. Not installed: Gemini CLI (optional).", out)
-        self.assertNotIn("enough to start", out)
+        self.assertIn("Found: Codex, Claude Code. Not found: Gemini CLI (optional).", out)
+        self.assertNotIn("With this alone", out)
 
     def test_with_none_setup_changes_nothing_and_asks_for_one_only(self):
         before = sorted(self.hub.rglob("*"))
@@ -66,6 +65,7 @@ class Missing(Env):
         self.assertIn("Nothing was changed", out)
         self.assertEqual(sorted(self.hub.rglob("*")), before)
         self.assertIn("one of the 2 is enough", self.said("doctor", env=self.with_only())[1])
+        self.assertNotIn("is enough", self.said("doctor", "--codex-lead", env=self.with_only())[1])      # that one needs Codex
 
     def test_gemini_is_never_needed_and_its_unknown_login_is_said_to_be_unchecked(self):
         _, out = self.said("setup", env=self.with_only("claude"))
@@ -88,10 +88,38 @@ class Missing(Env):
         self.assertIn("claude  not found", self.said("setup", env=env)[1])
         self.assertFalse([c for c in self.calls() if c.get("prompt")])
 
+    def test_a_folder_is_no_program(self):
+        """The folder the program is in, written into the variable."""
+        here = str(Path(self.tmp.name))
+        code, out = self.said("setup", env=self.with_only("codex", CCX_CLAUDE_BIN=here))
+        self.assertIn(f"it says {here}, and there is no such program", out)
+        self.assertIn("Not found: Claude Code", out)
+
+    def test_a_mistyped_optional_tool_is_said_everywhere_too(self):
+        gone = str(Path(self.tmp.name) / "gone")
+        for name in ("gemini", "antigravity", "dsh"):
+            env = self.with_only("claude", **{f"CCX_{name.upper()}_BIN": gone})
+            for args in (("setup",), ("doctor",), ("agents", "--now")):
+                with self.subTest(name=name, args=args):
+                    _, out = self.said(*args, env=env)
+                    self.assertIn(f"CCX_{name.upper()}_BIN", out)
+                    self.assertIn(gone, out)
+
+    def test_sync_writes_nothing_for_a_tool_whose_variable_names_no_program(self):
+        env = self.with_only("codex", CCX_CLAUDE_BIN=str(Path(self.tmp.name) / "gone"))
+        self.said("sync", "--apply", env=env)
+        self.assertFalse((self.home_claude / "CLAUDE.md").exists())
+
+    def test_a_mistyped_path_does_not_change_who_works_unsaid(self):
+        gone = str(Path(self.tmp.name) / "gone")
+        _, out = self.said("run", "--to", "auto", "--dry-run", "--mode", "read", "look", env=self.with_only("codex", CCX_CLAUDE_BIN=gone))
+        self.assertIn("--to auto leaves out claude: correct CCX_CLAUDE_BIN", out)
+
     def test_a_refused_run_says_how_to_get_the_tool(self):
         _, out = self.said("run", "--to", "codex", "--mode", "read", "look", env=self.with_only("claude"))
         self.assertIn("codex CLI not found on PATH", out)
-        self.assertTrue(COMMAND["codex"] in out or json.dumps(COMMAND["codex"])[1:-1] in out, out)
+        want = "`ccx setup` shows how to install it" if '"' in COMMAND["codex"] else COMMAND["codex"]
+        self.assertIn(want, out)
 
     # ---- #1585
     def test_doctor_does_not_ask_for_a_skill_of_a_tool_that_is_not_here(self):
@@ -102,6 +130,11 @@ class Missing(Env):
         row = next(x for x in out.splitlines() if x.startswith("codex has agent-delegate"))
         self.assertIn("skipped", row)
         self.assertNotIn("ccx sync", out)
+        # its own folder without its program: the desktop app keeps it, and sync links the skill there
+        self.home_codex.mkdir()
+        _, out = self.said("doctor", env=env)
+        self.assertIn("missing", next(x for x in out.splitlines() if x.startswith("codex has agent-delegate")))
+        self.assertIn("ccx sync", out)
 
     # ---- #2151
     def test_a_settings_file_that_is_no_toml_gets_a_row_and_the_others_stay(self):
@@ -121,6 +154,8 @@ class Missing(Env):
                     self.assertIn(str(f), row)
                     self.assertEqual(code, 1, out)
                     self.assertIn(f"repair {name}", out)
+                    self.assertIn("do not just delete it", out)
+                    self.assertIn("not known", next(x for x in out.splitlines() if x.startswith("goes on by itself")))
                     rows = [x.split("  ")[0] for x in out.split("\n\n")[0].splitlines()]
                     self.assertEqual([x for x in whole if x not in rows and x != name], [])
 
@@ -140,6 +175,13 @@ class Commands(unittest.TestCase):
                     mock.patch.dict(os.environ, {"CCX_CLAUDE_BIN": ""}):
                 self.assertEqual(agents.how_to_get("claude")["command"], agents.get("claude").install_how[at])
                 self.assertEqual("PowerShell" in agents.get_it("claude"), system == "nt")
+
+    def test_a_refusal_shown_inside_json_holds_no_command_with_quotes(self):
+        with mock.patch.object(agents.os, "name", "nt"), mock.patch.dict(os.environ, {"CCX_CODEX_BIN": ""}), \
+                mock.patch.object(agents, "find_bin", lambda a: None):
+            said = agents.missing("codex")
+        self.assertNotIn('"', said)
+        self.assertIn("`ccx setup` shows how to install it", said)
 
     def test_a_tool_without_a_known_command_still_gets_a_line(self):
         with mock.patch.dict(os.environ, {"CCX_DSH_BIN": ""}):

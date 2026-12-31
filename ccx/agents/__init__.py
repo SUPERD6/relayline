@@ -178,7 +178,11 @@ def wrong_bin(agent: str) -> str | None:
     """What CCX_<NAME>_BIN says when no such program is there, else None. It is then not installed for every command
     alike: setup called it installed, doctor could not start it, and a run stopped halfway (#1586)."""
     said = os.environ.get(f"CCX_{agent.upper()}_BIN")
-    return said if said and said != "none" and not os.path.exists(said) and not which(said) else None
+    if not said or said == "none" or which(said):
+        return None
+    if os.name == "nt" and not os.path.isabs(said) and not any(c in said for c in "/\\:"):
+        return said                            # as in find_bin: PATH decides about a bare name, and it does not have it
+    return None if os.path.isfile(said) or os.name == "nt" and os.path.isfile(said + ".exe") else said     # a folder is no program
 
 
 def how_to_get(agent: str) -> dict:
@@ -212,8 +216,11 @@ def missing(agent: str) -> str | None:
     asks here before a run writes, claims or starts anything (#1658)."""
     if find_bin(agent):
         return None
-    how = get_it(agent)
-    return f"{command_name(agent)} CLI not found{'' if wrong_bin(agent) else ' on PATH'}. {how[0].upper()}{how[1:]}."
+    how, tell = how_to_get(agent), get_it(agent)
+    if '"' in how["command"] and how["command"] in tell:         # this text is printed inside JSON, where a command with
+        tell = (f"`ccx setup` shows how to install it (or see {how['page']}). Already installed? Open a new terminal, or "     # quotes cannot be copied
+                f"set {how['set']} to the full path of its program")
+    return f"{command_name(agent)} CLI not found{'' if how['wrong'] else ' on PATH'}. {tell[0].upper()}{tell[1:]}."
 
 
 def bin_argv(agent: str) -> list[str]:

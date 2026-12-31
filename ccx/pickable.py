@@ -48,12 +48,14 @@ def auto_pool(cfg: dict | None = None) -> tuple[list[str], str | None]:
     and ccx reads their quota); when none of those is installed, the installed agents that can work on a
     subscription. Never one that ships no model while the tiers table gives it none (agents.has_model): it is neither
     picked nor suggested. Nothing installed at all: auto_routed() as it was, so the error names the usual CLI."""
-    from .agents import auto_routed
+    from .agents import auto_routed, get_it, wrong_bin
     if cfg is None:
         from .config import load_config, paths
         cfg = load_config(paths())
     routed = list(auto_routed())
     pool, rest = auto_installed(cfg)
+    if (pool or rest) and (gone := [ag for ag in routed if wrong_bin(ag)]):       # a mistyped path must not change who works unsaid
+        return pool or rest, f"--to auto leaves out {', '.join(gone)}: " + "; ".join(get_it(ag) for ag in gone)
     if pool:
         if not rest or len(pool) == len(routed):
             return pool, None
