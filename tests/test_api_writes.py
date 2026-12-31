@@ -2773,6 +2773,140 @@ class TestAnswer(Writes):
         self.assertEqual((got["error"]["code"], got["error"]["next"]), ("cannot", need["yourself"]))
 
 
+class TestAllow(Writes):
+    """#2336: a round that only read stopped because files have to change. The person lets it, or says that it is not needed."""
+
+    def asked(self, wrote_before, **more):
+        """Such a job, and what waits for the person."""
+        told = {"FAKE_STATUS": "blocked", "FAKE_SUMMARY": "NEEDS_WRITE: edit b.py", "FAKE_QUESTION": "May I edit b.py?"}
+        if wrote_before:
+            row = self.made()
+            with mock.patch.dict(os.environ, told):
+                self.ask("go_on", job=row["id"], seen=row["rev"], say="what about b.py", mode="read", request_id=f"look {self._testMethodName}")
+        else:
+            with mock.patch.dict(os.environ, told):
+                plan = self.ask("plan", wish={"task": "what about b.py", "mode": "read", "to": {"agent": "codex"}})["plan"]
+                row = self.ask("start", plan=plan["id"], request_id="look")["done"]["job"]
+        row = self.ended(row["id"])
+        self.assertEqual(ledger.load_run(self.p, self.rounds()[-1])["kind"], "needs_write")
+        need, = self.ask("look", **more)["needs"]
+        self.assertEqual((need["job"], need["kind"], row["need"]), (row["id"], "only_you", need["id"]))
+        return row, need
+
+    def test_the_person_lets_it_change_files(self):
+        for before in (False, True):
+            with self.subTest(wrote_before=before):
+                row, need = self.asked(before)
+                self.assertEqual(([o["key"] for o in need["options"]], need.get("in_words"), "answer" in row["can"]), (["write", "no"], None, True))
+                n = len(self.runs())
+                self.no("cannot", "answer", need=need["id"], say="yes, go ahead", request_id=f"words {before}")
+                self.assertEqual(len(self.runs()), n)                        # words alone start nothing
+                with writes("b.py=y = 2"):
+                    for _ in range(2):
+                        got = self.ask("answer", need=need["id"], option="write", say="only that file", request_id=f"yes {before}")["done"]
+                        self.assertEqual((got["did"], got["job"]["id"]), (True, row["id"]))
+                    after = self.ended(row["id"])
+                rec = ledger.load_run(self.p, self.rounds()[-1])
+                self.assertEqual((rec["mode"], (self.work / "b.py").read_text(), after["mode"], after.get("need")), ("write", "y = 2", "write", None))
+                sent = (self.p.runs / rec["run_id"] / "prompt.md").read_text(encoding="utf-8")
+                for told in ("only that file", "allows the changes", "NEEDS_WRITE: edit b.py"):
+                    self.assertIn(told, sent)
+                self.assertEqual(self.ask("look")["needs"], [])
+                self.no("changed", "answer", need=need["id"], option="write", request_id=f"again {before}")
+                (self.work / "b.py").unlink()
+
+    def test_the_person_says_that_it_is_not_needed(self):
+        for before in (False, True):
+            with self.subTest(wrote_before=before):
+                row, need = self.asked(before)
+                n = len(self.runs())
+                for _ in range(2):
+                    got = self.ask("answer", need=need["id"], option="no", request_id=f"no {before}")["done"]
+                    self.assertEqual((got["did"], got["job"]["id"]), (True, row["id"]))
+                after = self.row_of(row["id"])
+                self.assertEqual((len(self.runs()), self.ask("look")["needs"], after.get("need"), after["lane"]), (n, [], None, "ended"))
+                self.assertEqual("accept" in after["can"], before)           # nothing was said of the work before it
+                self.assertNotIn("taken", after if before else {})
+                self.assertFalse((self.work / "b.py").exists())
+                self.no("changed", "answer", need=need["id"], option="no", request_id=f"again {before}")
+
+    def row_of(self, jid):
+        return self.ask("job", id=jid)["job"]
+
+    def test_after_a_round_that_never_began_it_still_only_reads(self):
+        """#2334, with rounds that really run: words, then the person's choice."""
+        row, _ = self.asked(True)
+        asked = ledger.load_run(self.p, self.rounds()[-1])
+        rid = ledger.new_run_id(self.p)
+        ledger.write_record(self.p.runs / rid, {**{k: asked[k] for k in ("cwd", "agent", "to", "tier", "label", "caller")}, "run_id": rid, "mode": "read", "kind": "refused",
+                                                "state": "finished", "ok": False, "error": "not now", "attempts": [], "resumed_from": asked["run_id"], "resume_chain": 9, "ts": time.time()})
+        for n, (mode, there) in enumerate((("read", False), ("write", True))):
+            row = self.row_of(row["id"])
+            with writes("b.py=y = 2") if mode == "write" else contextlib.nullcontext():
+                self.ask("go_on", job=row["id"], seen=row["rev"], say="and b.py?", request_id=f"g{n}", **({"mode": mode} if mode == "write" else {}))
+                self.ended(row["id"])
+            rec = ledger.load_run(self.p, self.rounds()[-1])
+            self.assertEqual((rec["mode"], (self.work / "b.py").exists()), (mode, there))
+
+    def allowed_but_refused(self, option, look_first):
+        row, need = self.asked(False)
+        asked = ledger.load_run(self.p, self.rounds()[-1])
+        rid = ledger.new_run_id(self.p)
+        ledger.write_record(self.p.runs / rid, {**{k: asked[k] for k in ("cwd", "agent", "to", "tier", "label", "caller")}, "run_id": rid, "mode": "write",
+                                                "kind": "refused", "state": "finished", "ok": False, "error": "held: look at .mcp.json" if look_first else "not now",
+                                                "attempts": [], "resumed_from": asked["run_id"], "resume_chain": 1, "ts": time.time()})
+        again, = [n for n in self.ask("look", lang="en")["needs"] if n.get("job") == row["id"]]
+        self.assertEqual((again["kind"], [o["key"] for o in again["options"]]), ("only_you", ["write", "no"]))
+        self.assertIn("did not start", again["why"])
+        n = f"{option} {look_first}"
+        with writes("b.py=y = 2"):
+            self.assertTrue(self.ask("answer", need=again["id"], option=option, request_id=n)["done"]["did"])
+            self.ended(row["id"])
+        self.assertEqual([n for n in self.ask("look")["needs"] if n.get("job") == row["id"]], [])
+        if option == "no":
+            self.assertIs(ledger.load_run(self.p, asked["run_id"])["verdict"]["ok"], False)
+        else:
+            self.assertEqual(ledger.load_run(self.p, self.rounds()[-1])["mode"], "write")
+
+    def test_the_request_is_there_again_when_what_was_allowed_did_not_start(self):
+        self.allowed_but_refused("write", False)
+
+    def test_it_can_be_turned_down_then(self):
+        self.allowed_but_refused("no", False)
+
+    def test_it_is_there_again_when_the_person_had_to_look_first(self):
+        self.allowed_but_refused("write", True)
+
+    def test_and_can_be_turned_down_then_too(self):
+        self.allowed_but_refused("no", True)
+
+    def test_an_ai_is_not_offered_it(self):
+        row, need = self.asked(True)
+        ai = Caller("ai", "claude", self.work)
+        seen, = self.ask("look", ai)["needs"]
+        self.assertEqual((seen["id"], seen["options"], seen.get("in_words")), (need["id"], [], None))
+        self.assertNotIn("answer", self.ask("job", ai, id=row["id"])["job"]["can"])
+        n = len(self.runs())
+        for option in ("write", "no"):
+            self.no("not_allowed", "answer", ai, need=need["id"], option=option, request_id=option)
+        self.assertEqual((len(self.runs()), len(self.ask("look")["needs"])), (n, 1))
+
+    def test_what_has_to_be_typed_is_not_a_button(self):
+        """A higher cap is the person's to type, and nothing can go on in a folder that is gone. It can be turned down all the same."""
+        row, _ = self.asked(False)
+        rid = self.rounds()[-1]
+        rec = ledger.load_run(self.p, rid)
+        for more, words in (({"max_usd_cap": 1.0, "cap_chain": {"usd": 1.0}}, "--max-usd"), ({"cwd": str(self.work / "gone")}, "gone")):
+            with self.subTest(words):
+                ledger.write_record(self.p.runs / rid, {**rec, **more})
+                need, = self.ask("look", lang="en")["needs"]
+                self.assertEqual([o["key"] for o in need["options"]], ["no"])
+                self.assertIn(words, need["yourself"])
+                self.no("bad_request", "answer", need=need["id"], option="write", request_id=words)
+        self.assertTrue(self.ask("answer", need=need["id"], option="no", request_id="no")["done"]["did"])
+        self.assertEqual(self.ask("look")["needs"], [])
+
+
 def test_every_call_is_answered(tmp_path):
     from ccx.config import Paths
     api = Api(Paths(tmp_path))

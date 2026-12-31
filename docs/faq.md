@@ -46,7 +46,8 @@ command it names (`pipx uninstall relayline` when pipx installed it).
 **Read-only or allowed to edit?** Without `--mode`, ccx decides from the task text: analysis words (review,
 explain, compare, 分析, 解释 …) mean read-only, edit words (fix, add, refactor, 修复, 改成 …) mean it may edit, and
 an unclear text keeps the old default (edit) and says so. `--mode` always wins. A read-only sub-agent that finds it
-must edit stops with `needs_write` and hands the decision back to you.
+must edit stops with `needs_write` and hands the decision back to you. In a list (`ccx q`), your yes to the run that then made
+the change (`ccx verify RUN --ok 1`) finishes that piece.
 
 **Does it drive the chat apps?** No. Both sides run in their work mode (`codex exec`, `claude -p`) — the same agents
 you use in a terminal, not a web chat.

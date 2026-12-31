@@ -113,7 +113,9 @@ The other cases require `spend`. The preview shows the effective mode, including
 Give `run` and `resume` text or `--brief-file`. Neither reads stdin with a verified grant. Approval binds
 the project, parsed options, requested agent and effective role defaults. ccx uses the checked copies of
 `--brief-file`, `--user-task-file` and `--user-words-file`. `resume` also binds the earlier record and verdict,
-plus the original task text and what was asked since if no session started.
+plus the original task text and what was asked since if no session started. `run --after RUN` always binds and sends
+these, as it opens a new session, and is refused when that text cannot be read; the preview names the review setting it takes from that run. Only a verified grant goes
+with `--after`, a recorded `cli_dispatch` one is turned down.
 
 Approval leaves the final `--to auto` choice, ccx settings and other project files open. `run` may reuse
 a sub-session from the same lead conversation, folder and agent within the past hour. Use `--new` to start fresh.

@@ -94,7 +94,7 @@ class Request:
     caps_agreed: bool = False       # the person's one-time yes (--grant) named the caps typed with it
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
-    restart_task: str | None = None  # task_so_far as checked for a granted resume without a session
+    restart_task: str | None = None  # task_so_far as checked for a granted resume without a session, or --after
     whole_task: str | None = None       # what a review goes by when `brief` is not all of it (delegate.asked_here)
     reviewed_by: tuple[str, ...] = ()   # a fix round: who reviewed the run it fixes (takeover_run.reviewers)
     fix_writer: str | None = None       # #1687 ... and who wrote it last (it may have climbed away from `to`)
