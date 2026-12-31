@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, pictures, printed, remotemain, staging, wholejob
+from . import beside, childenv, gitconfig, learn, ledger, livecap, owed, own_files, pictures, printed, remotemain, staging, wholejob, worktree_files
 from .assessment import assess, files_before, not_seen_to_run, not_verified, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
@@ -14,6 +14,7 @@ from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
 from .metering import cost_words, of_reviews, own_usd
+from .outlived import outlived
 from .runroot import capped_piece
 from .testrules import edited_before
 from .workspace import worktree_repo
@@ -205,6 +206,14 @@ def left_behind(record: dict, *related: dict, others: list[dict] | None = None) 
     return [f"{n} ({name or '?'})" for n, name, _ in left[:3]] + (["..."] if left[3:] else [])
 
 
+def left_note(record: dict) -> str:
+    """For the lead: what still ran after the AI of this work had ended (`left_behind`), and that AI itself. Empty: nothing."""
+    left = left_behind(record)
+    return "; ".join(filter(None, (outlived(record), left and (
+        f"programs {'that run' if record.get('work_run') else 'it'} started were still running after its AI had ended, ccx does "
+        f"not end them: {', '.join(left)}. Look at them first: they may still change files"))))
+
+
 def note_plain_reply(out: dict) -> None:
     """Short views such as ccx ask keep the hint but omit the self-report."""
     out["plain_reply"] = True
@@ -289,12 +298,16 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["substituted_for"] = last["substituted_for"]
     if record.get("diffstat"):
         out["diffstat"] = record["diffstat"]          # `git diff --shortstat` since the run's undo snapshot
+    if both := beside.told(record):               # a job in two folders: what git saw change in each
+        out["folders"] = both
     if record.get("kind") == "timeout" and "timeout_context" in record:
         out["timeout_context"] = record["timeout_context"]
     if record.get("kind") == "timeout" and record.get("stalled"):
         out["stalled"] = True
     if "base_behind" in record:
         out["base_behind"] = record["base_behind"]
+    if record.get("worktree_base") == "branch":
+        out.update({k: record[k] for k in ("worktree_base", "base_ref", "base_sha", "base_parts") if k in record})
     if record.get("quota_fallback"):
         out["quota_fallback"] = record["quota_fallback"]
     if record.get("takeover"):              # the agent stopped without a result: who went on, or why nobody did
@@ -451,10 +464,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     elif record.get("kind") == "review_issues" and (record.get("review") or {}).get("late") and record.get("fix_round_not_started"):
         out["needs_lead"] = cut(f"a later review found problems (review.issues) and nobody was sent to fix them: "
                                 f"{record['fix_round_not_started']}. The person decides", 300)
-    if left := left_behind(record):
-        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
-            f"programs {'that run' if record.get('work_run') else 'it'} started were still running after its AI had ended, ccx does "
-            f"not end them: {', '.join(left)}. Look at them first: they may still change files")
+    if left := left_note(record):
+        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + left
     if left := open_issues(record):                # found in an earlier run of the same work (ccx/wholejob.py)
         out["open_issues"] = {k: left.get(k) for k in ("run", "by", "issues")}
         note = (f"open_issues: the review of run {left.get('run')}, which this one goes on from, found problems and no "
@@ -480,7 +491,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
                     "program_from_task_dir", "programs_passed_over", "stopped", "started", "login_hint",
-                    "own_files_changed", "own_files_longer", "reached", "reached_why"):
+                    "own_files_changed", "own_files_longer", "reached", "reached_why", "reached_beside", "reached_beside_why", "tests_beside"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":
@@ -534,6 +545,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["commit_state"] = commit_note(cs.get("root") or record["cwd"], cs)
     if record.get("base_note"):                     # --worktree on a dirty project: its check ran on HEAD's code
         out["base"] = record["base_note"]
+    if missing := worktree_files.left_out(record.get("worktree_files")):
+        out["not_brought"] = missing
     if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
         out["subagent_tools"] = "told only"
     for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held",    # #1215, #1217, #1216: what this resume found

@@ -293,6 +293,23 @@ class TestPicksAmongTheListed(Base):
         self.assertEqual((rec["state"], rec["ok"], rec["kind"]), ("finished", False, "refused"), shown.stdout)
         self.assertIn("security.allowed_models", rec["error"])
         self.assertEqual(self.started(), [])
+        self.assertIn(rid, self.sent_off)                          # so the clean-up waits for its last file (below)
+
+    def test_the_clean_up_waits_for_the_last_file_of_a_refused_run(self):          # #2365
+        d = self.hub / "ccx" / "runs" / "refused-1"
+        d.mkdir(parents=True)
+        (d / "bg.log").write_text("", encoding="utf-8")
+        for kind, waited_for in (("refused", ["refused-1"]), ("not_delegated", ["refused-1"]), ("error", [])):
+            with self.subTest(kind=kind):
+                (d / "run.json").write_text(json.dumps({"state": "finished", "ok": False, "kind": kind}), encoding="utf-8")
+                self.sent_off = frozenset()
+                self.assertEqual(self._still_closing(), [])        # made by hand: nobody writes on
+                self.sent_off = frozenset({"refused-1"})
+                self.assertEqual(self._still_closing(), waited_for)
+        self.sent_off = frozenset({"refused-1"})
+        (d / "run.json").write_text(json.dumps({"state": "finished", "ok": False, "kind": "refused"}), encoding="utf-8")
+        (d / "wake.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(self._still_closing(), [])
 
     def test_route_and_the_other_advice_commands_say_it_and_do_not_crash(self):
         self.nothing_priced()
@@ -459,14 +476,14 @@ class TestReceipt(Base):
         self.assertNotIn("model_allowlist_earlier", out)
 
     def test_show_does_not_wait_for_a_fix_round_the_list_refused(self):
-        from ccx.commands.records import _fix_may_start
+        from ccx.commands.records import fix_may_start
         from ccx.delegate import FIX_ROUND_STEP
         rec = {"state": "finished", "kind": "review_issues", "session_id": "s"}
-        self.assertTrue(_fix_may_start(rec))
-        self.assertFalse(_fix_may_start({**rec, "model_allowlist": {"step": FIX_ROUND_STEP}}))
-        self.assertFalse(_fix_may_start({**rec, "model_allowlist": {"step": "the quota fallback from x"},
+        self.assertTrue(fix_may_start(rec))
+        self.assertFalse(fix_may_start({**rec, "model_allowlist": {"step": FIX_ROUND_STEP}}))
+        self.assertFalse(fix_may_start({**rec, "model_allowlist": {"step": "the quota fallback from x"},
                                          "model_allowlist_earlier": [{"step": FIX_ROUND_STEP}]}))
-        self.assertTrue(_fix_may_start({**rec, "model_allowlist": {"step": "the quota fallback from x"}}))
+        self.assertTrue(fix_may_start({**rec, "model_allowlist": {"step": "the quota fallback from x"}}))
 
     def test_a_second_stop_keeps_the_first(self):
         from ccx.delegate import _stopped_by_list

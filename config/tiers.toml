@@ -128,8 +128,10 @@ no_git = false            # a folder that is not in git: copy it (into the hub) 
                           # too; when the copy fails the run does not start, unless it has --no-copy (ccx/folders.py)
 
 [worktree]
+# What a new worktree brings along (node_modules, a local settings file) is named by the project in .worktreeinclude, not here.
 location = "sibling"      # sibling = <repo parent>/.ccx-worktrees/<repo>/<run_id> (unchanged default)
 # inside = <repo>/.ccx/worktrees/<run_id>; ignore .ccx/ in the project's .gitignore
+# or the full path of a folder that is there: <folder>/.ccx-worktrees/<repo>-<8 characters>/<run_id> (experimental)
 fetch = true              # refresh only the current upstream; warn if behind, never pull or change the base
 fetch_timeout = 15        # seconds; a failed or timed-out fetch only warns (set fetch = false when offline)
 # head = start from the local HEAD (unchanged default; warns before the sub-agent starts when HEAD trails the upstream);
@@ -501,9 +503,11 @@ offline_stop = true
 # Experimental: start no run while fewer MB than this are free where ccx's folder, the project or the temp folder is; 0 = do not look.
 # 实验性：ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工，并说还差多少；0 = 不看。100 是估的，没有实测过一次运行要多少。
 min_free_mb = 100
-# Experimental, Windows only: work a usage limit stopped goes on by itself when the limit is back (waking the computer when it is
-# plugged in), and work a restart or a power cut ended goes on when you sign in. false = off (default).
-# 实验性，只有 Windows：额度用完停下的活，额度一恢复自己接着做（插着电源时会叫醒电脑）；重启、断电打断的，登录后自己接着做。
+# Experimental: work a usage limit stopped goes on by itself when the limit is back (waking the computer when it is plugged in), and
+# work a restart or a power cut ended goes on when you sign in. true: single runs too (Windows only). "lists": only a queue whose
+# whole list you said yes to (`ccx q nod`); on every system also when a conversation begins or `ccx ui` is open. false = off (default).
+# 实验性：额度用完停下的活，额度一恢复自己接着做（插着电源时会叫醒电脑）；重启、断电打断的，登录后自己接着做。
+# true：单独的活也接（只有 Windows）；"lists"：只接整份点过头的排队，开新对话、开着 `ccx ui` 时也会接上，三个系统都行。
 # 按量付费的不接。没有活在等时，ccx 在 Windows 里什么都不留。关掉：ccx config set run.go_on false，会把定时一起删掉。
 go_on = false
 # Experimental: while a run is at work and the computer is plugged in, it does not go to sleep by itself (Windows, macOS).

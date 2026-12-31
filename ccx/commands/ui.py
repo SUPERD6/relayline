@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -109,10 +110,15 @@ def _serve(p, project, days: float, a) -> int:
           + "; stops on its own about a minute after the page is closed, up to 5 minutes if it was a background tab (or Ctrl+C)", file=sys.stderr, flush=True)
     if not a.no_open and not (getattr(a, "window", False) and _window(srv.once())):
         ui.open_browser(srv.once())
+    over = threading.Event()
+    if not made_up and not inside:
+        from ..listwake import while_open
+        threading.Thread(target=while_open, args=(p, over), name="ccx-listwake", daemon=True).start()
     try:
         why = srv.serve()
     except KeyboardInterrupt:
         why = "Ctrl+C"
+    over.set()
     print(f"ccx ui: stopped ({why})", file=sys.stderr, flush=True)
     return 0
 

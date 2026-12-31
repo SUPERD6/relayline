@@ -70,6 +70,10 @@ def maintain(p, *, upkeep_here: bool = True) -> None:
     from .hookbudget import check
 
     check()
+    if (p.state / "go-on.json").exists():   # ccx/waitlist.py: something waits to go on by itself
+        from .listwake import kick
+        kick(p)                             # never raises
+    check()
     due = _verdicts(p) if upkeep_here else False
     if os.environ.get("CCX_NO_START_ARCHIVE") != "1":
         try:

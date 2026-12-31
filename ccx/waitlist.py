@@ -3,8 +3,8 @@ is there while something is on the list, none otherwise. It only says where to l
 at it, or null while it works, "idle": tries in a row that got nowhere, "quiet": no reason to wake the computer, "cut": when
 it went down under this run, "new": the run that was started to go on with it, "errors": how often ccx itself failed at its
 time}}, "lists": {project folder: the same for a queue with the person's yes (ccx/listwake.py), with "wake": a later time to
-wake the computer for, "since": when it began to wait, "why": for what, "root": the path of the folder, "args", "said", "cwd",
-"session" and "agreed": how and when its `ccx q run` was started, "n": how often it went on by itself}, "set": the alarms as
+wake the computer for, "no_alarm": why Windows did not take one, "since": when it began to wait, "why": for what, "root": the path of the folder, "args", "said", "cwd",
+"session", "agreed" and "logins" (names of variables only): how and when its `ccx q run` was started, "n": how often it went on by itself}, "set": the alarms as
 registered}. Whether one may go on is told from its own record, at that moment: nothing in this file makes ccx start something."""
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import alarm, awake, ledger, oslock
-from .config import hub_named
+from .config import Paths, hub_named
 from .jsonfile import atomic_json
 
 FMT = 1
@@ -75,6 +75,9 @@ def entries(got: dict) -> list[dict]:
 
 def arm(p, got: dict) -> None:
     """The alarms as the list needs them now, or none. OSError: Windows did not take one."""
+    if not alarm.here():
+        got.pop("set", None)
+        return
     have = got.get("set") or {}
     if not entries(got):
         if got.pop("set", None) and not alarm.drop(p.hub):
@@ -92,26 +95,53 @@ def arm(p, got: dict) -> None:
             and 0 <= time.time() - have["made"] < AGAIN_S):
         return
     got["set"] = {"left": True}                         # until all of it is done
-    command = [str(Path(__file__).parent / "commands" / "go_on.py"), str(p.hub), *(["named"] if hub_named() else [])]
-    alarm.put(p.hub, command, at)
+    alarm.put(p.hub, command(p), at)
     if wake:
-        alarm.put(p.hub, command, wake, wake=True)
+        alarm.put(p.hub, command(p), wake, wake=True)
     gone = wake or not (have.get("wake") or have.get("left")) or alarm.drop(p.hub, wake=True)
     got["set"] = {"at": at, "wake": wake, "made": time.time(), **({} if gone else {"left": True})}
 
 
+def arm_or_say(p, got: dict) -> None:
+    """`arm`. Where Windows refuses, a queue stays on the list, with why (listwake.kick starts it all the same); OSError when there
+    is none, or a single run loses by it."""
+    try:
+        arm(p, got)
+    except OSError as why:
+        for e in got["lists"].values():
+            e["no_alarm"] = " ".join(str(why).split())[:200]
+        if got["runs"] or not got["lists"]:
+            raise
+    else:
+        for e in got["lists"].values():
+            e.pop("no_alarm", None)
+
+
+def same(a: dict | None, b: dict | None) -> bool:
+    """Is that entry of a queue as it was, whatever Windows said of the alarm since?"""
+    a, b = ({k: v for k, v in (x or {}).items() if k != "no_alarm"} for x in (a, b))
+    return a == b
+
+
+def command(p) -> list[str]:
+    """What the alarm gives Python to run."""
+    return [str(Path(__file__).parent / "commands" / "go_on.py"), str(p.hub), *(["named"] if hub_named() else [])]
+
+
 def clear(p, run_id: str | None = None, why: str = "it was called off", wait: float = 10.0,
-          judging: bool = False) -> dict[str, dict]:
-    """A person wants nothing (more) to go on by itself, or not this run (or the queue of this folder). What was on the list.
-    OSError, oslock.Busy: it could not be written down. `judging`: its verdict's lock is held by this process."""
+          judging: bool = False, runs_only: bool = False) -> dict[str, dict]:
+    """A person wants nothing (more) to go on by itself, or not this run (or the queue of this folder), or no single run
+    (`runs_only`). What was on the list. OSError, oslock.Busy: it could not be written down. `judging`: its verdict's lock is held by this process."""
     if not _file(p).exists() or run_id and not any(run_id in part for part in map(read(p).get, KINDS)):
         return {}                                       # nor is Windows asked anything then
     with lock(p, wait):
         got = read(p)
         gone = {k: got["runs"].pop(k) for k in ([run_id] if run_id else [*got["runs"]]) if k in got["runs"]}
-        got["lists"] = {k: e for k, e in got["lists"].items() if run_id and k != run_id}
+        if runs_only and not gone:
+            return {}                                   # as it was: Windows is asked nothing for the queues
+        got["lists"] = {k: e for k, e in got["lists"].items() if runs_only or run_id and k != run_id}
         try:
-            arm(p, got)
+            arm_or_say(p, got)
         finally:
             write(p, got)
     for rid in gone:                                    # outside: whoever judges a run holds its lock and wants the list
@@ -122,8 +152,8 @@ def clear(p, run_id: str | None = None, why: str = "it was called off", wait: fl
 def settled(p, run_id: str, judging: bool = False) -> None:
     """Somebody judged that run, or took its changes back. Never raises, never waits long (the queue's lock may
     be held): when the alarm rings all of it is looked at anew."""
-    with contextlib.suppress(OSError, ValueError, oslock.Busy):
-        clear(p, run_id, "it was settled", wait=1.0, judging=judging)
+    with contextlib.suppress(OSError, ValueError, oslock.Busy):          # `p` may be of a second folder (ccx/beside.py): the run has one record
+        clear(Paths(p.hub, p.guessed), run_id, "it was settled", wait=1.0, judging=judging)
 
 
 def left(p) -> dict:

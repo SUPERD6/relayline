@@ -135,12 +135,21 @@ later (`review.late`), or that may not change files here until you say so (`ccx 
 Not one that you stopped, ran with `--once`, or whose window was closed, nor where a piece is or may be billed per token.
 Pieces that change files and have to share the project folder (it has uncommitted changes, or is not in git) take turns, with a yes or without;
 under a yes none of them runs beside a piece that only reads and has a check. A
-usage limit counts as no try, with a yes or without. The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
+usage limit counts as no try, with a yes or without. Under a yes, a piece that names a tool whose plan is nearly used up (past `quota.avoid_above`,
+80% as shipped) and would then go on, or may go on, for money begins on another tool, as it would go on there after a limit in the middle; its receipt says who was passed over (`passed_over`).
+When nobody else can take it either, `ccx q ls` says which limit it waits for and until when. Under a yes, a piece that writes does not wait until the one before it is accepted, if that one was done in a copy of its own, its check passed
+and an AI of another vendor reviewed it and found nothing: it begins in a new copy that already holds that work (of several pieces, all of it joined), and
+`ccx q ls` writes `built on q1, lands after` in its line. `ccx q accept --all-ready` then takes them in order, in one go; a later one never without
+the one it was built on. So when you turn the earlier one down, what was built on it cannot be accepted either: it has to be done again, unless the earlier one is put right in its own copy (`ccx resume`) and accepted.
+Still waited for: a piece with no check, no review, or one by its own vendor only, with findings, "not verified", judged wrong, changed since, or one that changes the same place as
+another that is needed too. A piece that others wait for is therefore always reviewed, also when its change alone would not have asked for it: one more AI call at least, and when that finds something a round of repair and a second review.
+What was done before your yes counts too: a new `ccx q nod` in the middle of a list goes by the finished pieces as they are then (`goes_on_from` in its answer). Not with `--gate`, `[worktree] base = "upstream"`, from a piece that shares its session with another one (`--lanes`), nor for a piece that
+only reads or names a branch (`from_branch`). The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
 later, and everything after a `ccx stop` on the batch, waits for a new `ccx q nod`; `ccx q nod --off` takes the yes back, and
 the queue runs whatever is ready again. `ccx stop --all` stops the batches that run at that moment: one that waited
 keeps its yes and goes on with your next `ccx q run` after `ccx stop --lift`. Where no AI may change files yet, the answer of `ccx q nod` says so at once (`first_change`), with the line you type; until then only the pieces that read are done. A piece whose review was due but could not
 be made (every reviewer at its limit) is shown as `not reviewed: ...` by `ccx q ls` and by `ccx q accept`; it can still be accepted. Not part of it: landing in the main branch, a higher cap, deleting, and, in a project
-at L0, changing files. With `run.go_on`, ccx starts `ccx q run` again itself ([go-on.md](go-on.md), Windows). Experimental: run
+at L0, changing files. With `run.go_on`, ccx starts `ccx q run` again itself ([go-on.md](go-on.md)). Experimental: run
 with fake CLIs only.
 
 ### Maintenance (`ccx -h --all` lists names only)
@@ -178,7 +187,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Group | Options | Label |
 |---|---|---|
 | Task | `brief ...` (or `--brief-file`, stdin), `--image FILE` ([pictures](features.md#show-it-a-picture)), `--user-task-file`, `--label`, `--cwd`, `--project`, `--rules-ok`, `--after RUN` (the next part of the same job, by another agent or in another mode), `--carry-on TOOL[:SESSION]`, `--old-stopped`, `--not-agent PID` (go on with a conversation that stopped here, [features](features.md)) | Shipped; `--image` and these four Experimental (fake CLIs; `--carry-on` also once each on a real Claude Code and Antigravity session) |
-| What and where | `--mode read\|write`, `--worktree`, `--no-worktree`, `--base head\|upstream`, `--new`, `--fork`, `--seat NAME`, `--mcp` | Shipped; `--seat` Experimental (seats: fake CLIs only) |
+| What and where | `--mode read\|write`, `--also FOLDER` (Experimental: [two repositories](features.md#one-job-in-two-repositories)), `--worktree`, `--no-worktree`, `--base head\|upstream`, `--from-branch NAME`, `--branch START`, `--new`, `--fork`, `--seat NAME`, `--mcp` | Shipped. `--from-branch`, `--branch` and `--seat` experimental (fake CLIs only) |
 | Acceptance | `--check CMD`, `--review auto\|on\|off`, `--reviewer AGENT[:MODEL[:EFFORT]]`, `--namecheck warn\|fail\|off`, `--strict-brief` | `--reviewer` (fake CLIs only so far) and `--strict-brief` Experimental; the rest Shipped |
 | Background | `--bg`, `--wait SECONDS` | Shipped |
 | Who | `--to`, `--from`, `--provider`, `--role`, `--model`, `--effort` (only with `--model` or `--provider`), `--tier T0..T4`, `--tradeoff save\|balanced\|fast\|cheapest`, `--no-escalate`, `--no-fallback` (stops only the hand-off to another vendor, for every later `ccx resume` of the run too; it does not stop a model swap, `ask --no-fallback` does both) | `--tradeoff save` is the shipped default (no measurement compares it with the other tiers); `--role` Experimental (roles: fake CLIs only); `--provider` for Kimi, GLM, Qwen, OpenRouter Experimental (adapted, not run for real; only DeepSeek ran for real); the default quota-stop fallback to the other agent (turned off by `--no-fallback`, which stays Shipped) Experimental (switched once at a real quota stop, Antigravity to Claude, before any file was written; the rest with stand-ins only); the rest Shipped |
@@ -188,7 +197,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--again` (run it although the same task is still going; with `--carry-on`, although a run has gone on with that session already), `--no-ab` | Shipped (L0/L1); `--autonomy L2` Experimental (auto-merge end to end is not verified); `--quota` Experimental (quota ordering and reassignment: fake CLIs and replayed samples only) |
 | Look first | `--dry-run`: the rungs it would try; runs nothing | Shipped |
 
-Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
+Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --from-branch --kind --to
 --budget --request-id --again --plan`), `q ls` (`--gate --long`), `q run` and `q resume` (`--max --once --lanes --gate --from --force --bg`), `q accept` (`--all-ready --check --dry-run
 --into-protected`), `q done` (`--ok --note`), `q confirm` (`--all --ok --code`), `q nod` (`--off`), `verify` spot checks (`--sweep --after-h --sample --list --days --project
 --state --include-evals --builtin --b --agent-id`), `route` and `propose` (`--lead --ctx-files --ctx-tokens --lead-ctx
@@ -285,7 +294,7 @@ say why.
 | `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled`; once it is certain that all of it is over another agent of `defaults.crash_fallback` goes on ([details](timeouts.md#stall-detection-experimental-off-by-default)) | Experimental |
 | `run.offline_stop` (`true`) | an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool ([details](timeouts.md#the-computer-sleeps-has-no-network-or-has-almost-no-disk-left-experimental)) | Experimental |
 | `run.min_free_mb` (100) | start no run while fewer MB are free where ccx's folder, the project or the temp folder is; 0 = do not look | Experimental (100 is an estimate) |
-| `run.go_on` (`false`) | Windows: work a usage limit, a restart or a power cut stopped goes on by itself, waking the computer when it is plugged in ([details](go-on.md)) | Experimental |
+| `run.go_on` (`false`) | Work a usage limit, a restart or a power cut stopped goes on by itself. `lists`: only a queue whose whole list you said yes to. `true`: single runs too (Windows). On Windows an alarm starts it, waking the computer when it is plugged in; a queue also goes on when a conversation begins or `ccx ui` is open, on every system ([details](go-on.md)) | Experimental |
 | `run.keep_awake` (`false`) | while a run is at work and the computer is plugged in, it does not go to sleep by itself (Windows, macOS; [details](go-on.md)) | Experimental |
 | `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or a `git diff -- PATH` check names is missing (extra, narrow rules; off = exactly as before); `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
 | `run.max_usd` (0) | cap of every job, whichever command or connection starts it, in $ at API prices (a subscription does not charge them); `--max-usd` wins; 0 = no limit | Shipped |
@@ -294,7 +303,7 @@ say why.
 | `sessions.archive` (`after_run`), `sessions.auto_archive_hours` (2) | when finished sub-sessions are archived (`after_run`, `hours`, `off`); env `CCX_NO_AUTO_ARCHIVE=1`, `CCX_NO_START_ARCHIVE=1` | Shipped |
 | `snapshots.end` (`false`) | also keep a copy of the files as a write run left them ([copies](features.md#copies-of-the-files-around-a-write-run)); the copy from before the run is always kept | Experimental (fake CLIs only) |
 | `snapshots.no_git` (`false`) | copy a folder that is not in git before a write run, so that `ccx undo` works there too; without the copy the run does not start, unless it has `--no-copy` ([how](features.md#undo-in-a-folder-that-is-not-in-git)) | Experimental (fake CLIs only) |
-| `worktree.location` (`sibling`), `worktree.fetch` (`true`), `worktree.fetch_timeout` (15), `worktree.base` (`head`) | where a worktree goes and what it starts from | Shipped; `worktree.location = inside` Experimental (fake agent CLIs and Git only, not real agent CLIs or Codex project trust inheritance) |
+| `worktree.location` (`sibling`), `worktree.fetch` (`true`), `worktree.fetch_timeout` (15), `worktree.base` (`head`) | where a worktree goes and what it starts from | Shipped; `worktree.location = inside` or a folder of your own Experimental (fake agent CLIs and Git only, not real agent CLIs or Codex project trust inheritance) |
 | `lanes.default` (0), `lanes.max_tokens` (200000), `lanes.max_blocks` (5) | warm lanes for `batch` and `q run` | Measured, not recommended as a default (cost 40% below ten fresh runs, 4–5× one combined run; [report](research/2026-10-25-warm-lanes.md)) |
 | `wake.enabled` (`true`), `wake.trust_socket` (`true`) | a `--bg` run tells the lead one line when it ends | Shipped; the Codex desktop wake hook Experimental (not run live) |
 | `handoff.auto_wake` (`false`) | opt-in directed next-turn hook notice on `ccx handoff` (off by default; refuses `--to any`, self-wake, and receipts; #1499) | Experimental (automated tests only; live two-client verification pending) |

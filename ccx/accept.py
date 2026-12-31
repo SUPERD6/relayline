@@ -33,9 +33,9 @@ from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
 from .lang import Keyed
-from .stillthere import came_in, few as _few, merge_tree, names as _names, not_all_there, record as _rec
+from .stillthere import came_in, tip_of, few as _few, merge_tree, names as _names, not_all_there, record as _rec
 from .verdicts import check_not_counted, evidence
-from .workspace import canonical, full_tree, run_check, worktree_repo
+from .workspace import canonical, contains, full_tree, run_check, worktree_repo
 
 FAILED_WHY = {
     "no_changes": "its run changed nothing: there is nothing to merge",
@@ -134,8 +134,8 @@ def _last_run_is_no_proof(p, it: dict, rec: dict, said: dict) -> str | None:
 
 
 def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool = False, *,
-            tree: str | None = None) -> str | None:
-    """Why this piece cannot be accepted now, or None. joint: a --check is given here (it counts as evidence).
+            tree: str | None = None, coming=()) -> str | None:
+    """Why this piece cannot be accepted now, or None. `coming`: what is asked for with it, so may land before it. joint: a --check is given here (it counts as evidence).
     cut_off (#1229): an accept of it was cut off after its merge: its branch is in, but nothing checked it, so a
     verdict given before (`ccx q done --ok 1`) does not make it "already accepted"."""
     if it is None:
@@ -231,7 +231,10 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     start = autonomy.upstream_start(p, rec)
     if start and start.get("unknown"):      # #349: never guess head for a chain that breaks
         return autonomy.unknown_start(start)
-    if start:                               # #349: a --base upstream piece on a branch that lacks where it started
+    if start and start.get("parts"):        # it was built on pieces that nobody had accepted
+        if gone := _built_on_missing(root, q, it, "HEAD", start, coming):
+            return gone
+    elif start:                             # #349: a --base upstream piece on a branch that lacks where it started
         rc, here = autonomy._git(root, "symbolic-ref", "--short", "HEAD")
         behind = autonomy.behind_start(root, here if rc == 0 and here else "HEAD", start)
         if behind:
@@ -240,6 +243,38 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if after and tree:
         why = why or not_beforehand(after)
     return why or more_than_shown(p, root, it, "HEAD", own, tree=tree, landing=False)
+
+
+def built_on_is_in(root: Path, q: dict, b: dict, target: str) -> bool:
+    """Is the work `b` (one entry of a piece's `built_on`), accepted meanwhile, in `target`: that very commit, or its changes, landed
+    by squash or rebase? Not those of its branch now: what a repair took out would come back with the piece built on it."""
+    it = q["items"].get(b["id"]) or {}
+    return contains(root, target, b["sha"]) or wq.accepted(it, q=q) and _content_in(root, b["sha"], at=target) and not stillthere.taken_out(
+        paths(), root, stillthere.own_runs(it), target, some=True)
+
+
+def _built_on_missing(root: Path, q: dict, it: dict, target: str, start: dict, coming=()) -> str | None:
+    """Why `it` cannot land in `target` yet: that lacks work it was built on. `coming`: pieces that are to land before it."""
+    lacks = [c for c in start.get("parts") or () if not contains(root, target, c)]
+    if not lacks:
+        return None
+    of = {b["sha"]: b for b in it.get("built_on") or ()}
+    here = {i: tip_of(Path(w), "") for i in coming if (w := (q["items"].get(i) or {}).get("worktree")) and Path(w).is_dir()}
+    lacks = [c for c in lacks if not (c in of and (built_on_is_in(root, q, of[c], target)
+                                                   or here.get(of[c]["id"]) and contains(root, here[of[c]["id"]], c)))]
+    if not lacks:
+        return None
+    first = [of[c] for c in lacks if c in of]
+    if not first:
+        return (f"the branch that is checked out lacks the commit {lacks[0][:12]} that it started from: go to the branch the list was working on, "
+                "then accept it again (现在这个分支没有它开工时的起点)")
+    ids = " ".join(dict.fromkeys(b["id"] for b in first))
+    if all(wq.accepted(q["items"].get(b["id"], {}), q=q) for b in first):
+        return (f"it was built on an earlier version of {ids.replace(' ', ', ')} than the one that was accepted (它接着做的是前一件的旧版，收下的是另一版): "
+                f"it has to be done again. Close it with `ccx q done {it['id']} --ok 0`, then add it anew (`ccx q add`, with what waited for it)")
+    return (f"it was built on {', '.join(b['id'] + ' as run ' + b['run'] + ' left it (' + b['sha'][:12] + ')' for b in first)}, and that is not in the "
+            f"project (它是接着前一件做的，那一件还没收下): `ccx q accept {ids} {it['id']}` takes them in order. If {ids.replace(' ', ', ')} "
+            "was done anew or taken back since, this one has to be done again too")
 
 
 def _later_run(p, it: dict, rec: dict) -> str | None:
@@ -352,10 +387,10 @@ def off_branch(p, it: dict, why: str | None) -> str:
     rc, cur = autonomy._git(Path(it["worktree"]), "symbolic-ref", "--short", "-q", "HEAD")
     why = why.replace(cur, autonomy.shown(cur)) if rc == 0 and cur else why    # the name may be anybody's
     noted, run = it.get("branch") or "", it.get("run")
-    ours = [f"ccx/{i}" for i in autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]]
-    branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
+    ours = autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]
+    branch = printed.made_branch(it if printed.branch_run(noted) else _rec(p, run) or {}, run)
     back = (f"switch it back (`git -C {printed.folder(it['worktree'])} switch {branch}`) and accept again, or "
-            if branch in ours and autonomy.plain_name(branch) else "")
+            if printed.branch_run(branch) in ours and autonomy.plain_name(branch) else "")
     return f"{why}: {back}merge it by hand and `{_by_hand_said(it)}`; look first that its commits add no file with keys"
 
 
@@ -680,7 +715,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     #402: with its worktree still there, the commit the worktree has checked out must be in, so new commits on a
     detached worktree count, and a resumed piece (whose own ccx/<run> never existed: its worktree is on the first
     run's branch, see autonomy.run_branch) is judged by the branch it is really on. The branch the queue noted (or
-    ccx/<run> when it noted `HEAD` or nothing) must be in too when that ref exists, so a worktree moved to a branch
+    the one in the run's record when it noted `HEAD` or nothing) must be in too when that ref exists, so a worktree moved to a branch
     that is already in does not hide its run's branch. When that ref does not exist, the worktree's commit is trusted
     only while the worktree is on a ccx/* branch; detached or on another branch, the answer is "not landed", as before
     #402 (the run's real branch is not known then).
@@ -689,13 +724,13 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     #1347: with `since` (the commit the run started from), the branch must also have a commit of its own after it,
     so a branch still at its fork point (its per-piece commit failed) is not landed.
     Limits: uncommitted changes in the worktree are not looked at here (landed_head checks a worktree that still
-    exists). With the worktree gone only the noted name is left: a resumed piece that noted no branch then reads as
-    not landed, commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
+    exists). With the worktree gone only the name is left, noted here or in the run's record; commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
     is not noticed."""
     if stillthere.taken_out(paths(), root, stillthere.own_runs(it), at, some=True):
         return False                            # its commits are in, and `ccx undo` took their changes out again
     noted = it.get("branch")
-    branch = noted if noted and noted != "HEAD" else f"ccx/{it.get('run')}"   # #384: `HEAD` is always an ancestor
+    # #384: `HEAD` is always an ancestor
+    branch = noted if noted and noted != "HEAD" else printed.made_branch(_rec(paths(), it.get("run")) or {}, it.get("run"))
     wt = it.get("worktree")
     head = None
     if wt and Path(wt).exists():
@@ -717,7 +752,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
         refs.append(branch)
     else:
         rc, cur = autonomy._git(Path(wt), "symbolic-ref", "--short", "-q", "HEAD")
-        if rc != 0 or not cur.startswith("ccx/"):   # #402 review: moved off its run's branch, which we cannot name
+        if rc != 0 or not printed.branch_run(cur):   # #402 review: moved off its run's branch, which we cannot name
             return False
     seen: dict = {}
     return all(_in_head(root, r, seen, at) for r in refs)
@@ -781,7 +816,7 @@ def _order(q: dict, ids: list[str]) -> list[str]:
 
     def under(i: str, stack: tuple) -> set[str]:
         got: set[str] = set()
-        for d in items.get(i, {}).get("deps", []):
+        for d in _named(items.get(i, {})):
             if d in stack:
                 continue
             got |= {d} | under(d, stack + (d,))
@@ -799,13 +834,17 @@ def _order(q: dict, ids: list[str]) -> list[str]:
 
 def waited_on(q: dict, i: str) -> set[str]:
     """Every piece i waits on, directly or through others."""
-    items, out, todo = q["items"], set(), list(q["items"].get(i, {}).get("deps", []))
+    items, out, todo = q["items"], set(), _named(q["items"].get(i, {}))
     while todo:
         d = todo.pop()
         if d not in out:
             out.add(d)
-            todo += items.get(d, {}).get("deps", [])
+            todo += _named(items.get(d, {}))
     return out
+
+
+def _named(it: dict) -> list[str]:
+    return [*it.get("deps", []), *wq.built_on(it)]
 
 
 def writer_here(p, q: dict, root: Path) -> str | None:
@@ -931,7 +970,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         tree = pinned["pieces"][i].get("tree") if pinned is not None else None
         why = known[i].error if known and i in known else None
         if not why:
-            why = why_not(p, q, items.get(i), bool(check), root, cut_off=bool(cut and cut["id"] == i), tree=tree)
+            why = why_not(p, q, items.get(i), bool(check), root, cut_off=bool(cut and cut["id"] == i), tree=tree, coming=asked)
         if why:
             out["refused"].append({"id": i, "why": why, **_assessment(p, items.get(i))})
         else:
@@ -940,7 +979,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     order = _order(q, ok_ids)
     for i in list(order):
         waiting = [d for d in waited_on(q, i) if d in items and d not in order]
-        missing = [d for d in waiting if not wq.accepted(items[d], q=q)]
+        missing = [d for d in waiting if not wq.accepted_with(q, d, order)]
         why = _dependency_error(q, waiting, known)
         if why or missing:
             order.remove(i)
@@ -1609,7 +1648,9 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     new = autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] != 0    # False: target had it before
     if cut and new:          # #1229: its worktree has more since the cut-off merge: nothing new lands on top of that
         return refused(unfinished.settle_first(_top(root), cut, it["id"]))
-    more = more_than_shown(p, root, it, tip, sha) if new else None     # again, on the very commit that gets merged
+    start = autonomy.upstream_start(p, _rec(p, it.get("run")) or {}) or {}
+    more = (start.get("parts") and _built_on_missing(root, wq.load(root), it, tip, start)
+            or more_than_shown(p, root, it, tip, sha)) if new else None     # again, on the very commit that gets merged
     if more:
         ledger.append_event(p, {**event, "result": "refused", "error": more})
         return {**row, "key": "refused", "why": more}

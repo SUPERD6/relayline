@@ -2,9 +2,11 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
+from unittest import mock
 
 import pytest
-from _own_procs import end_own, noted
+from _own_procs import end_own, noted, written
 
 from ccx.runners import group_flags, proc_start
 
@@ -48,3 +50,17 @@ def test_a_number_written_before_its_process_began_is_not_ours(child, tmp_path):
     assert noted(file) == [child.pid]
     os.utime(file, (1_000_000_000, 1_000_000_000))
     assert noted(file) == ([] if os.name == "nt" else [child.pid])
+
+
+def test_a_file_that_cannot_be_read_yet_is_looked_at_again(tmp_path):
+    """#2365: on Windows the file a new process writes its number to can be there and still refuse to be opened."""
+    f = tmp_path / "pid"
+    assert written(f) == ""
+    f.write_text("", encoding="utf-8")
+    assert written(f) == ""
+    f.write_text("123\n", encoding="utf-8")
+    with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "in use")):
+        assert written(f) == ""
+    assert written(f) == "123"
+    with mock.patch.object(Path, "read_text", side_effect=OSError(5, "disk")), pytest.raises(OSError):
+        written(f)

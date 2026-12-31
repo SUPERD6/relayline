@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _own_procs import written
 from test_adapter_contract import PLAN, WAYS, WRITE, Contract, gone
 from test_antigravity import AgyEnv
 from test_ccx import FAKES
@@ -247,7 +248,7 @@ class TestStream(Direct):
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         p.stdin.close()
         for _ in range(200):
-            if self.pids.exists() and self.pids.read_text(encoding="utf-8"):
+            if written(self.pids):
                 break
             time.sleep(0.05)
         agent = int(self.pids.read_text(encoding="utf-8"))
@@ -307,7 +308,7 @@ class TestSilence(Direct):
 
         def press():
             end = time.monotonic() + 20
-            while time.monotonic() < end and not (asking.exists() and asking.read_text(encoding="utf-8")):
+            while time.monotonic() < end and not written(asking):
                 time.sleep(0.05)
             stop.write_text("", encoding="utf-8")
         threading.Thread(target=press, daemon=True).start()

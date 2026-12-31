@@ -194,3 +194,20 @@ REPORTS = [
 def test_the_report_of_another_runner(cmd, said, passed):
     assert testsran.answer(cmd, said).ran == ("yes" if passed else "unknown")
     assert testsran.answer(cmd, "", said).ran == ("yes" if passed else "unknown")
+
+
+@pytest.mark.parametrize("text", [
+    "1 failed, 2 passed in 0.12s", "=== 1 failed in 0.1s ===", "2 passed, 1 error in 1.20s", "Ran 1 test in 0.001s\n\nFAILED (failures=1)",
+    "Tests:       1 failed, 2 passed, 3 total", "      Tests  1 failed | 3 passed (4)", "  1 failing", "--- FAIL: TestX (0.00s)",
+    "test result: FAILED. 0 passed; 1 failed;", "not ok 1 - x", "# fail 1", "3 examples, 1 failure", "12 tests completed, 1 failed",
+    "[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0", "Failed!  - Failed:     1, Passed:     2, Skipped: 0",
+    "[  FAILED  ] 1 test, listed below:", "web:test: Tests:       1 failed, 1 total"])
+def test_a_report_says_that_a_test_failed(text):
+    assert testsran.one_failed(f"something before\n{text}\nand after")
+
+
+@pytest.mark.parametrize("text", [
+    None, "", "Error: Cannot find module '../client'", "3 passed in 0.1s", "# fail 0", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0", "0 failing",
+    "python: can't open file 'verify.py'", "1 failed login", "3 examples, 0 failures", "Failed: 0, Passed: 3,", "not ok 1 - x # TODO later"])
+def test_no_report_says_that_one_failed(text):
+    assert not testsran.one_failed(text)

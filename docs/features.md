@@ -81,6 +81,44 @@ the live UI; static export remains read-only.
   <img alt="Architecture: Claude Code, Codex and DeepSeek connect to ccx, each can lead or take work; a lead hands a brief to another, which runs headless and returns JSON; ccx routes, reruns the check, asks another vendor to review, and writes a receipt for every delegated run (cost, check, review, verdict, undo) into the ledger, and reads the other tools' sessions for the shared working context; below: the personal layer (hub: shared memory, skills, MCP, ledger), the project layer (.ccx: context.md, journal, board, handoffs, checkpoints, undo snapshots, queue) and ccx ui, a local page with the receipts and where tokens go. Gemini CLI: a worker adapter, not run for real" src="assets/architecture-light.svg" width="100%">
 </picture>
 
+## One job in two repositories
+
+```
+cd server
+ccx run --also ../client "rename the field user_name to login, in the API here and in the client that calls it"
+ccx undo <run_id> --apply
+```
+
+One task, one AI, one run; it may change files in the folder it works in and in the one that `--also` names.
+
+- **The result names what changed on both sides**, seen by git, not told by the AI: `"folders": [{"folder", "changed", "new"}, ...]` in the
+  receipt and in `ccx show`. `ccx show FILE` knows who changed a file in the second repository too.
+- **`ccx undo` puts both back, or neither.** It looks at both first; when one side cannot be put back, it changes nothing and says which one and
+  why. `--only FOLDER` takes back one side alone; until the other one is done too, the job counts as partly undone. The pages do not undo such a job; they show the command.
+- **Codex and Claude Code only**, by name or by themselves, also when the quota ends and another vendor goes on. Each is let into that one
+  folder more: Codex keeps its sandbox (`.git` stays closed on both sides; arguments of your own in `[permissions.codex]` still come after it), Claude Code gets the folder with `--add-dir`.
+- **The second repository is asked about like the first one**: the first time an AI is to change files there it waits for your yes
+  (`ccx held`), and it does not start while another job is at work there, when that project's autonomy level is L0, or when its own
+  settings would start a program. Settings of git that changed there, or a push to its main branch, are reported as for the first.
+- **Only you name the folder, on the command that gives the job out.** A file in a project cannot, nor can an AI that ccx sent to work.
+  `ccx resume`, `ccx run --after` and a fix round keep it; when it is not as the last run left it (you committed or edited), they stop
+  and say so. After a run that was cut off (power, a kill) ccx sees only commits there, not edits: the next AI is told that it cannot tell
+  who made them. If you commit in the first folder alone and go on, an undo of the next run goes back to that point in both.
+- **A check that passed has to have tested the second side too.** `--check` runs in the first folder. When it passed and files changed in
+  the second one, ccx runs it once more in copies of both, without the change there; when a test fails then, and it passes in such copies with the
+  change, it counts (`reached_beside: yes`). Otherwise the pass is shown as "unconfirmed", with the reason. That costs one or two more
+  runs of the check, no AI. So write a check that goes to the other side, by the way from one folder to the other (`../client`), not by a
+  full path or a variable that holds one: `pytest -q && cd ../client && pytest -q`. What the copies do not have leaves it "unconfirmed":
+  `npm test` needs `node_modules`, which git ignores: name it in the `.worktreeinclude` of its repository, and the copies get it. So do tests, test settings and check scripts that the job wrote or changed on the second side: they are named, for you to
+  look at. The reviewer gets the diff of both. More: [check-baseline](check-baseline.md).
+- Both must be separate git repositories, neither inside the other. Not with `--worktree` yet. The queue (`ccx q`), `ccx batch`, `ccx way` and
+  the MCP job tools cannot name a second folder yet.
+
+**Experimental**: tried on Linux with the real `codex` 0.180.0 and `claude` 2.1.358 against a stand-in for their services: both changed the
+two repositories and `ccx undo` put both back; from Codex's sandbox a third repository and the `.git` of both could not be written. Claude Code
+has no sandbox here: what holds its file tools to the folders is `claude_subagent.stay_in_folder` (off by default). The rest with fake
+CLIs; not yet with a real model, nor on Windows or macOS with the real tools.
+
 ## Show it a picture
 
 ```
@@ -2089,7 +2127,7 @@ other agent with its own reason. The rules:
   one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
   `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
   tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
-  in the worst case be tried by every tool you have set up. Tried with fake CLIs only. With `run.go_on` on (off as shipped) a job that waited
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only. With `run.go_on = true` (off as shipped) a job that waited
   for a limit to come back goes on by itself, and each vendor may then have one more turn ([go-on](go-on.md)); so may it when you type `ccx resume`.
 - **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
   the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
@@ -2156,7 +2194,9 @@ other agent with its own reason. The rules:
   is a small program that starts the real one), nobody goes on, and `quota_no_switch`, `capacity_recovery` or
   `takeover.not_switched` names it. The same when ccx could not look at all programs. While it still runs, `ccx resume`,
   `ccx task resume`, `--carry-on` and the queue do not go on with that job either; `--not-agent PID` (with `ccx resume` and
-  `--carry-on`) says that you looked and it is another program.
+  `--carry-on`) says that you looked and it is another program. In a write run its own next step (a stronger model, say) does not
+  start either when ccx sees it at work, nor do the later runs of `ccx batch --merge` or the docs stage of `ccx way --preset`. The receipt's `needs_lead` names
+  an agent that still runs, and the rows of `ccx q run` have the same words (#2148; tried with fake CLIs only).
   On Windows a program of its own that ccx may not read is passed over.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
@@ -2387,7 +2427,47 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `--skip-git-repo-check`). `ccx doctor` shows the selected placement. Existing runs keep their recorded paths, so
   changing the setting does not move them or change where undo, stop, resume or session archiving act; remove a
   finished worktree with `git worktree remove <path>` when its changes are safe to discard.
-  Before creating a worktree, ccx fetches only the current branch's upstream (default `[worktree] fetch = true`,
+  **A folder of your own, and what the branch is called (experimental, tested with fake agents).**
+  `ccx config set worktree.location <your folder>` (the full path of a folder that is there) puts new worktrees of all your
+  projects in `<your folder>/.ccx-worktrees/<repo name>-<8 characters>/<run_id>`. The characters keep two projects of one name
+  apart, and the file `.project` beside the worktrees says whose they are: leave it there, ccx finds the project by it.
+  `ccx run --mode write --worktree --branch team/ "edit the parser"` calls the new branch `team/<run_id>`;
+  `--branch fix-login` makes it `fix-login-<run_id>`. The run id is always at the end, so the name is a new one and ccx
+  knows the branch again when it merges or clears away. Pieces of a list and of `ccx batch` stay on `ccx/<run_id>`. Add
+  `--dry-run` to see the folder, the branch (with `RUN_ID` in it) and the commit it starts from; nothing is made. A folder
+  that is not there, one inside the project and a name git does not take are refused before anything starts. While the
+  folder is not there or takes nothing (its drive is not plugged in or is locked), a list stops with its pieces still to do, none counted as
+  failed, and a half-done one waits for the drive; `ccx batch` skips the pieces that need it and does the others; a one-time yes
+  is not used up. On a drive
+  that can be unplugged name a folder on it, not the empty folder it is mounted at: that one is there without the drive
+  too, and `git worktree lock` the worktrees on it, or git forgets them after some months; `ccx project prune` leaves a locked one alone until `git worktree unlock`. With `--base upstream` the run fetches first, so it can start from a newer commit than `--dry-run` showed.
+  **Start on another branch (experimental, tested with fake agents).** Use
+  `ccx run --mode write --worktree --from-branch topic/next "edit the parser"` or name a remote-tracking
+  branch already here, such as `origin/topic`. This option excludes `--base`. It uses local refs only, even
+  with fetching enabled. It creates a fresh `ccx/<id>` branch without tracking or switching your checkout.
+  The push guard and the usual read-only remote main branch checks still apply. A run can therefore contact
+  remotes even though choosing the starting point never fetches. For `ccx run`, file preflight looks up recognized
+  relative inputs in that commit. Explicit Python test paths under a `tests/` folder, including
+  `pkg/tests/test_parser.py`, must match exactly. This check skips globs and cannot validate arbitrary shell
+  commands. ccx runs the original `--check` in the worktree.
+  A missing or ambiguous name stops dispatch. Use `refs/heads/origin/topic` or `refs/remotes/origin/topic` to
+  disambiguate. Changes that are not committed where that branch is checked out (a single run leaves its work so) are not
+  taken along: ccx warns and names the folder. Tags, symbolic refs and revision expressions are not starting branches.
+  `ccx q add --mode write --from-branch topic/next "edit the parser"` requests isolation even for one writer.
+  In `ccx batch` and `ccx q add --plan`, set `"from_branch": "topic/next"` on a write task. It implies
+  `"worktree": true`. What an earlier item changed is in the new worktree only as far as the named branch has it; the
+  brief says so. The queue saves the full branch reference at entry and selects its current commit at
+  dispatch. A missing or replaced reference leaves the item pending without counting a failure, and the other items go on. For an old experimental
+  item with a name like `team/next` but no saved reference, re-add it using the full reference. A read-only part
+  split off automatically stays blocked with its original permissions. Independent work can continue.
+  Foreground runs, background runs and batches pin the commit at preflight. A final check just before waiting
+  for the worktree lock stops the task if the reference or commit has changed. If the branch moves after
+  that check, the new worktree still starts at the pinned commit. The run record and short receipt include
+  `worktree_base: "branch"`, the full
+  `base_ref` and the pinned commit `base_sha`. Inspection and undo
+  use that starting snapshot even if the name moves. Both merge commands require the target to contain that commit.
+
+  For the usual `head` and `upstream` bases, ccx fetches only the current branch's upstream (default `[worktree] fetch = true`,
   `fetch_timeout = 15` seconds), warns if the local branch is behind, and still starts from the local HEAD;
   a failed or timed-out fetch prints one warning and does not stop the run; timeouts stop Git and its helper
   processes together. Upstream lookup uses the full branch reference even when a tag has the same name.
@@ -2402,7 +2482,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   to HEAD with a note, never an error; after a failed fetch it uses the last-fetched upstream and records no
   distance; local commits not in the upstream get a warning (`local_ahead`). The worktree starts from the
   upstream's commit, recorded as `base_sha` beside `base_ref`. The record gains `worktree_base` (and
-  `worktree_base_fallback` on a fallback) only when upstream was asked for (flag or config). Every warning comes
+  `worktree_base_fallback` on a fallback) when upstream was asked for (flag or config). Every warning comes
   before the sub-agent starts; with `--bg`, the parent says it before detaching (stderr, and `base_preview` in the receipt), from
   local refs only, since the fetch happens in the detached child. ccx never fetches more than that one upstream
   and never pulls. Merging such a run back (`ccx autonomy merge`, `ccx q accept`) counts lines and files from
@@ -2412,8 +2492,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   those commits in too, an implicit pull. A resumed run uses the base of the run it continued; when that resume
   chain breaks (a record missing or unreadable, a loop, over 20 resumes), the merge is refused with `cannot tell
   where this run started` rather than measured from the merge-base.
-  Both merges (for `--base head` and upstream runs alike) take the branch the run's worktree has checked out, and
-  only when it is `ccx/<id>` of the run or of a run up its resume chain; a worktree on a detached HEAD or moved to
+  Both merges take the branch the run's worktree has checked out, and
+  only when it is `ccx/<id>` (or the name begun with `--branch`) of the run or of a run up its resume chain; a worktree on a detached HEAD or moved to
   another branch is refused (`the worktree is not on a branch` / `the worktree is on X, not ...`) rather than merged
   by the branch name the queue noted when the run ended; `ccx q accept` then says to switch the worktree back
   (`git -C <worktree> switch ccx/<id>`, given only when that is the branch ccx made for this work) and accept again,
@@ -2635,6 +2715,36 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
+- What a new worktree brings along (experimental: tried with stand-in AI tools only): git leaves ignored files such as
+  `node_modules` out of a new worktree, so the project's tests cannot run there. Name what the work needs in a file called
+  `.worktreeinclude` in the project's top folder, in `.gitignore` syntax. Claude Code reads the same file for its own
+  worktrees. **Without that file nothing is brought**, as before; only what git ignores is ever brought.
+
+  ```gitignore
+  node_modules/
+  .venv/
+  config/local.json
+  ```
+
+  - `node_modules` and Python virtual environments are linked, not copied: a real folder whose folders lead to those of
+    the main checkout. Removing the worktree removes the links and leaves the originals. What `npm install` or
+    `pnpm install` adds, updates or removes there stays in the worktree (tried with npm 10 and pnpm 9). `pip install`
+    into a linked environment, or a tool that writes into a package's own folder (`prisma generate`), does reach the
+    original: the sub-agent is told to use the packages and not to
+    install or remove any, but ccx does not stop it.
+  - Only what is in the project's folder can be named. A link that leads anywhere but to a dependency folder of the project
+    is left out; links deeper inside a package are not looked at.
+  - A dependency folder that leads back into the checkout (npm or pnpm workspaces, `pip install -e .`) is not linked:
+    tests in the worktree would run the checkout's code instead of the change.
+  - Everything else is copied: at most 500 files, 5 MB each and 50 MB in all.
+  - **What may hold a key is left behind**, by its name (`.env`, `*.pem`, ...) or by what is in it: the AI that works
+    there may be another company's. A test that needs such a file cannot pass in the worktree; run that one in your own
+    checkout after you have accepted the work.
+  - What was named but not brought is printed at the start, told to the sub-agent and kept on the receipt as `not_brought`;
+    the run goes on without it. On Windows links need Developer Mode (or an administrator); without it dependency
+    folders are not linked, and it says so.
+  - The clean copies made for `[check] baseline` and `sensitivity` get the same files, by the list as it was before the
+    work.
 - A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2`
   (experimental: checked with stand-in CLIs only) lets it hand parts on once more, and its task then says so: only
   with `ccx run`, and how many levels are left. A read run and one with `--no-subagents` are still told not to. ccx
