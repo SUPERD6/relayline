@@ -30,6 +30,7 @@ from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
 from .metering import own_usd
 from .printed import folder as typed_folder
+from .stop import NOT_RUNNING
 from .takeover_run import last_move, went_through
 from .transcript import redact, redact_words
 
@@ -142,6 +143,8 @@ def _kept(d: dict) -> dict:
 
 
 NOT_KNOWN = " is not known to have stopped"
+NOTHING = re.compile(re.escape(NOT_RUNNING) + "(?! yet)")
+TOO_EARLY = NOT_RUNNING + " yet"           # a fix may start any moment, and was not asked to stop
 
 
 def _agent_ended(out: dict, fix: dict) -> bool:
@@ -150,7 +153,7 @@ def _agent_ended(out: dict, fix: dict) -> bool:
     if fix.get("host") != socket.gethostname() or runners.ccx_alive(fix):
         return False
     return bool(out.get("stopped") or (out.get("left_running") or {}).get("sub_agent_ended")
-                or re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or "")))
+                or NOTHING.search(str(out.get("why") or "")))
 
 
 def _late_stop_message(out: dict, fix: dict | None) -> str:
@@ -170,7 +173,9 @@ def _late_stop_message(out: dict, fix: dict | None) -> str:
         ended = not stopped and (fix.get("state") in ("finished", "stopped") or gone and _agent_ended(out, fix))
     else:
         stopped = out.get("stopped")
-        ended = out.get("fix_run") or stopped and out.get("had_ended")
+        ended = out.get("fix_run") or stopped and out.get("had_ended") or NOTHING.search(str(out.get("why") or ""))
+        if TOO_EARLY in str(out.get("why") or "") and out.get("status") != "stop_unknown":
+            return what + " found problems, and a fix may still start"
     # The run host can report descendants in stop._unknown without the flag from stop._goes_on.
     # Only the receipt for this fix counts here. A PID alone does not prove the agent exited.
     left = out.get("left_running") or {}
@@ -1668,10 +1673,21 @@ class Jobs:
         if names := left_behind(answer, *rounds, others=left.get("others")):
             reply["left_running"] = names
         if out is None:
-            return reply
+            latest, _ = self._record(work)
+            if latest.get("state") != "running":           # (over, it may only not be tagged yet)
+                return reply
+            return self._short(rid, latest, True) | self._not_sent(work, latest) | _kept({"left_running": names})
         if fix and (out.get("followed_from") != work or out.get("run_id") != fix["run_id"]):
             out = {}
-        return reply | {"stop": _late_stop_message(out, fix)}
+        reply["stop"] = _late_stop_message(out, fix)
+        return reply | ({"next": "stop it again in a moment"} if not fix and TOO_EARLY in str(out.get("why") or "") else {})
+
+    def _not_sent(self, work: str, fix: dict) -> dict:
+        """The answer has ended, the fix after the late review of the work it names has not, and `decide` left that one alone (#2343)."""
+        away = fix.get("host") not in (None, socket.gethostname())
+        return {"why": f"no stop was sent: what still runs is the work it names, {work}" + (", on another computer" if away else ""),
+                "next": f"to stop that: decision stop with id {work}" if self._started_here(work, self.actor) else
+                        "whoever started that, or the person, can stop it"}
 
     def decide(self, a: dict, cancel) -> dict:
         self._sweep()
@@ -1720,7 +1736,7 @@ class Jobs:
                     reply.update(why="its record was closed before it was seen to end; it may still be at work", next="ccx_show")
                 return reply
             unsure = out.get("status") == "stop_unknown"            # also when only a job it had started is unclear
-            nothing = re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or ""))
+            nothing = NOTHING.search(str(out.get("why") or ""))
             if not unsure and (out.get("stopped") or nothing):
                 current, running = self._record(a["id"])         # `stopped` also when it ended by itself just then
                 now = self._short(a["id"], current, running)
@@ -1730,7 +1746,7 @@ class Jobs:
                 return now if now["state"] == "stopped" else now | {
                     "stop": "it had already ended" if now["state"] != "running" else
                     "stopping" if out.get("stopped") else "nothing to stop right now; look again in a moment"}
-            soon = "not running: nothing to stop yet" in str(out.get("why") or "")        # a fix round may start; not asked to stop
+            soon = TOO_EARLY in str(out.get("why") or "")
             if unsure and (out.get("left_running") or {}).get("sub_agent_ended"):      # not the AI: what it had started
                 now = self._short(a["id"], *self._record(a["id"]))
                 if now["state"] != "running":

@@ -30,7 +30,7 @@ from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, never_began, no_record, refuse_at_work, root_of, settlement, that_wrote
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
-from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
+from ..receipt import alone, compact, left_note, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
@@ -636,8 +636,9 @@ def _still_open(rec: dict) -> dict:
 
 
 def _look_first(it: dict, rec: dict) -> dict:
-    """What the answer says of a piece whose check does not count: how to go on without doing the work again."""
-    out: dict = {}
+    """What the answer says of a piece whose check does not count: how to go on without doing the work again. And what the
+    run left running (#2065)."""
+    out: dict = {"needs_lead": left} if (left := left_note(rec)) else {}
     own_files.note(out, own_files.of_run(rec))
     if no_result(rec):
         out["next"] = (f"look at those files, then run only the check again (`{rec['check'].get('cmd')}`); when it passes: "
