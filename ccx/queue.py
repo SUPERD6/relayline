@@ -1078,6 +1078,14 @@ def yes_is_older(it: dict) -> str | None:
     return it.get("newer_run") if it.get("verdict") is True and not it.get("rejected") else None
 
 
+def how_to_take(it: dict) -> list[str]:
+    """The commands by which the person takes a finished piece that nobody judged yet: work that went on in a newer run is judged
+    there first; then one on a branch of its own is landed, one in the project folder is judged. `it`: marked by `judged`."""
+    new = it.get("newer_run") if it.get("verdict") is None and not it.get("latest_run") else None
+    return ([f"ccx verify {new} --ok 1"] if new else []) + (
+        [f"ccx q accept {it['id']}"] if it.get("worktree") else [] if new else [f"ccx q done {it['id']} --ok 1"])
+
+
 def look_again(it: dict) -> str:
     """What to do about a piece that went on in a run nobody looked at (`newer_run`, see judged). Its yes stays with the run that
     it was given to (#2296, #2322)."""

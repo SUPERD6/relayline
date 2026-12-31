@@ -911,7 +911,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         out["left_unverified"] = [
             {"id": i, "why": ("its check passes without its change too" if i in not_tested else
                               check_not_counted(_rec(p, items[i].get("run"))) or "it is not verified yet")
-             + f"; read its changes, then `ccx q accept {i}`"} for i in q["order"] if items[i]["status"] == "unverified" or i in not_tested]
+             + "; read its changes, then " + ", then ".join(f"`{x}`" for x in (wq.how_to_take(items[i]) if i in not_tested else [f"ccx q accept {i}"]))} for i in q["order"] if items[i]["status"] == "unverified" or i in not_tested]
     if put_aside:
         out["left_aside"] = [{"id": i, "why": f"it was put aside; `ccx q accept {i}` takes it in all the same"}
                              for i in q["order"] if i in put_aside]

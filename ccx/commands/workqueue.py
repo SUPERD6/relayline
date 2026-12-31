@@ -460,11 +460,6 @@ def _unverified_behind(q: dict, it: dict, on=()) -> list[str]:
     return [i for i in look if items.get(i, {}).get("status") == "unverified"]
 
 
-def _accept_line(it: dict) -> str:
-    """How the person takes a finished piece: one on a branch of its own is landed, one in the project folder is judged."""
-    return f"ccx q accept {it['id']}" if it.get("worktree") else f"ccx q done {it['id']} --ok 1"
-
-
 def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     """`ccx q ls`: one line per piece (id, state, agent, seconds, $, then what to do or wait on, then the title)
     and one line about the queue. A finished worktree piece not landed yet shows as `unmerged`. `--long` prints
@@ -565,7 +560,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
                 row += f" {said}"
         if wq.not_tested(p, it):
             row += (" not verified: its check passes without its change too, so look at the change" +
-                    ("" if unm else f"; if it is right: {_accept_line(it)}"))
+                    ("" if unm or gate and it.get("newer_run") else f"; if it is right: {', then '.join(wq.how_to_take(it))}"))
         if pending := wq.open_question(it):
             row += "; question " + decisions.describe(pending)
         if i in previous:
@@ -2129,7 +2124,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["not_tested"] = missed
         actions.append(f"{', '.join(missed)}: done, but not verified: the check passes without that change too, so it says nothing about "
                        "it (normal for work that only tidies). Look at the change, then " +
-                       ", ".join(f"`{_accept_line(q['items'][i])}`" for i in missed))
+                       ", ".join(" then ".join(f"`{x}`" for x in wq.how_to_take(q["items"][i])) for i in missed))
     if out.get("next"):
         actions.append(out["next"])
     if again:                            # what waits on a part of a split piece is not in `waiting`

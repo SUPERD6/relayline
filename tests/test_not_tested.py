@@ -297,6 +297,33 @@ class TestQueue(RejectEnv):
         self.assertNotIn("not verified", self.row(a))
         self.assertNotIn("not_tested", self.q("run"))
 
+    def test_gone_on_with_and_still_not_tested_the_yes_goes_to_the_newer_run(self):
+        self.yes_to_the_newer_run(copies=False)
+
+    def test_gone_on_with_in_its_own_copy_the_yes_goes_to_the_newer_run_and_then_it_is_landed(self):
+        self.yes_to_the_newer_run(copies=True)
+
+    def yes_to_the_newer_run(self, copies: bool):
+        self.shop()
+        a = self.q("add", "footer", "--brief", "add a footer", "--mode", "write", "--to", "codex", "--check", UNRELATED)["id"]
+        if copies:
+            self.q("add", "footer too", "--brief", "add a footer", "--mode", "write", "--to", "codex", "--check", OWN)
+        self.q("run")
+        new = self.j("resume", self.items()[a]["run"], "make it bold", env={"FAKE_WRITE": "page.py=def footer():\n    return 'b'\n"})
+        self.assertEqual(new["check"]["reached"], "no")
+        yes = f"ccx verify {new['run_id']} --ok 1"
+        land = f" then `ccx q accept {a}`" if copies else ""
+        self.assertIn(yes, self.row(a))
+        self.assertNotIn(f"ccx q done {a}", self.row(a))
+        self.assertIn(f"`{yes}`{land}", self.q("run")["next"])
+        if copies:
+            self.assertIn(f"`{yes}`, then `ccx q accept {a}`", self.accept("--all-ready", "--dry-run")["left_unverified"][0]["why"])
+        self.verdict(new["run_id"], True)
+        self.assertNotIn("not verified", self.row(a))
+        self.assertNotIn("not_tested", self.q("run"))
+        if copies:
+            self.assertIn(a, [x["id"] for x in self.accept(a)["accepted"]])
+
     def test_a_piece_done_again_after_a_no_is_named_again(self):
         self.shop()
         a = self.q("add", "footer", "--brief", "add a footer", "--mode", "write", "--to", "codex", "--check", UNRELATED)["id"]
