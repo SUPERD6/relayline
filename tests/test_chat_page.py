@@ -704,6 +704,10 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
         assert button == "Got it"
         said, _ = shown({"proof": "reviewed", "review": "passed", "check": "missing", "state": "done", "x": "No tests were run."})
         assert "Reviewed" in said and "Checked" not in said and "cover" not in said
+        # its check passes without the change too (#2380): not called reviewed, and the button says when nobody looked at it either
+        for review, label in (("passed", "Accept"), ("missing", "Accept without a review")):
+            said, button = shown({"proof": "not_tested", "review": review, "check": "weak", "reached": "no", "state": "said_done", "x": "proves little"})
+            assert button == label and "Not verified" in said and "Reviewed\n" not in said
     finally:
         b.close()
 

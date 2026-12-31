@@ -36,8 +36,8 @@ import dataclasses
 import re
 from pathlib import Path
 
-from . import diskroom, gitconfig, jobcost, plan_check, remotemain
-from .assessment import assess
+from . import check_reach, diskroom, gitconfig, jobcost, plan_check, remotemain
+from .assessment import NOT_TESTED, assess, misses_the_change
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
 from .plan import NoRungLeft
@@ -293,7 +293,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     from . import ledger
     from .delegate import Request, SessionBusy, run  # noqa: F401
     from .receipt import compact, note_plain_reply
-    from .workspace import run_check
+    from .workspace import run_check, run_snapshot
     cwd = Path(rec["cwd"])
     first = rec.get("review_of") or rec["run_id"]       # run() hands back a review fix round's record
     start = rec.get("check_baseline_start")
@@ -307,7 +307,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     start = start or {"status": "Unknown", "reason": "merged dispatch snapshot unavailable"}
     runs = Path(getattr(p, "runs", "."))
     checks = Checks(cfg, cwd, runs / rec["run_id"], rec, run_check, enabled=True,
-                    start=start, mark_attempt=False)
+                    start=start, mark_attempt=False, reach=lambda: check_reach.before(checks, cwd, run_snapshot(p, rec)))
     base = compact(rec)
     kind = rec.get("kind")
     ids = piece_ids(reqs)
@@ -457,7 +457,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     for x in pieces:                       # run.json keeps the verdicts, not the checks' output
         row = {k: v for k, v in x.items() if k != "check"}
         if x.get("check"):
-            row["check"] = {k: x["check"].get(k) for k in ("cmd", "passed", "exit")}
+            row["check"] = {k: x["check"].get(k) for k in ("cmd", "passed", "exit", *(("reached",) if x["check"].get("reached") else ()))}
             row["check"].update(log_fields(x["check"]))
         rows.append(row)
     merged = {"pieces": ids, "first_run": first, "fix_run": fix_id, "fix_runs": fix_runs,
@@ -529,7 +529,10 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         out.pop("assessment", None)
         if x.get("check"):
             c = x["check"]
-            out["check"] = {"cmd": c["cmd"], "passed": c["passed"], "exit": c["exit"]}
+            out["check"] = {"cmd": c["cmd"], "passed": c["passed"], "exit": c["exit"],
+                            **{k: c[k] for k in ("weak", "note", "reached", "reached_why") if c.get(k) and c.get("reached")}}
+            if misses_the_change(c):
+                out["needs_lead"] = "; ".join(filter(None, (out.get("needs_lead"), "not_tested: " + NOT_TESTED.format(run=rec["run_id"]))))
             out["check"].update(log_fields(c))
             if x["check_cmd"] in checks.baselines:
                 out["check_baseline"] = checks.baselines[x["check_cmd"]]

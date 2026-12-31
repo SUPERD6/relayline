@@ -474,7 +474,7 @@
   }
   /* Does its button take files that it changed? Then the page says how sure they are, whatever else it waits for. */
   const takes = j => j.can.includes("accept") && (j.mode !== "read" || ["no", "unknown"].includes(j.in_folder)),
-    unseen = j => j.proof === "not_reviewed" || j.proof === "unfinished" && j.mode !== "read" && !["passed", "skipped"].includes(j.review);
+    unseen = j => j.proof === "not_reviewed" || (j.proof === "not_tested" || j.proof === "unfinished" && j.mode !== "read") && !["passed", "skipped"].includes(j.review);
   function buttons(j) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
     const waits = data.needs.find(n => n.id === j.need)?.kind === "out_of_quota", seen = {job: id, seen: j.rev}, over = !waits && !["stopped", "interrupted", "not_started"].includes(j.state);

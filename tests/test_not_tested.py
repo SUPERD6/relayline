@@ -170,6 +170,22 @@ class TestOneJob(Env):
                     self.assertEqual(len(count.read_text()), 1 + extra)
             self.assertEqual(asked["off"], asked["reach"])
 
+    def test_it_has_no_other_ai_review_the_work(self):
+        """`--review auto`: who reviews is settled while the check runs. Only where the review waits for the check is one asked."""
+        (self.work / "test_page.py").write_text("import unittest\nimport page\nclass T(unittest.TestCase):\n    def test(self):\n"
+                                                "        self.assertTrue(page.page())\n", encoding="utf-8", newline="")
+        git(self.work, "add", "test_page.py")
+        git(self.work, "commit", "-qm", "a test that names the page and does not look for a footer")
+        for baseline, setting, asked in (("off", "off", ["codex"]), ("off", "reach", ["codex"]), ("on_fail", "off", ["codex"]),
+                                         ("on_fail", "reach", ["codex", "claude"])):
+            with self.subTest(baseline=baseline, setting=setting):
+                self.j("config", "set", "check.baseline", baseline)
+                self.j("config", "set", "check.sensitivity", setting)
+                before = len(self.calls())
+                out, _ = self.go(check=f"{PY} -m unittest test_page.py", review="auto", FAKE_FILES_CHANGED="page.py")
+                self.assertEqual(out["headline"], "UNVERIFIED" if setting == "reach" else "DONE")
+                self.assertEqual(list(dict.fromkeys(c["agent"] for c in self.calls()[before:])), asked)
+
     def root_file(self, name):
         path = self.hub.parent / name
         path.unlink(missing_ok=True)

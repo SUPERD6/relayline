@@ -467,7 +467,7 @@ class TestReads(AdapterEnv):
                 ({"review": review}, "reviewed", "missing", None),
                 ({"review": review, "check": passed}, "reviewed", "passed", None),
                 ({"review": review, "check": {**passed, "reached": "yes"}}, "reviewed", "passed", "yes"),
-                ({"review": review, "check": {**passed, "reached": "no", "weak": check_reach.WEAK, "note": check_reach.NOTE}}, "reviewed", "weak", "no"),
+                ({"review": review, "check": {**passed, "reached": "no", "weak": check_reach.WEAK, "note": check_reach.NOTE}}, "not_tested", "weak", "no"),
                 ({"check": {**passed, "reached": "unknown"}}, "own_word", "passed", "unknown"),
                 ({"kind": "check_failed", "ok": False, "check": {**passed, "passed": False, "reached": "yes"}}, "failed", "failed", None)):
             with self.subTest(more=more):

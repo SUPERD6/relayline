@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
     own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
-from ..assessment import assess, late_problems, not_seen_to_run, open_issues, review_of, review_status
+from ..assessment import assess, late_problems, not_seen_to_run, not_verified, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
 from ..config import LimitWrong, load_config, paths, require_hub
@@ -460,6 +460,17 @@ def _unverified_behind(q: dict, it: dict, on=()) -> list[str]:
     return [i for i in look if items.get(i, {}).get("status") == "unverified"]
 
 
+def _not_tested(it: dict, rec: dict | None) -> bool:
+    """A piece that is done, whose check misses its change, and that nobody accepted or landed yet (#2380). What builds on it
+    goes on all the same."""
+    return it["status"] == "done" and it.get("verdict") is None and not it.get("merged") and bool(rec and not_verified(rec))
+
+
+def _accept_line(it: dict) -> str:
+    """How the person takes a finished piece: one on a branch of its own is landed, one in the project folder is judged."""
+    return f"ccx q accept {it['id']}" if it.get("worktree") else f"ccx q done {it['id']} --ok 1"
+
+
 def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     """`ccx q ls`: one line per piece (id, state, agent, seconds, $, then what to do or wait on, then the title)
     and one line about the queue. A finished worktree piece not landed yet shows as `unmerged`. `--long` prints
@@ -555,6 +566,9 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             said = resources.words(p, root, q, it, wq)
             if said:
                 row += f" {said}"
+        if st == "done" and _not_tested(it, rec):
+            row += (" not verified: its check passes without its change too, so look at the change" +
+                    ("" if unm else f"; if it is right: {_accept_line(it)}"))
         if pending := wq.open_question(it):
             row += "; question " + decisions.describe(pending)
         if i in previous:
@@ -2112,6 +2126,11 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
             actions.append(f"the check of {', '.join(odd)} passed but is not counted: it may have run a program from the "
                            "task directory that is new or changed since the run began, or nobody can tell since when; "
                            "`ccx q ls` names it, read it first")
+    if missed := [i for i in q["order"] if (it := q["items"][i])["status"] == "done" and it.get("run") and _not_tested(it, _run_record(paths(), it["run"]))]:
+        out["not_tested"] = missed
+        actions.append(f"{', '.join(missed)}: done, but not verified: the check passes without that change too, so it says nothing about "
+                       "it (normal for work that only tidies). Look at the change, then " +
+                       ", ".join(f"`{_accept_line(q['items'][i])}`" for i in missed))
     if out.get("next"):
         actions.append(out["next"])
     if again:                            # what waits on a part of a split piece is not in `waiting`

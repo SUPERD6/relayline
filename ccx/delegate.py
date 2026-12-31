@@ -59,7 +59,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       is_policy_line, review_permission, still_asked)
 from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
-from .assessment import assess, files_before, not_seen_to_run, positive_self_report, review_status
+from .assessment import assess, files_before, misses_the_change, not_seen_to_run, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
@@ -3537,7 +3537,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # `ccx verify` (the lead's verdict) adds or corrects this later.
     # Review writes the final kind to the record. The earlier worker outcome can still say ok.
     # Keep learning from a definite check failure, never reward an unresolved review.
-    checked = check_passed is True and not not_seen_to_run(record["check"]) or (not record.get("check") and
+    checked = check_passed is True and not (not_seen_to_run(record["check"]) or misses_the_change(record["check"])) or (not record.get("check") and
                                         positive_self_report((oc.result or {}).get("verification")))
     verified = check_passed is False or (checked and not record.get("stop_requested")
                                          and not record.get("max_usd")
