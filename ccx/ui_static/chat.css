@@ -146,7 +146,7 @@ summary {cursor:pointer; color:var(--muted); font-size:15px; padding:4px 0}
 #toast {position:fixed; left:50%; bottom:22px; transform:translateX(-50%); z-index:9; max-width:92vw; background:var(--ink); color:var(--paper); border-radius:9px; padding:9px 16px; pointer-events:none}
 
 @media (max-width:1000px) {
-  main.open {grid-template-columns:minmax(0,1fr); max-width:860px}
+  main.open {grid-template-columns:minmax(0,1fr); grid-template-rows:auto; max-width:860px}
   main.open #top,main.open #jobs {display:none}
   main.open #job {grid-column:1; grid-row:auto; position:static; max-height:none}
 }
