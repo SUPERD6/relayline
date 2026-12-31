@@ -209,10 +209,12 @@ class TestItChanged(WithTests):
         with writes(**HANGS):                                                     # in the folder, so the next one works in a copy
             first = self.ask("start", plan=self.plan()["id"], request_id="h")["done"]["job"]["id"]
         mine = "require('fs').appendFileSync('" + (self.work.parent / "ran.txt").as_posix() + "','x'),console.log('1 passed in 0.1s')"          # no semicolon: the fake AI divides its files there
-        row = self.do(self.plan(task="write the script"), FAKE_WRITE="package.json=" + json.dumps({"scripts": {"test": f'node -e "{mine}"'}}))
+        try:
+            row = self.do(self.plan(task="write the script"), FAKE_WRITE="package.json=" + json.dumps({"scripts": {"test": f'node -e "{mine}"'}}))
+        finally:
+            self.ask("stop", job=first, request_id="free")
+            self.ended(first)
         self.assertEqual((row["check"], row["in_folder"]), ("broken", "no"))
-        self.ask("stop", job=first, request_id="free")
-        self.ended(first)
         self.ccx("verify", row["id"], "--ok", "1")
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True).stdout
         said = self.ccx("q", "accept", row["id"], "--cwd", str(self.work))

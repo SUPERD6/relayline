@@ -3,7 +3,7 @@ job from that page is checked with it.
 
 Nothing runs before that click. It holds for the command and for what the project's own files make of it (`means`): when those
 say something else, it waits for another click, also when the AI at work rewrote them a moment ago. The tests themselves are the
-work's own and may change. Kept in the hub (a file for each project in state/project-tests), never in the project, so nothing in
+work's own and may change. Kept in the hub (a file for each project in ccx/project-tests), never in the project, so nothing in
 a repository can switch its own command on. No model is asked."""
 from __future__ import annotations
 
