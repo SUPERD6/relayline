@@ -55,11 +55,11 @@ def cmd_config(a) -> int:
                 out["next"] = ("a Codex job still running can bring entries back, `failed` was not changed and `not_there` "
                                "may be on a drive that is away: run the same command again then. A pattern with `*` "
                                "that stands for no file is listed there too, which is fine (docs/credential-guard.md)")
-        elif out == {"run.go_on": False}:
+        elif out.get("run.go_on") in (False, "lists"):
             from .. import oslock, waitlist
             try:
-                waitlist.clear(p, why="it was switched off")
-                why = "Windows did not delete ccx's alarm" if waitlist.left(p) else ""
+                waitlist.clear(p, why="it was switched off", runs_only=bool(out["run.go_on"]))
+                why = "Windows did not delete ccx's alarm" if waitlist.left(p) and not out["run.go_on"] else ""
             except (oslock.Busy, OSError) as e:         # it is off all the same: when the alarm rings, nothing starts
                 why = str(e)
             if why:

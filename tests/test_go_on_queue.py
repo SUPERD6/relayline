@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_go_on import HOUR, Alarmed  # noqa: E402
 
-from ccx import apidoes, diskroom, doctor, folderhold, gitpaths, hello, listwake, nested, netlook, nod, onlyperson, owed, \
+from ccx import alarm, apidoes, diskroom, doctor, folderhold, gitpaths, hello, listwake, nested, netlook, nod, onlyperson, owed, \
     personcheck, queue as wq, queueruns, standby, stop, waitlist  # noqa: E402
 from ccx.api import Api, Caller  # noqa: E402
 from ccx.commands import common, go_on, workqueue  # noqa: E402
@@ -876,10 +876,99 @@ class TheList(Alarmed):
         self.alarm()
         self.assertEqual((self.resumed, self.lists(), self.windows.none()), ([], {}, True))
 
-    def test_windows_refusing_the_alarm_is_said(self):
+    # ------------------------------------------------------------ without an alarm: once somebody is there
+    def somebody_comes(self):
+        """A conversation begins, or ccx's page is open."""
+        with mock.patch.object(listwake, "_ring", lambda p: self.alarm()):
+            return listwake.kick(self.p)
+
+    def no_alarm(self):
+        """Not Windows."""
+        return mock.patch.object(alarm, "here", lambda: False)
+
+    def test_windows_refusing_the_alarm_does_not_lose_the_list(self):
         self.windows.refuses = "Windows refused the alarm: access is denied"
-        _, got = self.waiting(one=[LIMIT, DONE])
-        self.assertEqual((got["go_on"], self.lists()), ("not by itself: Windows refused the alarm: access is denied", {}))
+        (one,), got = self.waiting(one=[LIMIT, DONE])
+        self.assertIn("once a conversation begins or ccx's page (`ccx ui`) is open (Windows refused the alarm: access is denied)", got["go_on"])
+        self.assertFalse(self.somebody_comes(), "its time has not come")
+        self.limit_is_back()
+        self.assertTrue(self.somebody_comes())
+        self.assertEqual((self.status(one), self.lists()), ("done", {}))
+
+    def test_the_alarm_is_tried_again_and_then_no_reason_stays(self):
+        self.windows.refuses = "Windows refused the alarm: access is denied"
+        self.waiting(one=[LIMIT, LIMIT, DONE])
+        self.windows.refuses = None
+        self.limit_is_back()
+        self.assertTrue(self.somebody_comes())
+        self.assertNotIn("no_alarm", self.lists()[self.key])
+        self.assertIsNotNone(self.windows.entry)
+
+    def test_where_there_is_no_alarm_a_list_goes_on_once_somebody_is_there(self):
+        with self.no_alarm():
+            (one, two), got = self.waiting()
+            self.assertIn(", once a conversation begins or ccx's page (`ccx ui`) is open; not wanted: ccx q nod --off", got["go_on"])
+            self.assertFalse(self.somebody_comes())
+            self.limit_is_back()
+            self.assertTrue(self.somebody_comes())
+        self.assertEqual((self.status(one), self.status(two), self.lists(), self.windows.puts), ("done", "done", {}, []))
+        self.assertFalse(self.somebody_comes())
+
+    def test_there_too_a_restart_is_told_from_a_closed_window(self):
+        for up, then in ((HOUR, "done"), (30 * HOUR, "todo")):
+            with self.subTest(up=up), self.no_alarm():
+                one = self.cut(alarm=False)
+                with self.boots(up=up):
+                    self.assertEqual(self.somebody_comes(), then == "done")
+                self.assertEqual((self.status(one), len(self.resumed)), (then, 1))
+                (wq.qdir(self.work) / queueruns.RUNNER).unlink(missing_ok=True)
+
+    def test_nobody_starts_what_is_not_to_go_on(self):
+        for argv in (("q", "nod", "--off"), ("stop", "--all"), ("config", "set", "run.go_on", "false")):
+            with self.subTest(argv), self.no_alarm():
+                self.ccx("config", "set", "run.go_on", "lists")
+                self.waiting(one=[LIMIT, DONE])
+                kept = self.lists()
+                self.assertEqual(len(kept), 1)
+                self.limit_is_back()
+                self.ccx(*argv)
+                self.assertFalse(self.somebody_comes())
+                stop.dispatch_mark(self.p).unlink(missing_ok=True)
+        self.assertEqual(self.resumed, [])
+
+    def test_nor_does_a_run_of_ccx_or_one_that_comes_while_it_is_at_work(self):
+        self.waiting(one=[LIMIT, DONE])
+        self.limit_is_back()
+        with mock.patch.dict(os.environ, CCX_PARENT_RUN="r1"):
+            self.assertFalse(self.somebody_comes())
+        with mock.patch.object(listwake, "runner", lambda root: {"pid": 1}):
+            self.assertFalse(self.somebody_comes())
+        self.assertEqual(self.resumed, [])
+
+    def test_a_new_conversation_and_the_open_page_look_for_it(self):
+        self.waiting(one=[LIMIT, DONE])
+        with mock.patch.object(listwake, "kick", side_effect=[False, False, SystemExit]) as looked:
+            self.ccx("mem", "delta", "--as", "claude")
+            self.assertEqual(looked.call_count, 1)
+            over = mock.Mock(wait=lambda seconds: seconds != listwake.BEAT_S)
+            with self.assertRaises(SystemExit):
+                listwake.while_open(self.p, over)               # at once, and then every minute
+
+    def test_only_lists(self):
+        """`lists`: a single run that its limit stopped waits for the person, also one that was waiting when that was said."""
+        self.assertEqual(self.ccx("config", "set", "run.go_on", "maybe")[0], 3)
+        run, _ = self.stopped()
+        self.waiting(one=[LIMIT, DONE])
+        self.assertEqual((list(self.waits()), len(self.lists())), ([run], 1))
+        self.ccx("config", "set", "run.go_on", "lists")
+        self.assertEqual((self.waits(), len(self.lists())), ({}, 1))
+        self.assertIsNotNone(self.windows.entry, "for the list")
+        self.old(self.work / ".git" / "logs" / "HEAD")
+        _, got = self.stopped()
+        self.assertEqual((self.waits(), len(self.lists()), "go_on" in got), ({}, 1, False))
+        self.limit_is_back()
+        self.alarm()
+        self.assertEqual((self.lists(), self.windows.none(), [x[0] for x in self.resumed]), ({}, True, ["q"]))
 
     def test_ccx_failing_at_it_does_not_repeat_for_ever(self):
         self.waiting(one=[LIMIT, DONE])
@@ -891,7 +980,7 @@ class TheList(Alarmed):
         self.assertEqual((self.resumed, self.lists(), self.windows.none()), ([], {}, True))
 
     # ------------------------------------------------------------ the computer went down
-    def cut(self, once=False):
+    def cut(self, once=False, alarm=True):
         """The computer went down two hours ago while the `q run` of this list was at work, and is up again since one."""
         self.answers(one=[DONE])
         one = self.add("one")
@@ -904,7 +993,7 @@ class TheList(Alarmed):
         lock.write_text(json.dumps({**json.loads(lock.read_text(encoding="utf-8")), "pid": 2 ** 22 + 1}), encoding="utf-8")
         if (beat := waitlist.beat(self.p, self.key)).exists():
             self.old(beat)
-        self.assertEqual(self.windows.entry is None, once, "at sign-in")
+        self.assertEqual(self.windows.entry is None, once or not alarm, "at sign-in")
         return one
 
     def test_after_a_power_cut_the_list_goes_on_at_sign_in(self):

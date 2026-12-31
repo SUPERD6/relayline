@@ -37,13 +37,26 @@ DIED_S = 180.0                  # a run that worked shows a sign of life every m
 LOOK_AT_MOST = 20000            # files of a folder without git
 
 
+LISTS = "lists"                 # `run.go_on`: only a queue whose whole list the person said yes to
+
+
 def on(p, cfg: dict) -> bool:
-    return may(p) and (cfg.get("run") or {}).get("go_on") is True
+    """For a queue with the person's yes. Where there is no alarm it goes on once somebody is there (listwake.kick)."""
+    return may(p) and wanted(cfg)
+
+
+def runs_on(p, cfg: dict) -> bool:
+    """For a single run too."""
+    return may(p) and alarm.here() and (cfg.get("run") or {}).get("go_on") is True
+
+
+def wanted(cfg: dict) -> bool:
+    return (cfg.get("run") or {}).get("go_on") in (True, LISTS)
 
 
 def may(p) -> bool:
     """A trial hub never registers anything on the computer it runs on."""
-    return alarm.here() and not os.environ.get("CCX_NO_ALARM") and not trial_hub(p)
+    return not os.environ.get("CCX_NO_ALARM") and not trial_hub(p)
 
 
 def look(p, got: dict) -> None:
@@ -104,7 +117,7 @@ class Watch:
             return
         if (self.cfg.get("run") or {}).get("keep_awake") is True and not os.environ.get("CCX_NO_ALARM"):
             self._start(awake.keep, self.over)
-        if on(p, self.cfg):
+        if runs_on(p, self.cfg):
             self._start(self._begin)
 
     def _start(self, what, *args) -> None:
@@ -141,8 +154,8 @@ class Watch:
         rec = self.beat.record
         try:
             cfg = load_config(self.p)                   # as it is now: it may have been switched while this worked
-            if not on(self.p, cfg):
-                waitlist.clear(self.p, why="it was switched off")
+            if not runs_on(self.p, cfg):
+                waitlist.clear(self.p, why="it was switched off", runs_only=on(self.p, cfg))
                 return
             if rec is None or not own(rec):
                 return
