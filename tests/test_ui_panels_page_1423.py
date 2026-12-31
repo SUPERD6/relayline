@@ -337,6 +337,30 @@ def test_both_languages_and_the_few_words_without_the_strings_file():
     assert "这一块暂时读不到：连不上 ccx" in few["text"] and "重试" in few["text"]
 
 
+def test_a_reading_that_comes_before_the_words_waits_for_them():
+    """#2245: the first drawing showed [panel_quota] and [w_7d] until strings.json had come."""
+    out = run("""
+      let come; const words = new Promise(ok => { come = ok; }), get = sandbox.fetch;
+      sandbox.fetch = (path, opts) => path === "/strings.json" ? words.then(() => get(path, opts)) : get(path, opts);
+      page.answers["/api/panel/quota"] = () => good(rows(0.42));
+      load("shell"); load("quota"); await pass(5000);
+      out.early = text(); out.read = count("/api/panel/quota"); out.beats = count("/api/alive");
+      come(); await pass(0); out.then = text();""")
+    assert out["early"] == "reading…" and out["read"] == 1 and out["beats"] == 1
+    assert "Codex · 7 days42%" in out["then"] and "updated just now" in out["then"] and "[" not in out["then"]
+
+
+def test_words_that_are_very_late_do_not_keep_a_reading_away_and_are_still_used():
+    out = run("""
+      let come; const words = new Promise(ok => { come = ok; }), get = sandbox.fetch;
+      sandbox.fetch = (path, opts) => path === "/strings.json" ? words.then(() => get(path, opts)) : get(path, opts);
+      page.answers["/api/panel/quota"] = () => good(rows(0.42));
+      load("shell"); load("quota"); await pass(9000); out.early = text(); await pass(2000); out.late = text();
+      come(); await pass(0); out.then = text();""")
+    assert out["early"] == "reading…" and "42%" in out["late"]
+    assert "Codex · 7 days42%" in out["then"] and "[" not in out["then"]
+
+
 @pytest.fixture
 def server():
     srv = ui.UI(config.paths())

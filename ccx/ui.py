@@ -90,7 +90,7 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
 from . import sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
-from .assessment import late_problems, not_seen_to_run, receipt_ok, review_of, review_shown
+from .assessment import check_status, late_problems, not_seen_to_run, receipt_ok, review_gap, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, hub_away, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
@@ -502,9 +502,11 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     secs = round(sum(a.get("seconds") or 0 for a in atts), 1)
     if running:
         secs = round(now - float(rec.get("ts") or now), 1)
+    headline = leadview.record_headline(rec)
     piece = {
         "id": _sid(rec["run_id"]), "run_id": rec["run_id"], "title": title, "worker": rec.get("to"),
-        "headline": leadview.record_headline(rec),
+        "headline": headline, "acceptance_hint": leadview.acceptance_hint(rec, headline=headline),
+        "check_status": check_status(rec), "review_gap": review_gap(rec),
         "model": model, "effort": last.get("effort"), "mode": rec.get("mode"), "status": status, "step": step,
         "skip": skip, "secs": secs, "usd": _usd(rec), **_usd_unknown([rec]), "quota_units": _quota_units(rec, rd.cfg()),
         # running: None = unknown, not the attempts before; ended: None when none of its usage could be read (#1564)
@@ -855,6 +857,7 @@ def _run_of(it: dict, recs: dict) -> str | None:
 
 def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, now: float) -> list[dict]:
     items, earlier = q["items"], _earlier(rd)
+    newer = wq.newer_runs(rd.p, q, rd.ledger_rows(), recs)
 
     def one(it: dict) -> dict:
         rid = _run_of(it, recs)
@@ -884,6 +887,11 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc["status"] = "run"
         elif rec and late_problems(rec, verdicts.get(rec["run_id"])):
             pass                                          # accepted before its review: the run's own words stand
+        elif it["id"] in newer:                           # #2322: the yes is to an earlier run than the last one
+            run = newer[it["id"]]
+            pc.update(status="review", step=STEP["verdict"], act={
+                "kind": "review", "what": "a_review", "why": ["hint_queue_newer_run_yes", {"run": wq.settled_run(it), "new": run}],
+                "buttons": [_btn("b_see", ["ccx", "show", run, "--full"])]})
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
             if it.get("merged"):
                 run = it["verdict_run"]
@@ -931,7 +939,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") and rid == it.get("run") or wq.is_stopped(it)):
             # a stopped one goes on in the queue, by its name: `ccx resume` of its run would leave the piece as it is
             show = _btn("b_see", f"ccx show {it['run']} --full") if it.get("run") else _btn("b_tree", "ccx q tree")
-            go, hit = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"], it.get("cap_hit") or {}
+            go, hit = ["run", "--retry", it["id"], *(["--if-run", it["run"]] if it.get("run") else [])] if wq.is_stopped(it) else ["resume"], it.get("cap_hit") or {}
             go += ["--max-usd", "{usd}"] if hit and not hit.get("day") else []
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_" + st, "why": ["w_q_" + st,
                                                                                              {"s": hit.get("said") or it.get("summary") or ""}],
@@ -2108,7 +2116,10 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
     env = {**os.environ, lead.BEHIND: "page"}
-    if background:
+    if background and argv[1:2] == ["run"]:
+        # A process is not a delegation. Follow this exact run through the same receipt as the chat (#1661).
+        out = execute_chat(p, argv, p.state)
+    elif background:
         out_f = p.state / "ui-actions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.log"
         out_f.parent.mkdir(parents=True, exist_ok=True)
         with open(out_f, "wb") as fh:
@@ -2347,7 +2358,7 @@ def chat_result(rd: Reader, ident: str) -> dict:
                         "reason": rec.get("error") or route.get("advice") or (rec.get("result") or {}).get("summary")}
             out["href"] = f"/runs/{rid}"
         elif done and isinstance(_no_record(f), RunUnreadable):
-            out.update(ok=False, error=ledger.cannot_read(rid), href=f"/runs/{rid}")
+            out.update(ok=False, error=ledger.cannot_read(rid), href=f"/runs/{rid}", retryable=True)
         elif done:
             # Foreground CLI output is also understood for older/refusing entry points without a record.
             text = _run_text(rd.p.runs / rid, "bg.log")["text"]

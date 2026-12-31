@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import board, decisions as queue_decisions, desk_seen, holds, ledger, metering, needsyou, queue, runners, runroot, viewdata, viewreader
-from . import notin, waiting, wholejob, workbench_history, workspace
-from .assessment import asks, assess, review_of
+from . import leadview, notin, waiting, wholejob, workbench_history, workspace
+from .assessment import asks, assess, review_gap, review_of
 from .gitpaths import _group
 from .workbench_history import parent as _parent
 
@@ -354,6 +354,7 @@ class Entry:
                     or self.row.get("successor") == other.row["key"]):
                 related.append({k: other.row.get(k) for k in ("key", "run_id", "title", "worker", "at", "status")})
         return {**self.row, "cwd": rec.get("cwd") or str(self.root), "kind": rec.get("kind"),
+                "review_gap": review_gap(rec), "acceptance_hint": leadview.acceptance_hint(rec),
                 "caller": rec.get("caller"), "session": rec.get("session_id"), "started": rec.get("ts"),
                 "retry_after": _text(_dict((rec.get("attempts") or [{}])[-1]).get("retry_after"), 150),
                 "brief": _text(item.get("brief") or (viewdata.brief_of(rd.p.runs / rec["run_id"], rd) if rec else "")),

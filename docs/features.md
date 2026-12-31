@@ -388,6 +388,11 @@ Evaluations and tests (eval-* labels, `--no-ab`, ccx's probes, runs in the tempo
 folder) stay hidden until you press "show evaluations and tests"; `ccx verify RUN --dismiss --note why` clears a
 leftover from "waits for you" without counting it right or wrong, and routing never learns from it afterwards (what it taught routing when the run ended stays).
 
+After you confirm **Let it edit**, the page checks the dispatch receipt. If the command is refused, the page
+shows the reason. When a run record is available, use its link to check progress. If the page cannot confirm
+the outcome, it retries the lookup and keeps any existing run link. Check **Runs** before trying again.
+A status check never resends the task.
+
 Screenshots: `ccx demo`'s data, taken by `python scripts/make_shots.py`.
 
 <img alt="ccx ui overview: what waits for you across projects (questions, your calls, results to check), what is running (demo data)" src="assets/ui/overview-en.png" width="100%">
@@ -855,7 +860,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      how much was used: go on with a higher `--max-usd` (0 = no limit), which only you can give, no AI ([what only you decide](threat-model.md#what-only-you-decide)). `ccx task resume` keeps a cap that was
      named for the step it goes on with. Another task given to a session that had finished
      (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
-     is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
+     is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (the command that ccx suggests also has `--if-run RUN`: when that piece has another run by then, or the folder has another queue, nothing is started or changed, #2301; `ccx q run --max-usd` caps
      each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it, also when it is the usual
      `[run] max_usd`: what one leaves is there for the next, and parts that are split again use the same cap. The N of a later `ccx q run --max-usd N` is for all of them together, until another is typed: it takes the place of the usual cap, and of the piece's own one when it is lower; 0: no limit of the list's. A part stopped at it goes on with `--retry ID --max-usd N` for that part, and N is its own cap from then on; a lower one typed for the list after that holds for it too).
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
@@ -2438,10 +2443,25 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   yourself, files in its worktree that are not committed), say `ccx q done <id> --ok 1` once more; when the piece's
   worktree is gone, once is enough for its first delivery, not for a repair. After that second word what waits starts
   whether the work is in the project or not, so do not say it before the merge. A repair of a piece that was merged
-  before is merged by hand, on its own: ccx counts it as merged when a commit made since the repair began is in the
-  project, or when the repair changed nothing. (Where ccx did not write down that beginning, a commit after the merge
-  that it recorded is enough.) With `--gate`, a yes to an older run does not release what waits once a
-  newer run of the piece is what counts: say yes to that one (#2303).
+  before lands on its own: say yes to it, then `ccx q accept <id>` merges what is new on its branch, with the joint check, and
+  takes only the repair back when that fails (#1649). Merged by hand instead, ccx counts it as merged when a commit made
+  since the repair began is in the project, or when the repair changed nothing. (Where ccx did not write down that
+  beginning, a commit after the merge that it recorded is enough.)
+  A yes is to the run that you looked at. When the work went on after it (`ccx resume`, also under another label, before or after your yes, finished or
+  still at work), what waits with `--gate` does not start until you say yes to the last run as well
+  (`ccx verify <that run> --ok 1`), and `ccx q accept` does not take that piece in, with or without `--gate`. `ccx q ls`, the
+  answer to your yes (`not_looked_at`) and `ccx q run` name both runs. An answer to a question about a change, other work in
+  the same conversation, a run that never began and one in the piece's worktree that could write, ended well and changed nothing are no later version of the work (#2296, #2303, #2322).
+  When a piece only read and stopped because files have to change, the run that was let do so (`ccx run --after`) is its last run, and
+  what only reads after that is an answer about it, unless that change was taken back and put aside, or it changed nothing (#2335).
+  A piece that you said nothing about yet is taken in by what its last run shows (its check, its review), when that
+  run ended well and nothing was found in the first run (what was found there is settled by your yes to the last one); the yes of
+  `ccx q accept` is written down for its first run, the answer names the run that nobody looked at, and with `--gate` what
+  waits starts after your yes to that one. In two cases `ccx q done <id>` is to the run that
+  went on and ended, and the answer names it (`judged_run`): the queue still has the piece as at work, because ccx itself was cut
+  off while it went on with it; or the piece is to change files and its first run's AI could not do the task or said nothing, git shows no changed file, nobody
+  judged it and exactly one run went on with it. A first run that a time limit, a cap or you stopped after it changed files did
+  leave something to look at: when you went on with it by `ccx resume`, your yes is to that one, and the answer names the run after it (`not_looked_at`).
   After `ccx q done <id> --ok 0` for a piece that was done, everything built on it waits, also behind a piece in between
   that is done. If that piece in between is right without it, merge it by hand first when its work is still in a worktree, then
   say `ccx q done <that piece> --ok 1` again, and what comes after it can start. A piece that never got done and was given up holds nobody who did the next one without it. The answer of `ccx q done` (`not_merged`) says what still waits and what does not

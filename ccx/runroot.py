@@ -57,4 +57,4 @@ def capped_piece(record: dict) -> str | None:
     if not (piece := queue_piece(record)):
         return None
     never = (record.get("max_usd") or {}).get("day") and not record.get("attempts") and not record.get("review_of")
-    return f"ccx q{piece[0]} run" + ("" if never else f" --retry {piece[1]}")            # never started: it is still in its turn
+    return f"ccx q{piece[0]} run" + ("" if never else f" --retry {piece[1]} --if-run {record['run_id']}")            # never started: it is still in its turn

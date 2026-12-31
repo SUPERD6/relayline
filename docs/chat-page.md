@@ -28,6 +28,10 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
 - **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" or "no review" are left out), and who
   does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
   Click a name to change it. **Start** takes only the plan that was shown, once.
+  Press **Esc** in the box or plan to dismiss the preview and return to your draft without starting the job.
+  If the agent picker is open, **Esc** closes it first. In a job's reply form, **Esc** closes only that form.
+  While a previous job is loading, **Esc** cancels opening it and leaves the plan in place. Pressing **Esc**
+  in the job list or page header leaves your plan and selections intact.
 - **The same words again:** when a job was asked for in the very same words in that project within a day, the plan says so, and offers to look at that one
   or to do it once more. One that failed, was stopped, turned down or undone does not count: that is to be done again.
 - **A reload loses nothing you wrote:** the text in the box, what you picked, a half-written answer and files that were already added are there again,
@@ -49,7 +53,8 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   of its quota, when that would be used up at this pace, and what today cost.
 - **When it is done:** first how sure it is, then what the AI says it did, which files changed, what the reviewer found, and how it was checked. The changed lines, its answer, the check and the review are one click away as they are.
   *Reviewed* means just that: another company's AI reviewed it and passed it. Whether tests ran, and passed, stands on its own below;
-  when none ran, it says so. With `[check] sensitivity = "reach"` it also says whether the tests fail without the change.
+  when none ran, it says so. With `[check] sensitivity = "reach"` it also says whether the tests fail without the change;
+  when they do not, the job reads *Not verified*, whoever reviewed it, until you accept it.
   *Only its own word* and *not reviewed yet* are said as plainly. Then accept, ask for more, or undo
   (and bring back what was undone). A result that changed since you looked is not accepted; the page shows it again.
 - **Its plan first:** the AI only says what it would do and touches no file; one click lets it go on and change things.

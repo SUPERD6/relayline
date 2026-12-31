@@ -347,4 +347,5 @@ details.tflow summary .cost{display:inline;margin-left:6px}
 .ui-chat { margin-top:28px; padding:20px; }
 .ui-chat textarea { display:block; box-sizing:border-box; width:100%; margin:10px 0; padding:10px; color:inherit; background:var(--bg); }
 .ui-chat .cmd { display:block; margin-top:12px; }
+.ui-chat [data-chat="confirm"] { max-width:100%; overflow-wrap:anywhere; color:var(--panel); font-size:14px; padding:8px 12px; }
 .ui-chat pre { white-space:pre-wrap; overflow-wrap:anywhere; }

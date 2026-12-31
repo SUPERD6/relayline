@@ -34,7 +34,7 @@ def _tree(root, *, include_ccx=False):
 def _metadata(p, it, merge):
     if it is None:
         return {"missing": True}
-    runs = dict.fromkeys(filter(None, (it.get("run"), it.get("latest_run"))))
+    runs = dict.fromkeys(filter(None, (it.get("run"), it.get("latest_run"), it.get("newer_run"))))
     return {"title": it.get("title"), "status": it["status"], "item": grants.content_hash({}, it),
             "runs": [_record(p, rid, merge=merge) for rid in runs]}
 

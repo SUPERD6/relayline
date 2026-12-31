@@ -227,6 +227,8 @@ you get:
 | `problem` | `text`, may be missing | Why it did not work |
 | `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the remote's main branch that moved meanwhile or that nobody looked at, the note of an accept that is damaged or gone, files that an older ccx left out when it brought the rest in |
 | `why_review` | `word:why_review`, may be missing | Why it was reviewed, or why not |
+| `acceptance_hint` | `word:acceptance_hint`, may be missing | Suggested next step for the recorded work. Allowed actions still come from job.can. |
+| `review_gap` | `flag`, may be missing | Whether the review needs attention before acceptance. A write needs a passing review, a recorded skip, or a passed check when no review was started or asked for. This hint leaves allowed actions unchanged. |
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |
 | `check_ran` | `text`, may be missing | The check that ran |
@@ -803,6 +805,17 @@ Why this AI. Words may be added.
 | `best_placed` | has quota and did well at this kind |
 | `only_one` | nobody else can work now |
 
+### `word:acceptance_hint`
+
+Advice before accepting a delivery. Words may be added.
+
+| Word | Meaning |
+|---|---|
+| `ready` | ready for a decision |
+| `verify` | check the evidence first |
+| `coverage` | check which changes the tests cover |
+| `edited_tests` | inspect changes to existing tests |
+
 ### `word:why_review`
 
 Why this reviewer, or why nobody. Words may be added.
@@ -910,6 +923,7 @@ How sure a result is. ccx works it out from its records, never from what an AI s
 | `unknown` | the records do not say |
 | `unfinished` | it ended without being finished: stopped, broke off, blocked, partial or failed |
 | `failed` | a check or a review found a problem that is not corrected |
+| `not_tested` | not verified: the check that passed passes without the change too, whoever reviewed it (`reached` is `no`). Not a failure, and normal when the change is not meant to alter what the program does: look at it, then accept it |
 | `not_reviewed` | a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says |
 | `reviewed` | another company reviewed it and passed it. That says nothing of tests: `check` says whether any ran |
 | `own_word` | no other company reviewed it: the AI that did it says so. `check` says whether a check passed, `reached` whether that ran what was changed |
