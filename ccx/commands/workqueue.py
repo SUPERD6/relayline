@@ -38,6 +38,7 @@ from ..workspace import BranchUnavailable, NoPlace, branch_start, canonical, pla
 from .common import _caller, _out, answer_out, other_mode, resolve, user_file
 from .list_on import BG, afterwards, held_up, left_alone, news
 from ..gitconfig import said_held
+from ..gitpaths import canonical_or_as_is
 from ..jsonfile import atomic_json
 
 
@@ -937,15 +938,18 @@ def _no_place(a, p, root: Path) -> dict | None:
             said.setdefault(why, []).append(it["id"])
     gate = bool(getattr(a, "gate", False))
     try:
-        items = _ready(a, q, gate)
+        ready = _ready(a, q, gate)
     except ValueError:                                 # `--retry` of one that cannot be: said where it starts
         return None
-    for it in items:                                   # it waits alone, and gives its place to the next one
+    width, away = int(a.max or cfg["defaults"].get("max_parallel", 3)), set()
+    for it in ready:                                   # it waits alone, and gives its place to the next one
         if it.get("resume") and (why := place_away(it.get("worktree"))):
             said.setdefault(why, []).append(it["id"])
-    items = [it for it in items if not (it.get("resume") and place_away(it.get("worktree")))][
-        :int(a.max or cfg["defaults"].get("max_parallel", 3))]
-    new = [it for it in items if _writer(it)]
+            away.add(it["id"])
+    first = ready[:width]                              # these start side by side
+    if away.issuperset(it["id"] for it in first):
+        first = [it for it in ready if it["id"] not in away][:width]
+    items, new = [it for it in first if it["id"] not in away], [it for it in first if _writer(it)]
     tree = _place(root, [it["id"] for it in new], {}, {"git": None, "clean": None, "turns": True, "shared": []}, _to_land(q, new, gate))
     for it in items:
         why = None
@@ -1696,7 +1700,7 @@ def _writes_here(it: dict) -> bool:
 
 def _copy_of(rec: dict, root: Path) -> dict:
     """Where a run worked, for its piece, when that was a copy of its own; {} when it was the project folder."""
-    cwd = canonical(rec.get("cwd") or root)
+    cwd = canonical_or_as_is(rec.get("cwd") or root)
     return {} if cwd == canonical(root) or worktree_repo(str(cwd)) is None else {"worktree": str(cwd), "branch": rec.get("branch")}
 
 

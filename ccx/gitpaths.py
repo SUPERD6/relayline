@@ -65,6 +65,14 @@ def remove_tree(d: Path) -> list[str]:
     return failures
 
 
+def canonical_or_as_is(path: str | Path) -> Path:
+    """`canonical`, and the path as it is written where the system does not say (a locked drive on Windows)."""
+    try:
+        return canonical(path)
+    except OSError:
+        return Path(path)
+
+
 def noted_project(place: Path) -> Path | None:
     """The project whose worktrees lie in `place`, a folder ccx made in the one that worktree.location names. None for
     ccx's other two places, whose path says it."""
@@ -98,13 +106,13 @@ def worktree_repo(cwd: str | Path | None, *, root_only: bool = False) -> Path | 
     root_only preserves check statistics' historic treatment of a worktree's subdirectories."""
     if not cwd:
         return None
-    parts = canonical(str(cwd).replace("\\", "/")).parts
+    parts = canonical_or_as_is(str(cwd).replace("\\", "/")).parts
     compared = tuple(p.casefold() for p in parts) if os.name == "nt" else parts
     for i in range(len(parts) - 2, -1, -1):
         if root_only and i + 3 != len(parts):
             continue
         if compared[i] == SIBLING_WORKTREE_DIR and i + 2 < len(parts):
-            return noted_project(Path(*parts[:i + 2])) or canonical(Path(*parts[:i]) / parts[i + 1])
+            return noted_project(Path(*parts[:i + 2])) or canonical_or_as_is(Path(*parts[:i]) / parts[i + 1])
         if compared[i:i + 2] == (".ccx", "worktrees") and i + 2 < len(parts):
             return canonical(Path(*parts[:i]))
     return None

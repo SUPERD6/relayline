@@ -5,14 +5,16 @@ import json
 import os
 import shutil
 import socket
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from ccx import cli, closing, gitpaths, grant_actions, grant_dispatch, grants, guardrails, leftover, printed, same_task, whochanged, workspace
+from ccx import cli, closing, gitpaths, grant_actions, grant_dispatch, grants, guardrails, leftover, printed, queueruns, same_task, whochanged, workspace
 from ccx import queue as wq
-from ccx.commands import delegation
+from ccx.commands import delegation, workqueue
 from ccx.config import Paths
 from ccx.gitpaths import canonical
 from test_project_close import proj, record  # noqa: F401
@@ -290,6 +292,36 @@ class TestPlace(AcceptEnv):
         with mock.patch.object(Path, "is_dir", side_effect=locked):
             assert workspace.place_away(str(wt)) is None        # the folder is there
             assert "Plug in" in workspace.place_away(str(wt).replace("my trees", "gone"))
+
+    def test_pieces_that_start_together_do_not_take_the_drive_for_one_that_refuses(self):
+        def go(n):
+            wt = workspace.worktree_path(canonical(self.work), f"20300131-093000-{n:04x}", str(self.folder))
+            both.wait()
+            for _ in range(20):
+                workspace._named_folder(canonical(self.work), wt, str(self.folder))
+            return wt.parent
+        both = threading.Barrier(4)
+        with mock.patch.object(workspace.time, "time_ns", return_value=1), ThreadPoolExecutor(4) as ex:      # a clock that moves on slowly
+            place = {*ex.map(go, range(4))}.pop()
+        assert [x.name for x in place.iterdir()] == [".project"]
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError(errno.EACCES, "held by a scanner")):
+            workspace._named_folder(canonical(self.work), place / A, str(self.folder))
+
+    def test_a_run_on_a_locked_drive_is_still_known(self):
+        wt, root = workspace.worktree_path(canonical(self.work), A, str(self.folder)), canonical(self.work)
+        canon, other = gitpaths.canonical, root.parent / "other"
+        other.mkdir()
+
+        def locked(path):
+            if "my trees" in str(path):
+                raise OSError(errno.EIO, "locked")
+            return canon(path)
+        with mock.patch.object(gitpaths, "canonical", locked):
+            assert queueruns._here(wt, root) and not queueruns._here(wt, other)
+            copy = workqueue._copy_of({"cwd": str(wt), "branch": "b"}, root)
+        assert copy == {"worktree": str(wt), "branch": "b"}
+        self.folder.rmdir()                             # what a locked drive looks like to `isdir`
+        assert "unlock" in workspace.place_away(copy["worktree"])
 
     def test_only_a_folder_of_the_setting_is_a_drive_that_may_be_away(self):
         """In ccx's own two places the project, or the folder it is in, was moved: what was half done begins again, as before."""

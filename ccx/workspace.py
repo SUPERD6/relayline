@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import uuid
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path, PurePosixPath
 
@@ -110,9 +111,10 @@ def _use_folder(root: Path, wt: Path, folder: Path, look: bool) -> None:
         raise NoPlace(f"worktree.location: a link in {folder} leads elsewhere, to {wt.parent}")
     # a drive may take nothing any more, also where all the folders and the note are there. Not by `tempfile`: on Windows, Python
     # before 3.13 tries again without an end where writing is refused
-    probe = next(d for d in (wt.parent, wt.parent.parent, folder) if d.is_dir()) / f".ccx-try-{os.getpid()}-{time.time_ns()}"
+    probe = next((d for d in (wt.parent, wt.parent.parent) if d.is_dir()), folder) / f".ccx-try-{uuid.uuid4().hex}"
     os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-    probe.unlink()
+    with suppress(OSError):             # it was taken: a scanner that holds it now does not matter
+        probe.unlink()
     if look:
         return
     wt.parent.mkdir(parents=True, exist_ok=True)
