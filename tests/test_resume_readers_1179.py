@@ -580,9 +580,9 @@ def test_a_damaged_run_that_names_nobody_before_it_is_not_taken_for_the_first(tm
 
 def test_a_piece_that_asks_after_a_stop_keeps_no_reason_of_the_stop():
     fields = {"status": "todo", "why": queue.STOPPED}
-    assert workqueue._settle_tries({}, {}, fields, None) == {} and "why" not in fields
+    assert workqueue._settle_tries({}, {}, fields) == {} and "why" not in fields
     fields = {"status": "todo", "why": "stale_receipt"}
-    assert workqueue._settle_tries({}, {}, fields, None) == {} and fields["why"] == "stale_receipt"
+    assert workqueue._settle_tries({}, {}, fields) == {} and fields["why"] == "stale_receipt"
 
 
 def test_after_a_stop_the_retry_keeps_its_unsent_words_at_a_bad_link(broken, monkeypatch):

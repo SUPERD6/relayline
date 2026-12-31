@@ -383,8 +383,8 @@ class TestCap(Job):
         last = self.rec(ids[2])
         self.assertEqual({jobcost.root(self.p, self.rec(rid)) for rid in ids}, {ids[0]})
         self.assertEqual(jobcost.named_last(jobcost.runs(self.p, last)[0], "max_usd")["max_usd_cap"], 3)
-        self.assertEqual(jobcost.last_in(self.p, "s")["run_id"], ids[2])
-        self.assertEqual(jobcost.last_in(self.p, "s", last)["run_id"], ids[1])
+        self.assertEqual(jobcost.last_id(self.p, "s"), ids[2])
+        self.assertEqual(jobcost.last_id(self.p, "s", last), ids[1])
 
     def test_a_leg_that_carried_the_conversation_on_counts(self):
         """Seen from the first run and from the leg: the ledger row of a run that has ended says which conversation it took over."""
@@ -503,9 +503,12 @@ class TestCap(Job):
             out.write(json.dumps(ledger._slim(rec)) + "\n")
         self.go("task", "resume", task, code=(1, 3))
         self.assertIn("nothing was started: this job has used $1.0", self.err)
-        f.unlink()
-        got = self.rec(self.go("task", "resume", task)["run_id"])
-        self.assertEqual(got["mode"], "read")
+        f.unlink()                                   # the cap it had is said nowhere else: the row does not hold it
+        runs = len(list(self.p.runs.iterdir()))
+        self.go("task", "resume", task, code=(1, 3))
+        self.assertIn("the job limits cannot be checked", self.err)
+        self.assertIn(one, self.err)
+        self.assertEqual(len([d for d in self.p.runs.iterdir() if (d / "run.json").exists()]), runs - 1)
 
     def test_a_late_review_counts(self):
         one = self.first("--review", "off")
