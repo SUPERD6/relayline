@@ -44,6 +44,16 @@ def base_note(cwd: Path) -> str | None:
         return None
 
 
+def left_behind(cwd: Path, ref: str) -> str | None:
+    """What a worktree started from the branch `ref` does not get: what is changed and not committed where that branch is
+    checked out, as a single run leaves its work. Never stops the run."""
+    try:
+        at = git(cwd, "for-each-ref", "--format=%(worktreepath)", ref).stdout.strip()
+        return f"base: {ref}, without the uncommitted changes in {at}: commit them there first" if at and not clean(Path(at)) else None
+    except Exception:  # noqa: BLE001 — a note only
+        return None
+
+
 def links_out(root: Path, home: Path | None = None) -> list[str]:
     """The links the repository itself brings that lead out of it ("name -> target"), at and below `root`, submodules
     included. A program that only looks at the name of a path writes through them. The person's own untracked ones (a

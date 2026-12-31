@@ -22,7 +22,7 @@ from ..testrules import edited_before, is_test_settings
 from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redact_all, redact_words, redacted
 
 # with these the text of the task, or the folder it is done in, comes from somewhere else
-NOT_WITH = ("grant", "proposal", "role", "seat", "fork", "worktree")
+NOT_WITH = ("grant", "proposal", "role", "seat", "fork", "worktree", "also")
 ENV = "CCX_CARRY_ON_SESSION"        # the detached half of `--bg` goes on with the conversation the first half found
 PAGE = 20_000                       # characters of the page about where it stood: more than it has, so nothing is cut
 WORDS, ONE = 24_000, 8_000          # characters of the person's own words given on, and of one message

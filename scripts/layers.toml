@@ -158,6 +158,7 @@ records = [
     "relay_state",
     "firstchange",
     "repofiles",
+    "beside",
     "resources",
     "statefiles",
     "tidy",
@@ -171,6 +172,7 @@ records = [
 # plan, run, check, review, judge, land, undo, hand over
 work = [
     "accept",
+    "alongside",
     "adopt",
     "archive",
     "archive_worker",
@@ -207,6 +209,7 @@ work = [
     "leftcopy",
     "intake",
     "landed",
+    "undoboth",
     "landing",
     "lanes",
     "latereview",

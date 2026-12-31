@@ -352,10 +352,10 @@ def off_branch(p, it: dict, why: str | None) -> str:
     rc, cur = autonomy._git(Path(it["worktree"]), "symbolic-ref", "--short", "-q", "HEAD")
     why = why.replace(cur, autonomy.shown(cur)) if rc == 0 and cur else why    # the name may be anybody's
     noted, run = it.get("branch") or "", it.get("run")
-    ours = [f"ccx/{i}" for i in autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]]
-    branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
+    ours = autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]
+    branch = printed.made_branch(it if printed.branch_run(noted) else _rec(p, run) or {}, run)
     back = (f"switch it back (`git -C {printed.folder(it['worktree'])} switch {branch}`) and accept again, or "
-            if branch in ours and autonomy.plain_name(branch) else "")
+            if printed.branch_run(branch) in ours and autonomy.plain_name(branch) else "")
     return f"{why}: {back}merge it by hand and `{_by_hand_said(it)}`; look first that its commits add no file with keys"
 
 
@@ -680,7 +680,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     #402: with its worktree still there, the commit the worktree has checked out must be in, so new commits on a
     detached worktree count, and a resumed piece (whose own ccx/<run> never existed: its worktree is on the first
     run's branch, see autonomy.run_branch) is judged by the branch it is really on. The branch the queue noted (or
-    ccx/<run> when it noted `HEAD` or nothing) must be in too when that ref exists, so a worktree moved to a branch
+    the one in the run's record when it noted `HEAD` or nothing) must be in too when that ref exists, so a worktree moved to a branch
     that is already in does not hide its run's branch. When that ref does not exist, the worktree's commit is trusted
     only while the worktree is on a ccx/* branch; detached or on another branch, the answer is "not landed", as before
     #402 (the run's real branch is not known then).
@@ -689,13 +689,13 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     #1347: with `since` (the commit the run started from), the branch must also have a commit of its own after it,
     so a branch still at its fork point (its per-piece commit failed) is not landed.
     Limits: uncommitted changes in the worktree are not looked at here (landed_head checks a worktree that still
-    exists). With the worktree gone only the noted name is left: a resumed piece that noted no branch then reads as
-    not landed, commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
+    exists). With the worktree gone only the name is left, noted here or in the run's record; commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
     is not noticed."""
     if stillthere.taken_out(paths(), root, stillthere.own_runs(it), at, some=True):
         return False                            # its commits are in, and `ccx undo` took their changes out again
     noted = it.get("branch")
-    branch = noted if noted and noted != "HEAD" else f"ccx/{it.get('run')}"   # #384: `HEAD` is always an ancestor
+    # #384: `HEAD` is always an ancestor
+    branch = noted if noted and noted != "HEAD" else printed.made_branch(_rec(paths(), it.get("run")) or {}, it.get("run"))
     wt = it.get("worktree")
     head = None
     if wt and Path(wt).exists():
@@ -717,7 +717,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
         refs.append(branch)
     else:
         rc, cur = autonomy._git(Path(wt), "symbolic-ref", "--short", "-q", "HEAD")
-        if rc != 0 or not cur.startswith("ccx/"):   # #402 review: moved off its run's branch, which we cannot name
+        if rc != 0 or not printed.branch_run(cur):   # #402 review: moved off its run's branch, which we cannot name
             return False
     seen: dict = {}
     return all(_in_head(root, r, seen, at) for r in refs)

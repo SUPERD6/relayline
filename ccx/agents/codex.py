@@ -186,14 +186,17 @@ def without_repo_settings(cwd: Path, perm: list[str]) -> list[str]:
     return ["-c", f"projects={{ {table} }}", *policy]
 
 
-def reach_args(reach: str) -> list[str]:
+def reach_args(reach: str, also: Path | None = None, own: bool = True) -> list[str]:
     """Arguments for [codex_subagent] write_reach (config.py). They outrank config.toml, where the person may have opened
     the network or other folders for their own sessions; `approval_policy`, because Codex can be set to let an AI reviewer
     allow a command outside the sandbox. In front of what [permissions.codex] says, so that a line there still counts.
-    Checked with codex-cli 0.180.0 and a stand-in model, exec and exec resume, 2026-12-24."""
-    if reach == "config":
-        return []
-    return ["-c", 'approval_policy="never"', "-c", "sandbox_workspace_write.writable_roots=[]",
+    Checked with codex-cli 0.180.0 and a stand-in model, exec and exec resume, 2026-12-24. `also`: one folder more that
+    the job may change (ccx/alongside.py); `.git` in it stays closed (0.180.0 on Linux, 2026-12-31).
+    `own`: does this start read the config.toml that ccx reads?"""
+    roots = json.dumps([str(also)] if also else [], ensure_ascii=False)          # a JSON string is a TOML basic string
+    if reach == "config":                    # an argument takes the place of the list in the file, so what is there comes along
+        return ["-c", f"sandbox_workspace_write.writable_roots={json.dumps([*(_own_roots() if own else []), str(also)], ensure_ascii=False)}"] if also else []
+    return ["-c", 'approval_policy="never"', "-c", f"sandbox_workspace_write.writable_roots={roots}",
             "-c", f"sandbox_workspace_write.network_access={'true' if reach == 'network' else 'false'}"]
 
 
@@ -209,23 +212,32 @@ def own_write_args(cfg: dict, provider: list[str] = ()) -> str:
     return "the provider's args" if any(_OPENS.search(x) for x in provider) else ""
 
 
-def write_reach(reach: str, cfg: dict, provider: list[str], record: dict) -> list[str]:
+def write_reach(reach: str, cfg: dict, provider: list[str], record: dict, also: Path | None = None, reads: bool = True) -> list[str]:
     """`reach_args` for one attempt of a run; the record says what it got, and the person is told once what is left out."""
     own = own_write_args(cfg, provider)
     if "codex_write_reach" not in record and not own and (line := reach_note(reach)):
         print(f"ccx: note: {line}", file=sys.stderr, flush=True)
     record["codex_write_reach"] = f"{reach}, then {own}" if own else reach
-    return reach_args(reach)
+    return reach_args(reach, also, reads)
+
+
+def _own_sandbox() -> dict:
+    """[sandbox_workspace_write] of the person's config.toml; {} when it has none or cannot be read."""
+    try:
+        ws = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8")).get("sandbox_workspace_write")
+    except (OSError, ValueError):
+        return {}
+    return ws if isinstance(ws, dict) else {}
+
+
+def _own_roots() -> list[str]:
+    roots = _own_sandbox().get("writable_roots")
+    return [x for x in roots if isinstance(x, str)] if isinstance(roots, list) else []
 
 
 def reach_note(reach: str) -> str:
     """For somebody whose config.toml opens more than a write run gets: what is left out, and the setting for it."""
-    try:
-        cfg = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    ws = cfg.get("sandbox_workspace_write")
-    ws = ws if isinstance(ws, dict) else {}
+    ws = _own_sandbox()
     out = [*(["the network"] if ws.get("network_access") is True and reach == "project" else []),
            *(["other folders"] if ws.get("writable_roots") and reach != "config" else [])]
     if not out:
@@ -271,6 +283,17 @@ def mcp_off_note(names: list[str]) -> str:
             "with the servers on (the lead can also run it again with --mcp).\n\n")
 
 
+def reads_own_home(extra: dict, switches: dict) -> bool:
+    """Is the CODEX_HOME of the child the one ccx sees?"""
+    return not extra.get("CODEX_HOME") and (
+        bool(os.environ.get("CODEX_HOME")) or not (switches["clean"] or os.environ.get("CCX_AGENT_HOME")))
+
+
+def reads_own_config(extra: dict, switches: dict, lean: bool, args: list[str]) -> bool:
+    """Does the child load the config.toml there? See codex_invocation."""
+    return reads_own_home(extra, switches) and not (lean or os.environ.get("CCX_CODEX_ISOLATE") == "1" or "--ignore-user-config" in args)
+
+
 def launch_kw(mcp: bool | None, cfg: dict, extra: dict, switches: dict, record: dict) -> dict:
     """codex_invocation's keywords for this attempt: memories off ([subagent] codex_memories = false, every Codex
     rung), and the person's MCP servers off ([codex_subagent] mcp = false and no --mcp, the run has not gone on with
@@ -278,8 +301,7 @@ def launch_kw(mcp: bool | None, cfg: dict, extra: dict, switches: dict, record: 
     same one (no provider env table of its own, no home of its own without CODEX_HOME): else an override names a
     server the child's config lacks and Codex does not start. With them on after a sub-agent asked: mcp_retry `started`."""
     kw = {} if switches["codex_memories"] else {"memories": False}
-    same_home = not extra.get("CODEX_HOME") and (
-        bool(os.environ.get("CODEX_HOME")) or not (switches["clean"] or os.environ.get("CCX_AGENT_HOME")))
+    same_home = reads_own_home(extra, switches)
     if same_home and "mcp_retry" not in record and not (
             mcp if mcp is not None else (cfg.get("codex_subagent") or {}).get("mcp", False) is True):
         kw["mcp"] = False
@@ -587,7 +609,7 @@ ADAPTER = Adapter(
     ask_quota=ask_quota, ask_models=ask_models, paid_where="chatgpt.com/codex/settings/usage",
     live_cost=True, usage_live="session", home_env="CODEX_HOME", ended=ends_with(codex_log.TURN_DONE, codex_log.TURN_FAILED),
     turn_hook=False, model_args=MODEL_ARGS, stand_in="ccx.agents.standin_codex:TOOL",
-    repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,
+    repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True, second_folder=True,
     services=("https://chatgpt.com", "https://api.openai.com"),
     mcp="ccx.agents.mcp_entries:CODEX",
     label="Codex", long_wait={"tool_timeout_sec": 660},        # 60 without it (docs, 2026-12-22)

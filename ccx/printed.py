@@ -24,6 +24,20 @@ def is_run_id(rid: object) -> TypeGuard[str]:
     return isinstance(rid, str) and plain_name(rid) and "/" not in rid and rid not in (".", "..")
 
 
+def branch_run(name: str | None) -> str | None:
+    """The run that ccx made this branch for: it is called `ccx/<run id>`, or what the person said (`--branch`) and then
+    the run id. None: any other branch."""
+    if end := re.search(r"[/-](\d{8}-\d{6}-[0-9a-f]{4})\Z", name or ""):        # first: --branch may start with ccx/ too
+        return end[1]
+    return name[4:] if (name or "").startswith("ccx/") else None
+
+
+def made_branch(rec: dict, run_id: object) -> str:
+    """The branch that ccx made for this run, as its record names it; one that names none of ccx's: `ccx/<run id>`."""
+    noted = rec.get("branch")
+    return noted if isinstance(noted, str) and branch_run(noted) else f"ccx/{run_id}"
+
+
 _is_run_id = is_run_id          # the name most modules still take it by
 
 
