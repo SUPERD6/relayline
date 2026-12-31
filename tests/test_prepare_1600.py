@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import guardrails, prepare, testcmd
+from ccx import guardrails, ledger, prepare, testcmd
 from ccx.config import Paths
 from ccx.gitpaths import canonical
 from test_queue_accept import AcceptEnv, git
@@ -99,6 +99,9 @@ class TestPrepare(AcceptEnv):
         self.j("project", "prepare", f'"{PY}" -c "import os; assert os.environ[\'HUSKY\'] == \'0\'"')
         assert self.rec(self.go()["run_id"])["prepared"]["seconds"] >= 0
 
+    def rec(self, run_id):
+        return ledger.read_record(Path(self.hub) / "ccx" / "runs" / run_id / "run.json")          # also while its run writes it (Windows)
+
     def test_a_stop_reaches_it(self):
         self.j("project", "prepare", f'"{PY}" -c "import time; open(\'ready.txt\', \'w\').close(); time.sleep(100)"')
         rid = self.go("--worktree", "--bg")["run_id"]
@@ -123,7 +126,7 @@ class TestPrepare(AcceptEnv):
         assert "made.txt" in self.j("resume", first["run_id"], "go on", code=3)["error"] and not self.asked()
         (Path(first["cwd"]) / "made.txt").unlink()
         self.j("project", "prepare", self.cmd)                   # another command by now: that one gets it ready
-        last = max((self.rec(f.parent.name) for f in Path(self.hub).rglob("run.json")), key=lambda r: r["ts"])
+        last = max((self.rec(f.parent.name) for f in Path(self.hub).rglob("run.json")), key=lambda r: (r["ts"], r["run_id"] != first["run_id"]))
         rec = self.rec(self.j("resume", last["run_id"], "go on")["run_id"])
         assert rec["prepared"]["cmd"] == self.cmd and rec["cwd"] == first["cwd"] and len(self.asked()) == 1
         assert rec["commit_state"]["uncommitted"] == ["shared.txt"]
@@ -134,7 +137,7 @@ class TestPrepare(AcceptEnv):
         rec, = (self.rec(f.parent.name) for f in Path(self.hub).rglob("run.json"))
         assert rec["state"] == "finished" and rec["ephemeral"] and "exit 3" in rec["error"]
         got = guardrails.prune_project(canonical(self.work), Paths(self.hub))["worktrees"]
-        assert "active_run" not in str(got) and rec["cwd"] in str(got), got
+        assert "active_run" not in str(got) and rec["cwd"] in [x["path"] for k in ("kept", "candidates") for x in got.get(k) or ()], got
 
     def test_the_clean_copy_of_a_check_says_that_it_was_not_got_ready(self):
         self.j("project", "prepare", self.cmd)
