@@ -122,9 +122,8 @@ class TestBothAreChanged(TwoFolders):
     def test_the_page_says_that_its_changes_are_the_first_folders_only(self):
         api = Api(Paths(self.hub))
         for write, said in ((None, True), ({self.a / "app.py": "x"}, False)):
-            self.both("--cwd", str(self.a), run=tuple(x for x in RUN if x != "--no-ab"), write=write)         # the page leaves trials out
-            newest = api.call("look", {}, Caller("person"))["data"]["jobs"][0]["id"]
-            job = api.call("job", {"id": newest}, Caller("person"))
+            ran = self.both("--cwd", str(self.a), run=tuple(x for x in RUN if x != "--no-ab"), write=write)   # the page leaves trials out
+            job = api.call("job", {"id": ran["run_id"]}, Caller("person"))
             self.assertIs(str(self.b) in job["data"].get("heed", ""), said, job)
 
     def test_a_change_there_alone_is_a_change(self):
@@ -437,12 +436,13 @@ class TestIsItDone(TwoFolders):
         out = self.both(*check, write={self.a / "app.py": "new a"})
         self.assertNotEqual(out["check"].get("status"), "unconfirmed")
 
-    def checked(self, asks: str, *more, write=None):
+    def checked(self, asks: str, *more, cmd="-m pytest -q test_both.py", write=None, env=None):
         """One job with a check in the first folder, `asks` its only test; then what the answer says of it."""
+        write = write or {"app.py": "new a", "new_a.py": "1", "../client/app.py": "new b", "../client/new_b.py": "1"}      # no full path in a variable
         (self.a / "test_both.py").write_text(f"from pathlib import Path\n\n\ndef test_x():\n    {asks}\n", encoding="utf-8")
         commit(self.a)
-        out = self.both("--check", f'"{sys.executable}" -m pytest -q test_both.py', *more, write=write)
-        self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.c, capture_output=True, text=True).stdout, "")
+        out = self.both("--check", f'"{sys.executable}" {cmd}', *more, write=write, env=env)
+        self.assertEqual([*(self.hub / "ccx" / "runs").glob("*/baseline-tree-*")], [])
         return out, out["check"]
 
     def test_it_is_when_it_fails_without_what_was_changed_there(self):
@@ -460,14 +460,46 @@ class TestIsItDone(TwoFolders):
         self.assertIn(f"does not test what changed in {self.b}", check["weak"])
 
     def test_it_is_not_known_when_the_check_goes_to_the_folder_itself(self):
-        for asks, why in ((f"assert Path({str(self.b)!r}, 'app.py').read_text() == 'new b'", "by its full path"),
-                          (f"assert Path({self.b.as_posix()!r}, 'app.py').exists()", "by its full path"),
+        for asks, why in ((f"assert Path({str(self.b)!r}, 'app.py').read_text() == 'new b'", "test_both.py says where"),
+                          (f"assert Path({self.b.as_posix()!r}, 'app.py').exists()", "test_both.py says where"),
+                          ("import os; assert Path(os.environ['CLIENT'], 'app.py').read_text() == 'new b'", "the variable CLIENT says where"),
+                          ("import pytest; Path('../client/node_modules').exists() or pytest.skip('no')", "no test was seen to run"),
                           ("assert Path('../client/app.py').read_text() == 'new b' and Path('../third/app.py').exists()", "does not pass with the change either")):
             with self.subTest(asks):
-                out, check = self.checked(asks)
+                (self.b / "node_modules").mkdir(exist_ok=True)
+                (self.b / "node_modules" / ".gitignore").write_text("*", encoding="utf-8")
+                out, check = self.checked(asks, env={"CLIENT": str(self.b)} if "CLIENT" in asks else None)
                 self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "unknown"), check)
                 self.assertIn(why, check["weak"])
                 self.undo(out["run_id"], "--apply")
+
+    def test_a_script_of_the_other_side_that_the_command_names_is_no_change_it_tests(self):
+        for cmd, more in (("../client/verify.py", {"../client/verify.py": "print(1)"}), ("app.py", {"app.py": "print(1)", "../client/app.py": "print(2)"})):
+            with self.subTest(cmd):
+                out, check = self.checked(f"assert {cmd!r}", cmd=cmd, write={"../client/api.py": "x = 1", **more})
+                self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "unknown"), check)
+                self.undo(out["run_id"], "--apply")
+
+    def test_tests_that_the_job_wrote_there_are_looked_at_by_the_person(self):
+        out, check = self.checked("pass", cmd="-m pytest -q ../client/test_new.py",
+                                  write={"../client/api.py": "x = 1", "../client/test_new.py": "from api import x\n\n\ndef test_x():\n    assert x == 1\n"})
+        self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "yes"), check)
+        self.assertIn("(test_new.py): look at those", check["weak"])
+
+    def test_in_folders_of_the_two_repositories_and_with_the_first_side_asked_too(self):
+        for at in (self.a, self.b):
+            (at / "sub").mkdir(exist_ok=True)
+            (at / "sub" / "x.py").write_text("old", encoding="utf-8")
+        (self.a / "sub" / "test_x.py").write_text("from pathlib import Path\n\n\ndef test_x():\n    assert Path('x.py').read_text() == "
+                                                  "Path('../../client/sub/x.py').read_text() == 'new'\n", encoding="utf-8")
+        for at in (self.a, self.b):
+            commit(at)
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        with (self.hub / "ccx" / "tiers.toml").open("a", encoding="utf-8", newline="") as f:
+            f.write('[check]\nsensitivity = "reach"\n')
+        out = self.out("--cwd", str(self.a / "sub"), "--also", str(self.b / "sub"), "--check", f'"{sys.executable}" -m pytest -q test_x.py',
+                       run=tuple(RUN), cwd=self.a / "sub", write={"x.py": "new", "../../client/sub/x.py": "new"})
+        self.assertEqual((out["check"].get("status"), out["check"]["reached"], out["check"]["reached_beside"]), (None, "yes", "yes"), out["check"])
 
     def test_the_way_from_one_copy_to_the_other_is_as_between_the_folders(self):
         for one, other in (("w/a", "w/b"), ("w/x/a", "w/b"), ("w/a", "w/y/z/b")):

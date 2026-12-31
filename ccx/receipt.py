@@ -482,7 +482,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
                     "program_from_task_dir", "programs_passed_over", "stopped", "started", "login_hint",
-                    "own_files_changed", "own_files_longer", "reached", "reached_why", "reached_beside", "reached_beside_why"):
+                    "own_files_changed", "own_files_longer", "reached", "reached_why", "reached_beside", "reached_beside_why", "tests_beside"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":

@@ -10,20 +10,25 @@ not touched. In the run's record, `check`:
     reached_why  one sentence: how that is known, or why it is not
     reached_seconds
 
+For a job in two repositories (ccx/alongside.py) the copies of both lie beside each other as the folders do, and the same is asked
+about the second one: `reached_beside`, `reached_beside_why`, and `tests_beside`, the tests the job wrote or changed there.
+
 "yes" is about the change as a whole: some of it is tested, maybe not all, and the tests may still ask for the wrong
 thing. A command that fails now and then can give a wrong answer."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import own_files
+from .assessment import not_seen_to_run
 from .changed import changes, diff_base, is_test_file
 from .check_baseline import Checks, differing, pinned
-from .coverage import names_of
+from .coverage import names_of, parts_of
 from .runners import git_exe, real_objects
 from .testrules import is_test_settings
 from .untracked import untracked_changed
@@ -53,7 +58,8 @@ def of(check: dict | None) -> tuple[str, str] | None:
     """(reached, why) of a check that passed, "unknown" where nobody looked; None when there is none to ask about."""
     if not check or check.get("passed") is not True:
         return None
-    return check.get("reached") or "unknown", check.get("reached_why") or NOT_LOOKED
+    there = f"; of the second folder: {check['reached_beside']}, {check.get('reached_beside_why')}" if check.get("reached_beside") else ""
+    return check.get("reached") or "unknown", (check.get("reached_why") or NOT_LOOKED) + there
 
 
 def _a_test(name: str) -> bool:
@@ -67,16 +73,36 @@ def _tests_inside(file: Path) -> bool:
         return False
 
 
-def _names_it(at: dict, folder: str) -> bool:
-    """Is the full path of the second repository written in a file of the first one? Then its tests may have gone there, not to the copy."""
-    ways = {folder, folder.replace("\\", "/"), folder.replace("\\", "\\\\")}
-    got = subprocess.run([git_exe(Path(at["repo"])), "grep", "-q", "-i", "-F", *(x for way in sorted(ways) for x in ("-e", way)), at["head"]],
-                         cwd=at["repo"], capture_output=True, stdin=subprocess.DEVNULL, timeout=60, env=real_objects())
-    return got.returncode != 1                           # 0: it is, else git could not tell
+def _goes_there(repos: list[dict], folder: str) -> str | None:
+    """What says where the second repository really is, a file of the two or a variable: the tests may have gone there, not to the
+    copy. Looked for by its last two folders, however the way to them is written."""
+    end = "/".join(Path(folder).parts[-2:]).lstrip("/\\") if len(Path(folder).parts) > 2 else folder.replace("\\", "/")
+    for name, value in os.environ.items():
+        if name not in ("PWD", "OLDPWD", "PYTHONPATH") and end.casefold() in value.replace("\\", "/").casefold():
+            return f"the variable {name}"
+    ways = [x for way in (end, end.replace("/", "\\"), end.replace("/", "\\\\")) for x in ("-e", way)]
+    for one in repos:
+        got = subprocess.run([git_exe(Path(one["repo"])), "grep", "-l", "-i", "-F", *ways, one["head"]], cwd=one["repo"], capture_output=True,
+                             text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60, env=real_objects())
+        if got.returncode != 1:                          # 0: there is one, else git could not tell
+            return got.stdout.partition("\n")[0].partition(":")[2] or "a file"
+    return None
+
+
+def _named_beside(cmd: str, files: list[str]) -> list[str]:
+    """`names_of` for files of the second repository, which the command names on the way there (../client/verify.py). By the last
+    name alone, with or without its ending: one that is meant to be another file only leaves the answer open."""
+    last = {re.split(r"[/=]", t.replace("\\", "/").rstrip("/").casefold())[-1] for part in parts_of(cmd) if part and part[0] not in ("cd", "pushd") for t in part}
+
+    def its(n: str) -> set[str]:
+        p = PurePosixPath(n.casefold())
+        return {p.name, p.stem, *([p.parent.name] if p.stem in ("__main__", "index") else [])}
+    return [n for n in files if its(n) & last]
 
 
 def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tuple | None, left: list[str],
-          only: Callable[[list[str]], list[str]] | None = None, home: tuple[Path, str | None] | None = None) -> tuple[str, str]:
+          only: Callable[[list[str]], list[str]] | None = None, home: tuple[Path, str | None] | None = None,
+          second: tuple[Path, str | None] | None = None) -> tuple[str, str]:
     if not snap:
         return "unknown", "no snapshot from before the run"
     tree, names, untracked = found or (None, [], [])
@@ -91,6 +117,9 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
     if any(x["status"] != "ready" for x in (start, at)):
         return "unknown", start.get("reason") or at["reason"]
     folders = [Path(x["repo"]) for x in (start, at)]
+    along = pinned(second[0], second[1] or "") if second else None
+    if along and along["status"] != "ready":
+        return "unknown", along["reason"]
     # a new file is the run's when it was not there before; one that was there is, whatever Git calls the change (a rename)
     changed = {n: had for n, had in differing(start, base).items()
                if (had or n in names) and not n.startswith(".ccx/") and not _COMPILED.search(n)}
@@ -107,6 +136,10 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
     for module in re.findall(r"\s-m\s+([\w.]+)", check["cmd"]):              # python -m tools.verify
         path = "/" + module.replace(".", "/")
         named += [n for n in changed if f"/{n}".endswith((path + ".py", path + "/__main__.py"))]
+    if home:
+        named += _named_beside(check["cmd"], [n for n in changed if n not in named])
+        if tests := [n for n in changed if _a_test(n)]:
+            check["tests_beside"] = tests[:20]
     kept = [n for n in named if not _a_test(n)]
     code = {n: had for n, had in changed.items() if not _a_test(n) and n not in named}
     if not code:
@@ -114,7 +147,7 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
 
     def passes(name: str, put_back=None) -> tuple[bool | None, str, list[str]]:
         """(does it, or None; why it cannot be told; the files its Python programs came from)."""
-        kwargs = {"beside": (start, put_back)} if home else {"put_back": put_back}
+        kwargs = {"beside": (start, put_back)} if home else {"put_back": put_back, **({"beside": (along, None)} if along else {})}
         out = checks.run_there(check["cmd"], at, f"check.{len(checks.record['checks'])}.{name}{'.beside' * bool(home)}", **kwargs)
         ran = out.get("check") or {}
         if out.get("cleanup_path"):
@@ -127,6 +160,8 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
             return None, "the command did not run to its end", []
         if ran.get("broken"):
             return None, "there the command could not test anything", []
+        if (home or along) and ran["passed"] and not_seen_to_run(ran) and not not_seen_to_run(check):
+            return None, "there no test was seen to run", []
         return ran["passed"], "", out.get("import_origins") or []
 
     new = sum(not had for had in code.values())
@@ -138,8 +173,8 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
     if without:
         if any(Path(p).resolve().is_relative_to(folder) for p in origins for folder in folders):
             return "unknown", "in the copy it still ran code of the folder itself"
-        if home and _names_it(at, start["repo"]):
-            return "unknown", "a file of the first repository names the second one by its full path, so the tests may have gone there"
+        if home and (says := _goes_there([at, start], start["repo"])):
+            return "unknown", f"{says} says where the second repository is, so the tests may have gone there and not to the copy"
         if all(n.lower().endswith(DOCUMENTS) for n in code):
             return "unknown", "nothing but documents and tests was changed"
         if _AWAY.search(check["cmd"]) or not origins and _ELSEWHERE.search(check["cmd"]):
@@ -160,28 +195,29 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
 
 
 def before(checks: Checks, cwd: Path, snap: dict | None, only: Callable[[list[str]], list[str]] | None = None, *,
-           first: Path | None = None) -> Callable[[dict], None]:
+           first: Path | None = None, second: Path | None = None) -> Callable[[dict], None]:
     """To be called before the check runs: the folder is taken as it is now. The answer looks at the check once it passed.
     `only`: of the changed files (named from the top of the repository), those whose change is asked about; all when None.
     `first`: `cwd` is the second folder of a job (ccx/alongside.py), and the check runs in this one. Then the answer is under
-    `reached_beside` and `reached_beside_why`."""
+    `reached_beside` and `reached_beside_why`. `second`: that folder, when `cwd` is the first one; it lies beside the copy, as it is."""
     try:
         failed: list[str] = []
         found = (full_tree(cwd), changes(Path(snap["repo"]), snap, failed, names_only=True)[0], list(untracked_changed(snap))) if snap else None
         found = None if failed else found
-        home = first and (first, full_tree(first))
+        home, along = first and (first, full_tree(first)), second and (second, full_tree(second))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        found, home = None, first and (first, None)
-    return lambda check: look(check, checks, cwd, snap, found, only, home)
+        found, home, along = None, first and (first, None), second and (second, None)
+    return lambda check: look(check, checks, cwd, snap, found, only, home, along)
 
 
 def look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tuple[str | None, list[str], list[str]] | None,
-         only: Callable[[list[str]], list[str]] | None = None, home: tuple[Path, str | None] | None = None) -> None:
+         only: Callable[[list[str]], list[str]] | None = None, home: tuple[Path, str | None] | None = None,
+         second: tuple[Path, str | None] | None = None) -> None:
     """Write `reached` and why into `check`. `found`: the folder as the check found it, without what the check itself
     wrote: (its tree, the names of the changed files, those of them that Git did not track before the run). Never fails a run."""
     began, left = time.monotonic(), []
     try:
-        reached, why = _look(check, checks, cwd, snap, found, left, only, home)
+        reached, why = _look(check, checks, cwd, snap, found, left, only, home, second)
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
         reached, why = "unknown", f"could not be looked at: {' '.join(str(e).split())[:160]}"
     why += "".join(f"; a copy could not be removed: {path}" for path in left)

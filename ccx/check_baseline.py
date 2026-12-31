@@ -214,15 +214,19 @@ def _baseline_environment(sources: list[Path], cwd: Path, probe: Path, evidence:
     return env
 
 
+class NotBeside(OSError):
+    """The copies of two repositories cannot lie as these do. Its text says why."""
+
+
 def _side_by_side(top: Path, repo: str, other: str) -> tuple[Path, Path]:
     """Where the copies of two repositories go, so that a path from one to the other (../client) is the same as between them."""
     try:
         common = Path(os.path.commonpath([repo, other]))
     except ValueError:                       # two drives
-        raise OSError("no way from one repository to the other") from None
+        raise NotBeside("the two repositories are on different drives, so their copies cannot lie side by side") from None
     ways = [Path(x).relative_to(common) for x in (repo, other)]
     if sum(len(way.parts) for way in ways) > 6:
-        raise OSError("the two repositories are too far apart")
+        raise NotBeside("the two repositories are too far apart for copies that lie side by side")
     for way in ways:
         (top / way).parent.mkdir(parents=True, exist_ok=True)
     return top / ways[0], top / ways[1]
@@ -301,8 +305,8 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
         elif not check["passed"] and (not origins or any(
                 Path(p).resolve().is_relative_to(Path(start["repo"]).resolve()) for p in origins)):
             out.update(status="Unknown", reason="baseline import origins unavailable or reference source tree")
-    except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile):
-        out = {"status": "Unknown", "reason": "baseline checkout or command could not run",
+    except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile) as e:
+        out = {"status": "Unknown", "reason": str(e) if isinstance(e, NotBeside) else "baseline checkout or command could not run",
                **({"check": check} if own_files.kept(check) else {})}
     finally:
         if temporary is not None and temporary.parent == run_dir.resolve():
@@ -471,6 +475,6 @@ class Checks:
 def log_fields(check: dict) -> dict:
     return {k: check[k] for k in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                                 "baseline_comparison", "new_failures", "sensitivity", "fixed_cases",
-                                "sensitivity_seconds", "sensitivity_hint", "reached", "reached_why", "reached_beside", "reached_beside_why",
+                                "sensitivity_seconds", "sensitivity_hint", "reached", "reached_why", "reached_beside", "reached_beside_why", "tests_beside",
                                 "program_from_task_dir", "programs_passed_over", "none_ran", "unconfirmed", "weak", "note", "login_hint",
                                 "own_files_changed", "own_files_longer") if k in check}

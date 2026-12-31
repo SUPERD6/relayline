@@ -188,6 +188,19 @@ see it in the command. A command that fails now and then can give a wrong answer
 merged batch are looked at one by one, each for the files its piece names in `paths` (the changes of the others stay in); for a piece that
 names none, or changed none of them, the answer is `unknown`.
 
+### A job in two repositories
+
+After `ccx run --also FOLDER` the same is asked about the second repository, whatever `check.sensitivity` says, when the check passed and
+files changed there: copies of both lie beside each other as the folders do, and only the change of the second one is taken out. The
+answer is `check.reached_beside`, with `check.reached_beside_why`; `check.reached` stays about the first one. Only `yes` lets the pass
+count, and not when the job wrote or changed tests there (`check.tests_beside`). Beside the cases above it is `unknown` when:
+
+- a tracked file of either repository, or an environment variable, says where the second one is (by its last two folders): the
+  tests may have gone there and not to the copy;
+- the check was seen to run tests, and none was seen to run in the copy;
+- the command names a file that was changed there, or one with the same name (`python ../client/verify.py`);
+- the two lie on different drives, or too far apart.
+
 ### Work whose check misses the change
 
 When `check.reached` is `no`, the work is *not verified*, also when another company's AI reviewed it and passed it: a review says

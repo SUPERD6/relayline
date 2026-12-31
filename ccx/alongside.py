@@ -293,9 +293,13 @@ class Second:
     def untested(self, record: dict) -> None:
         """A check that passed ran in the first folder: until it is known that it tests what changed in this one, it is no proof."""
         chk = record.get("check")
-        if isinstance(chk, dict) and chk.get("passed") is True and not not_seen_to_run(chk) and chk.get("reached_beside") != "yes" and self._changed_there():
+        if isinstance(chk, dict) and chk.get("passed") is True and not not_seen_to_run(chk) and self._changed_there():
+            seen_to, tests = chk.get("reached_beside") == "yes", chk.get("tests_beside")
+            if seen_to and not tests:
+                return
             where = f"what changed in {self.at or self.named}"
-            why = (f"it does not test {where}: {chk['reached_beside_why']}" if chk.get("reached_beside") == "no" else
+            why = (f"it tests {where}, but with tests that this job wrote or changed there ({', '.join(tests[:3])}): look at those" if seen_to else
+                   f"it does not test {where}: {chk['reached_beside_why']}" if chk.get("reached_beside") == "no" else
                    f"it ran in the first folder only, and it is not known whether it tests {where}"
                    + (f": {chk['reached_beside_why']}" if chk.get("reached_beside") else ""))
             chk.update(unconfirmed=why, weak=why, note=why)

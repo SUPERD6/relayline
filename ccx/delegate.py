@@ -2442,7 +2442,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))),
                     stop_file=stop_file, beside=side.before_check,
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None,
-                    reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record))) if req.mode == "write" else None)
+                    reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record), second=side.at)) if req.mode == "write" else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     fix_round = bool(prev and req.review_round and not cont)
     stays = takeover.stays(req, prev, cfg)
