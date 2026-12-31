@@ -37,7 +37,7 @@ def began_before(pid, when: float) -> bool:
 
 def written(file: Path) -> str:
     """What stands in `file`, for waiting until a process that was just started has written it: "" while it is not there, is empty,
-    or cannot be read yet. On Windows a file can be seen a moment before whoever made it lets others open it (#2365)."""
+    or cannot be read yet: on Windows one that was just made, even by a rename, was seen and refused to open (#2365)."""
     try:
         return file.read_text(encoding="utf-8").strip()
     except (FileNotFoundError, PermissionError):

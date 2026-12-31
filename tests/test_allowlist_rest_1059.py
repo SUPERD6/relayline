@@ -299,10 +299,15 @@ class TestPicksAmongTheListed(Base):
         d = self.hub / "ccx" / "runs" / "refused-1"
         d.mkdir(parents=True)
         (d / "bg.log").write_text("", encoding="utf-8")
-        (d / "run.json").write_text(json.dumps({"state": "finished", "ok": False, "kind": "refused"}), encoding="utf-8")
-        self.assertEqual(self._still_closing(), [])                # made by hand: nobody writes on
+        for kind, waited_for in (("refused", ["refused-1"]), ("not_delegated", ["refused-1"]), ("error", [])):
+            with self.subTest(kind=kind):
+                (d / "run.json").write_text(json.dumps({"state": "finished", "ok": False, "kind": kind}), encoding="utf-8")
+                self.sent_off = frozenset()
+                self.assertEqual(self._still_closing(), [])        # made by hand: nobody writes on
+                self.sent_off = frozenset({"refused-1"})
+                self.assertEqual(self._still_closing(), waited_for)
         self.sent_off = frozenset({"refused-1"})
-        self.assertEqual(self._still_closing(), ["refused-1"])
+        (d / "run.json").write_text(json.dumps({"state": "finished", "ok": False, "kind": "refused"}), encoding="utf-8")
         (d / "wake.json").write_text("{}", encoding="utf-8")
         self.assertEqual(self._still_closing(), [])
 
