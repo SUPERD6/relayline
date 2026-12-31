@@ -1716,12 +1716,19 @@ def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, wai
 
 def _to_land(q: dict, new: list[dict]) -> int:
     """How many pieces have work in a copy of their own that is still to be accepted, when one writer is about to start alone:
-    `ccx q accept` lands none of them while the project folder holds changes, so what it writes there would keep them all out."""
+    `ccx q accept` lands none of them while files that git tracks are changed in the project folder, so its work there could
+    keep them all out. Not one that was split (its parts are accepted), was turned down, or whose copy is gone."""
     if len(new) != 1:
         return 0
-    going = [i for i, o in q["items"].items() if o["status"] in ("unverified", "blocked", "todo") and o.get("worktree") and not o.get("merged")]
-    ready = [o["id"] for o in wq.unmerged(q) if q["items"][o["id"]].get("verdict") is not False and not wq.rejection(q, o["id"])]
-    return len({*going, *ready} - {new[0]["id"]})
+    return sum(o["id"] != new[0]["id"] and bool(o.get("worktree")) and not _copy_gone(o) and _still_to_land(q, o) for o in q["items"].values())
+
+
+def _still_to_land(q: dict, it: dict) -> bool:
+    if wq.children(q, it["id"]) or it.get("verdict") is False or wq.rejection(q, it["id"]):
+        return False
+    if it["status"] == "done":
+        return wq.awaiting_merge(it) or not it.get("merged") and it.get("verdict") is not True
+    return it["status"] in ("unverified", "blocked", "todo", "doing") and not it.get("merged")
 
 
 def _own_copy(it: dict, tree: dict[str, bool]) -> bool:

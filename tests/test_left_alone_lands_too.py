@@ -1,8 +1,10 @@
 """A writer that starts alone while others of its list have finished in copies of their own and nobody accepted them yet: it gets
 a copy too, so one `ccx q accept --all-ready` lands them all (fakes and git only)."""
 import json
+import shutil
 
 from ccx import queue as wq
+from ccx.commands import workqueue
 from test_queue_accept import AcceptEnv, git
 
 
@@ -10,11 +12,11 @@ class TestTheOneThatIsLeft(AcceptEnv):
     def setUp(self):
         super().setUp()
         self.repo()
-        self.env["FAKE_WRITE"] = "c.txt=c"
+        self.env["FAKE_WRITE"] = "shared.txt=c"                          # a file git tracks: a new one stops no `accept`
         self.first = [self.piece("a", {"a.txt": "a"}), self.piece("b", {"b.txt": "b"})]
 
     def add(self, *args):
-        return self.q("add", "c", "--brief", "write c.txt", "--to", "codex", "--mode", "write", "--check", "git grep --untracked c -- c.txt", *args)["id"]
+        return self.q("add", "c", "--brief", "write shared.txt", "--to", "codex", "--mode", "write", "--check", "git grep c -- shared.txt", *args)["id"]
 
     def run_it(self, *args):
         out = self.q("run", "--from", "claude", *args)
@@ -32,7 +34,7 @@ class TestTheOneThatIsLeft(AcceptEnv):
                 self.assertEqual(git(self.work, "status", "--porcelain"), "")
         done = self.q("accept", "--all-ready")
         self.assertEqual([x["id"] for x in done["accepted"]][:2], self.first, done)
-        self.assertTrue(all((self.work / f"{x}.txt").exists() for x in "abc"))
+        self.assertEqual((self.work / "shared.txt").read_text(encoding="utf-8"), "c")
 
     def test_nothing_is_left_to_land(self):
         for i in self.first:
@@ -43,6 +45,25 @@ class TestTheOneThatIsLeft(AcceptEnv):
         wq.update(self.work, self.first[0], rejected=True)
         wq.update(self.work, self.first[1], verdict=False)
         self.assertNotIn("worktree", self.alone())
+
+    def test_a_split_piece_whose_parts_are_accepted_and_a_copy_that_is_gone_do_not_count(self):
+        wq.add(self.work, "part", "part", parent=self.first[0])
+        shutil.rmtree(self.item(self.first[1])["worktree"])
+        self.assertEqual(self.left(), 0)
+
+    def test_one_that_did_not_get_done_yet_counts(self):
+        for status in "unverified", "blocked", "todo", "doing":
+            with self.subTest(status):
+                wq.update(self.work, self.first[0], status=status)
+                self.assertEqual(self.left(), 2)
+        wq.update(self.work, self.first[0], status="failed")
+        self.assertEqual(self.left(), 1)
+
+    def item(self, i):
+        return wq.load(self.work)["items"][i]
+
+    def left(self):
+        return workqueue._to_land(wq.load(self.work), [{"id": "new"}])
 
     def test_one_that_another_waits_for_lands_with_them_and_the_other_goes_on_then(self):
         i = self.add()
