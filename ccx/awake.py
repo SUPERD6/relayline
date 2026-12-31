@@ -23,6 +23,11 @@ def _clock() -> float:
     return time.monotonic()                                     # Windows
 
 
+def began() -> float:
+    """The time of day this computer started at, sleep counted. Not for Windows: runners.clock_base."""
+    return round(time.time() - _clock(), 3)
+
+
 class Awake:
     """`now()`: seconds awake since this was made. Somebody has to ask every STEP seconds or so, or it counts as sleep."""
 

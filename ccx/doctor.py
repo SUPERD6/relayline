@@ -480,7 +480,8 @@ def go_on_row(p: Paths) -> tuple[str, str] | None:
     if not standby.on(p, load_config(p)):
         return ("WARN", "off, but its alarm is still in Windows: run `ccx config set run.go_on false`") if left else None
     if left and (alarm.there(p.hub) is False or left.get("wake") and alarm.there(p.hub, wake=True) is False):
-        return "WARN", f"{waits} wait, but Windows has no alarm for them: go on with `ccx resume` or `ccx q run`"
+        return "WARN", (f"{waits} wait, but Windows has no alarm for them: a queue goes on once a conversation begins or `ccx ui` is open, "
+                        "or with `ccx q run`; a run with `ccx resume`")
     return "ok", f"{waits} at work or waiting" + (f", alarm {alarm.name(p.hub)}" if left else "")
 
 
