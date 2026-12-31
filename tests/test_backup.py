@@ -1243,7 +1243,7 @@ LEFT = set("""go-on.json go-on.lock go-on-work.lock go-on-error.txt archived.jso
     codex-quota-cache.json queue-runs projects.json projects.scanning now-readers now-reader-locks desk-readers models-told.stamp
     models-check.stamp startup-upkeep.stamp start-notice-seen.json agent-readiness.json agents-asked.jsonl agent-home wake
     ui-actions ui-actions.jsonl task-locks trial.json skill-backups session-claims report put-off mcp-calls.jsonl intake.log
-    hook-timeouts.jsonl hook-errors.jsonl notify-hooks.jsonl dispatch-stopped.json discussions context-turns.json
+    mcp hook-timeouts.jsonl hook-errors.jsonl notify-hooks.jsonl dispatch-stopped.json discussions context-turns.json
     context-hints.json codex-hooks-anchor.txt codex-catalogs README.md now-github- backup- desk-seen.json memory.lock memory.os.lock notify resources
     start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json
     cli-check cli-check.json cli-check.lock cli-check.stamp cli-check-told.stamp closed-projects.json closed-projects.os.lock modules.json

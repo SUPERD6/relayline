@@ -279,6 +279,7 @@ package job 也跑同一流程。这些是无凭据的工程检查，不是真�
 |---|---|
 | [做什么、怎么做](docs/features.zh.md) | 七件事（和八层分法不同）的细节、`ccx ui`、一个从头到尾的例子、共享的东西放在哪、分级、安全边界 |
 | [安装和命令](docs/install.zh.md) | 从源码安装、接入你已有的配置、全部命令 |
+| [经 MCP 用](docs/mcp-jobs.zh.md)（实验性） | `ccx mcp add` 把 Claude Code、Codex、Antigravity 接到 ccx 的工具上；别的支持 MCP 的软件有一段可以照贴的配置 |
 | [高级](docs/advanced.zh.md) | 所有命令和配置开关集中一页，每个标上实测 / 实验性 / 已测不推荐 |
 | [实测](docs/measured.zh.md) | 全部测量和局限（留出集运行、第 5 轮对比、单个功能的最好情况 A/B）、省了多少怎么估、核对过的外部事实 |
 | [公开基准](bench/README.zh.md) | 留出集和开发集的题、隐藏测试和我们的结果行：自己重跑这组对比 |

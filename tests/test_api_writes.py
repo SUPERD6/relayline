@@ -560,6 +560,28 @@ class TestStop(Writes):
         kid.wait()
         self.assertEqual(self.ask("stop", all=True, request_id="all0"), {"stopped": [], "stopping": [], "failed": []})
 
+    def test_a_stopped_project_names_what_a_piece_of_its_list_left(self):
+        """#2136: begun after ccx had looked, that piece is only among what the stop of its list says."""
+        kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (kid.kill(), kid.wait()))
+        q, jid = "q-" + "0" * 32, self.at_work()
+        for n, (on, said) in enumerate((({"sub_agent_ended": True, "others": [{"pid": kid.pid, "name": "bash", "started": ""}]}, f"bash ({kid.pid})"),
+                                        ({"pid": kid.pid}, "Not sure."),                                              # its AI itself, perhaps
+                                        ({"pid": 7, "others": [{"pid": kid.pid, "name": "bash", "started": ""}]}, "Not sure."))):
+            late = []
+
+            def the_list(p, rid, wait):
+                if rid != q:
+                    return {"run_id": rid, "stopped": True, "state": "running"}
+                late.append(self.at_work(parent_run=q))
+                return {"run_id": q, "stopped": True, "children": [{**self.left(late[0], kid.pid), "why": "Not sure.", "left_running": on},
+                                                                   {"run_id": jid, "stopped": True}]}
+            with self.subTest(on), mock.patch.object(stop, "stop_for_cli", the_list), \
+                    mock.patch.object(stop, "queue_runners", return_value={q: self.work}), mock.patch.object(stop, "queue_runs", return_value=[]):
+                got = self.ask("stop", project=self.pid, request_id=str(n))
+                self.assertEqual([x["job"] for x in got["failed"]], late, got)
+                self.assertIn(said, got["failed"][0]["why"])
+
     @staticmethod
     def left(rid, pid):
         """What `stop` says of a run whose AI has ended and left this program."""

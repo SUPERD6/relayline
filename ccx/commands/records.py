@@ -10,7 +10,7 @@ from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledg
 from ..config import LimitWrong, daily_cap, load_config, paid_total, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
-from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, fix_round, fix_round_due, fix_round_finishing,
+from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, fix_may_start, fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
 from .common import _out, answer_out, lead_out, lead_session_id
@@ -54,11 +54,11 @@ def cmd_config(a) -> int:
                 out["next"] = ("a Codex job still running can bring entries back, `failed` was not changed and `not_there` "
                                "may be on a drive that is away: run the same command again then. A pattern with `*` "
                                "that stands for no file is listed there too, which is fine (docs/credential-guard.md)")
-        elif out == {"run.go_on": False}:
+        elif out.get("run.go_on") in (False, "lists"):
             from .. import oslock, waitlist
             try:
-                waitlist.clear(p, why="it was switched off")
-                why = "Windows did not delete ccx's alarm" if waitlist.left(p) else ""
+                waitlist.clear(p, why="it was switched off", runs_only=bool(out["run.go_on"]))
+                why = "Windows did not delete ccx's alarm" if waitlist.left(p) and not out["run.go_on"] else ""
             except (oslock.Busy, OSError) as e:         # it is off all the same: when the alarm rings, nothing starts
                 why = str(e)
             if why:
@@ -139,7 +139,7 @@ class RunWaiter:
             if nxt:
                 self.rid, self.ended_at = nxt["run_id"], None
                 continue
-            fix_due = _fix_may_start(rec)                                    # one is about to start
+            fix_due = fix_may_start(rec)                                    # one is about to start
             tag_due = self.rid != self.run_id and not rec.get("review_of")   # its parent writes review_of right after
             if not (fix_due or tag_due):
                 return rec

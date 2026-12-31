@@ -58,7 +58,7 @@ def tools(tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "find_bin", lambda name: name)
     monkeypatch.setattr(sync, "bin_argv", lambda name: [name])
     monkeypatch.setattr(sync, "_claude_has", lambda name: False)
-    monkeypatch.setattr(sync, "_run_mcp", lambda argv, label: ran.append(argv))
+    monkeypatch.setattr(sync, "run_mcp", lambda argv, label: ran.append(argv))
     p = Paths(tmp_path / "hub")
 
     def run(servers: dict, apply=True):

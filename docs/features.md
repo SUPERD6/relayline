@@ -155,7 +155,7 @@ computer (the picture's bytes arrived in both), otherwise with fake CLIs; not ye
 `ui`. `ccx advanced` (same as `ccx -h --all`) lists every group: memory and context (with `mem` and `handoff`),
 accounting and reports (with `verify` and `lead`), between agents (the commands open sessions call: `peek`, `board`, `say`,
 `reply`), advanced (the work queue, the hub, several projects, installing: `q`, `init`, `projects`, `where`, `intake`,
-`sync`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`, `demo`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
+`sync`, `mcp`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`, `demo`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
 `ab`, `bench`, `improve`, `namecheck`); `ccx dev trial ...` is `ccx trial ...`. In `ccx run -h`, `ccx resume -h`,
 `ccx verify -h` and `ccx lead -h` the rarely used options sit under an "advanced" heading. This is help layout only:
 every command and option keeps its name and parses as before (`tests/data/cli_surface.json` froze the full list
@@ -2119,7 +2119,7 @@ other agent with its own reason. The rules:
   one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
   `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
   tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
-  in the worst case be tried by every tool you have set up. Tried with fake CLIs only. With `run.go_on` on (off as shipped) a job that waited
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only. With `run.go_on = true` (off as shipped) a job that waited
   for a limit to come back goes on by itself, and each vendor may then have one more turn ([go-on](go-on.md)); so may it when you type `ccx resume`.
 - **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
   the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
@@ -2186,7 +2186,9 @@ other agent with its own reason. The rules:
   is a small program that starts the real one), nobody goes on, and `quota_no_switch`, `capacity_recovery` or
   `takeover.not_switched` names it. The same when ccx could not look at all programs. While it still runs, `ccx resume`,
   `ccx task resume`, `--carry-on` and the queue do not go on with that job either; `--not-agent PID` (with `ccx resume` and
-  `--carry-on`) says that you looked and it is another program.
+  `--carry-on`) says that you looked and it is another program. In a write run its own next step (a stronger model, say) does not
+  start either when ccx sees it at work, nor do the later runs of `ccx batch --merge` or the docs stage of `ccx way --preset`. The receipt's `needs_lead` names
+  an agent that still runs, and the rows of `ccx q run` have the same words (#2148; tried with fake CLIs only).
   On Windows a program of its own that ccx may not read is passed over.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)

@@ -30,7 +30,7 @@ from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, never_began, no_record, refuse_at_work, root_of, settlement, that_wrote
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
-from ..receipt import alone, clock, compact, more_tokens, queue_token_hint, stop_note
+from ..receipt import alone, clock, compact, left_note, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
 from ..runroot import in_folder
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
@@ -658,8 +658,9 @@ def _still_open(rec: dict) -> dict:
 
 
 def _look_first(it: dict, rec: dict) -> dict:
-    """What the answer says of a piece whose check does not count: how to go on without doing the work again."""
-    out: dict = {}
+    """What the answer says of a piece whose check does not count: how to go on without doing the work again. And what the
+    run left running (#2065)."""
+    out: dict = {"needs_lead": left} if (left := left_note(rec)) else {}
     own_files.note(out, own_files.of_run(rec))
     if no_result(rec):
         out["next"] = (f"look at those files, then run only the check again (`{rec['check'].get('cmd')}`); when it passes: "
@@ -935,16 +936,15 @@ def _no_place(a, p, root: Path) -> dict | None:
     """Why none of the pieces that would start first can: each needs a worktree, and the folder for those is not there. Like
     `_none_here`, before a one-time yes is used up."""
     cfg = load_config(p)
-    q = wq.with_parents_closed(wq.judged(p, wq.load(root)))
-    standing = nod.standing(q, left_alone(root))
-    q = wq.view(handon.mark(p, root, q, standing), wq.failure_limit(cfg))
+    gate = bool(getattr(a, "gate", False))
+    standing = nod.standing(wq.load(root), left_alone(root))
+    q = wq.view(wq.with_parents_closed(_marked(a, p, root, standing, gate)), wq.failure_limit(cfg))
     said = {}
     for it in q["items"].values() if a.q_cmd == "resume" else ():
         if it["status"] == "doing":                    # as there: a run that has finished is taken first, where it can be looked at
             if not (why := place_away(_copy_of((item_runs(p, root, it) or [{}])[-1], root).get("worktree"))):
                 return None
             said.setdefault(why, []).append(it["id"])
-    gate = bool(getattr(a, "gate", False))
     try:
         ready = _ready(a, q, gate, root)
     except ValueError:                                 # `--retry` of one that cannot be: said where it starts
@@ -981,7 +981,7 @@ def _limit_line(root: Path, yes, goes_on: bool) -> list[str]:
         return []
     until = f"until {clock(now['named'])}" if now.get("named") else "nobody said until when" + (f", worth a try at {clock(now['at'])}" if now.get("at") else "")
     then = "" if goes_on else f". Then: ccx q{in_folder(root)} run --bg"
-    return [f"{', '.join(i for i in now['ids'] if i in now.get('limited', now['ids']))} waits for a usage limit to end ({until}){then}. {now.get('say') or ''}".rstrip()]
+    return [f"{', '.join([i for i in now['ids'] if i in now.get('limited', ())] or now['ids'])} waits for a usage limit to end ({until}){then}. {now.get('say') or ''}".rstrip()]
 
 
 def _none_here(a, p, root: Path) -> dict | None:
@@ -991,14 +991,15 @@ def _none_here(a, p, root: Path) -> dict | None:
     from ..agents import gone
     from ..available import why_not_paid
     cfg = load_config(p)
-    q = wq.with_parents_closed(wq.judged(p, wq.load(root)))
-    q = wq.view(handon.mark(p, root, q, nod.standing(q, left_alone(root))), wq.failure_limit(cfg))
+    gate = bool(getattr(a, "gate", False))
+    q = _marked(a, p, root, nod.standing(wq.load(root), left_alone(root)), gate)
+    q = wq.view(wq.with_parents_closed(q), wq.failure_limit(cfg))
     if a.q_cmd == "resume" and any(it["status"] == "doing" for it in q["items"].values()):
         return None                                    # its run may have finished: no program is needed to take that
     if getattr(a, "retry", None) is not None:
         items = [it] if (it := q["items"].get(wq.norm_id(a.retry, q["items"]))) else []
     else:
-        items = wq.ready(q, bool(getattr(a, "gate", False)))
+        items = wq.ready(q, gate)
     said, refused, seen = {}, "", {}
     for it in items:
         run_id = it.get("run") if it.get("resume") else None
@@ -1447,7 +1448,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
-            out = {"id": it["id"], "split_into": kids, **lanes.commit_said(rec)}
+            out = {"id": it["id"], "split_into": kids, **({"needs_lead": left} if (left := left_note(rec)) else {}), **lanes.commit_said(rec)}
             gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
             remotemain.note(out, rec)
             return out

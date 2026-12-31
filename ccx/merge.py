@@ -37,7 +37,7 @@ import os
 import re
 from pathlib import Path
 
-from . import check_reach, diskroom, gitconfig, jobcost, plan_check, remotemain
+from . import check_reach, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
 from .assessment import NOT_TESTED, assess, misses_the_change
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
@@ -341,21 +341,27 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     if rec.get("result") is None and not stop_kind and not held:
         stop_kind = kind or "error"                      # it ended without a result: nothing was reported done
     fix_id, fix_runs, fix, no_net = None, [], None, None      # no_net: the later run that met a computer without a network
+    still = None                                      # which agent of these runs is at work after its run was over
     no_more = None                                    # why nothing more was started for what is not done
+    began = [rec]                                     # the runs of this group so far
 
     def later(req):
         """One more run for this group; None when it was not started. What the group has done stays."""
-        nonlocal no_net, no_more, stop_kind, stop_run
+        nonlocal no_net, no_more, stop_kind, stop_run, still
+        still = outlived.once_over(lambda: next(filter(None, map(outlived.itself_since, began)), None))
         # An unfinished review can leave the writer's kind intact. A stop can also arrive after its last write.
         for parent in (rec, fix):
             if parent and (parent.get("stop_requested") or (runs / parent["run_id"] / "stop.request").exists()):
                 stop_kind, stop_run = "user_stopped", parent["run_id"]
                 return None
+        if no_more := still:                              # two of them would edit the same files (#2148)
+            return None
         try:
             got = run(req, p)
         except (diskroom.NotStarted, NoRungLeft, SessionBusy) as e:
             no_more = str(e)
             return None
+        began.append(got)
         if got.get("offline"):
             no_net, no_more = got["run_id"], f"{got['offline']} ({got['run_id']})"
         return got
@@ -562,7 +568,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 out["recap"] = "check_baseline_failed: baseline already fails; no check repair or escalation"
             elif stop_kind and x["state"] in ("not_run", UNVERIFIED):
                 out["kind"] = stop_kind
-                out["hint"] = f"the merged run stopped ({stop_kind}); continue with `{' '.join(['ccx resume', stop_run, *jobcost.raised(fix or rec)])}`"
+                out["hint"] = f"the merged run stopped ({stop_kind}); continue with `{' '.join(['ccx resume', stop_run, *jobcost.raised(fix or rec)])}`" + (f". {still}" if still else "")
             elif held:
                 out["kind"] = held
                 out["hint"] = (f"ccx or its review turned down the merged run as a whole ({held}): its pieces are not "

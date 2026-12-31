@@ -91,6 +91,8 @@ TABLE = {
     ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),      # what it asks at the end: setup.ask_paid
     ("init", None): (lambda a: _hub(a) and "settings", True),
     ("skills", "install"): (lambda a: a.apply and "settings", False),
+    ("mcp", "add"): (lambda a: a.apply and _connects(a), lambda a: _connects(a) != "settings"),
+    ("mcp", "remove"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
     ("project", "prune"): (lambda a: a.apply and "delete", False),          # these keep a copy or can be undone
     ("project", "close"): (lambda a: a.apply and "delete", False),
@@ -110,6 +112,11 @@ TABLE = {
     ("held", None): (_yes("ok"), False),
     ("ui", None): (lambda a: a.icon and "settings", False),       # on their desktop; what a page does goes by who opened it
 }
+
+
+def _connects(a) -> str:
+    """What `ccx mcp add` does for the AI that is connected: look only, or start work, or work at another cap."""
+    return "cap" if a.max_usd is not None else "write" if a.jobs in ("read", "write") or a.check else "settings"
 
 
 def _raises(a) -> bool:
@@ -206,7 +213,7 @@ def _later(a) -> bool:
     from . import nod, queue, queuerules
     from .config import load_config, paths
     with contextlib.suppress(OSError, ValueError):
-        return ((load_config(paths()).get("run") or {}).get("go_on") is True
+        return ((load_config(paths()).get("run") or {}).get("go_on") in (True, "lists")
                 and bool((yes := nod.standing(queue.load(queuerules.root_of(a)))) and yes.covered))
     return False
 
@@ -439,7 +446,8 @@ def _request(a, argv: list[str], what: str) -> dict:
     """What was typed, as the person is shown it: `line` can be typed as it stands in bash, cmd and PowerShell, or is None."""
     from hashlib import sha256
     try:
-        folder = Path(getattr(a, "cwd", None) or os.getcwd()).resolve()
+        here = a.cmd == "mcp" and not getattr(a, "all", False) and a.project        # `ccx mcp` names its folder so
+        folder = Path(here or getattr(a, "cwd", None) or os.getcwd()).resolve()
     except OSError:                                         # the folder it was typed in is gone
         folder = Path(".")
     words, rest = [], iter(argv)
@@ -448,9 +456,10 @@ def _request(a, argv: list[str], what: str) -> dict:
              for v in (*(getattr(a, k, None) for k in ("brief_file", "user_task_file", "user_words_file")), *(getattr(a, "image", None) or ()))
              if isinstance(v, str) and v != "-"}
     placed = hasattr(a, "cwd") and not (a.cmd == "run" and a.project)      # that names the folder itself
+    connects = a.cmd == "mcp" and not getattr(a, "all", False)
     for x in rest:
-        if hasattr(a, "cwd") and x.partition("=")[0] == "--cwd":
-            if x == "--cwd":
+        if (at := "--cwd" if hasattr(a, "cwd") else "--project" if a.cmd == "mcp" else "") and x.partition("=")[0] == at:
+            if x == at:
                 next(rest, None)
             continue
         # what the pack brings is shown to them first (argparse takes `--ye` for it too)
@@ -466,6 +475,8 @@ def _request(a, argv: list[str], what: str) -> dict:
         f'"{x}"' if x in named.values() and _same_everywhere(x) else None) for x in words]
     if placed:                                              # the person's terminal is somewhere else
         parts += ["--cwd", printed.folder(folder, "") or None]
+    elif connects:
+        parts += ["--project", printed.folder(folder, "") or None]
     elif any(_from_here(x.rpartition("=")[2]) for x in words) or any(
             _from_here(getattr(a, k, None) or "/", True) for k in ("hub", *(["restore"] if a.cmd == "setup" else []))):
         parts = [None]                                      # it means another place in the person's terminal
@@ -479,7 +490,7 @@ def _request(a, argv: list[str], what: str) -> dict:
     # with a key in it, no line to copy: whole it would show the key, masked it would be another command
     line = None if None in parts or shown != said else " ".join(["ccx", *parts])
     short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) and x in shown.split() else "…" for x in words]
-    return {"id": sha256(f"{said}\n{folder if placed else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
+    return {"id": sha256(f"{said}\n{folder if placed or connects else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
             "line": line, "said": printed.one_line(shown, 300), "short": " ".join(["ccx", *short[:8], *(
                 ["…", *[x for x in short[8:] if x.startswith("--")][:8]] if len(short) > 8 else [])]),
             "folder": str(folder), "at": time.time()}
