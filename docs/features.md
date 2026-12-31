@@ -2341,11 +2341,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `pkg/tests/test_parser.py`, must match exactly. This check skips globs and cannot validate arbitrary shell
   commands. ccx runs the original `--check` in the worktree.
   A missing or ambiguous name stops dispatch. Use `refs/heads/origin/topic` or `refs/remotes/origin/topic` to
-  disambiguate. Tags, symbolic refs and revision expressions are not starting branches.
+  disambiguate. Changes that are not committed where that branch is checked out (a single run leaves its work so) are not
+  taken along: ccx warns and names the folder. Tags, symbolic refs and revision expressions are not starting branches.
   `ccx q add --mode write --from-branch topic/next "edit the parser"` requests isolation even for one writer.
   In `ccx batch` and `ccx q add --plan`, set `"from_branch": "topic/next"` on a write task. It implies
-  `"worktree": true`. The queue saves the full branch reference at entry and selects its current commit at
-  dispatch. A missing or replaced reference leaves the item pending without counting a failure. For an old experimental
+  `"worktree": true`. What an earlier item changed is in the new worktree only as far as the named branch has it; the
+  brief says so. The queue saves the full branch reference at entry and selects its current commit at
+  dispatch. A missing or replaced reference leaves the item pending without counting a failure, and the other items go on. For an old experimental
   item with a name like `team/next` but no saved reference, re-add it using the full reference. A read-only part
   split off automatically stays blocked with its original permissions. Independent work can continue.
   Foreground runs, background runs and batches pin the commit at preflight. A final check just before waiting

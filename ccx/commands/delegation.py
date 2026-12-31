@@ -27,7 +27,7 @@ from ..check_shell import refuse_unless_every_line_runs
 from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed, depth_guard,
                         refuse_if_busy, require_installed, require_space, run)
 from ..gitpaths import worktree_repo
-from ..gitstate import STALE_WHY, TURNS_WHY, clean, in_git
+from ..gitstate import STALE_WHY, TURNS_WHY, clean, in_git, left_behind
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
 from ..rungs import split_rung
@@ -975,6 +975,8 @@ def _run_task(a, admission, held) -> int:
                                                       worktree=a.worktree, expected=json.loads(pin) if pin else None)
             if a.check:
                 _check_names_real_tests(a.check, folder, branch=branch)  # keep the exact command
+            if not background_id and (left := left_behind(folder, branch["base_ref"])):
+                print(f"ccx: warning: {left}", file=sys.stderr, flush=True)
         except ValueError as e:
             _bg_refused(p, a, _caller(a.caller), str(e), next_step="check the branch and files, then retry")
             raise
@@ -2982,7 +2984,7 @@ def register(sub) -> None:
     base.add_argument("--base", choices=("head", "upstream"), help="with --worktree: start it from the local HEAD "
                    "(default, or [worktree] base) or from the current branch's upstream (@{upstream}; no upstream = "
                    "HEAD with a note). ccx fetches only that upstream first when [worktree] fetch is on (default)")
-    base.add_argument("--from-branch", metavar="NAME", help="with --worktree: start a write run from an existing "
+    base.add_argument("--from-branch", metavar="NAME", help="experimental; with --worktree: start a write run from an existing "
                       "local or remote-tracking branch (e.g. topic or origin/topic), without fetching")
     adv.add_argument("--quota", action="append", metavar="AGENT=USED",
                    help="share of a subscription's quota already used (claude=0.8; default: read by ccx, "

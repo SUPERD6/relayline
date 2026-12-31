@@ -908,8 +908,12 @@ def _retry_hint(piece: str, fields: dict, cfg: dict, again: bool = False, *, rec
     return {}
 
 
+BRANCH = "branch"                    # `refused` of a piece whose branch to start from is gone or has moved
+
+
 def _not_here(it: dict, why: str, refused: str = NotInstalled.refused) -> dict:
-    """The answer for a piece whose AI has no program on this machine, cannot be kept to reading, or may not be used now:
+    """The answer for a piece whose AI has no program on this machine, cannot be kept to reading, or may not be used now, or
+    whose branch to start from is not there:
     it stays as it was, the other pieces run."""
     return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": refused}
 
@@ -1163,17 +1167,14 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 wq.update(root, it["id"], status="blocked", summary=why)
                 return {"id": it["id"], "status": "blocked", "why": why}
             try:
-                name = it["from_branch"]
+                name = it.get("from_ref") or it["from_branch"]           # a branch of that short name made since is not it
                 preview = branch_start(root, name, mode=m["mode"], worktree=worktree)
                 # Old experimental rows without a ref cannot tell which namespace a qualified short name meant.
                 if not it.get("from_ref") and "/" in name and not name.startswith("refs/"):
                     raise ValueError(f"no saved reference for {name!r}; add this piece again with the full branch ref")
-                if it.get("from_ref") and it["from_ref"] != preview["base_ref"]:
-                    raise ValueError(f"expected {it['from_ref']}, but {name!r} now selects {preview['base_ref']}")
             except ValueError as e:
-                if got is not None:
-                    got["stop"] = {"stopped": "worktree base unavailable", "ask": str(e)}
-                return {"id": it["id"], "status": it["status"], "skipped": str(e)}
+                wq.update(root, it["id"], summary=str(e)[:300])
+                return _not_here(it, str(e), BRANCH)
         spec = {"brief": it["brief"] + ("\n\n" + wq.SPLIT_HINT if it.get("depth", 0) < wq.MAX_DEPTH else ""),
                 "to": it.get("to"), "minutes": it.get("minutes"), "kind": it.get("kind"), "mode": m["mode"],
                 "mode_source": m["source"], "mode_why": m["why"], "cwd": str(root), "force": True,
@@ -1300,7 +1301,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
                           resume_run=resume or warm, continued=bool(warm and not resume),
-                          from_branch=it.get("from_branch"), branch_preview=preview,
+                          from_branch=it.get("from_ref") or it.get("from_branch"), branch_preview=preview,
                           budget_usd=left, worktree=worktree, max_usd=cap, chain_usd=spent,
                           chain_unknown=int(bool(it.get("cost_unknown"))),
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
@@ -1456,12 +1457,13 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 return {**_no_day_money(it, why), **left}
             if isinstance(e, LimitWrong):
                 return {**_not_here(it, why, "setting"), **left}
+            if isinstance(e, BranchUnavailable):
+                return {**_not_here(it, why, BRANCH), **left}
             if isinstance(e, NoRungLeft):            # no budget or quota left for it: the pieces for others still run
                 return {**_not_here(it, why, "module" if isinstance(e, ModuleHeld) else "no_quota"), **left,
                         **({"resets_at": e.resets_at} if e.resets_at else {})}
             if got is not None:
-                got["stop"] = {"stopped": "worktree base unavailable" if isinstance(e, BranchUnavailable) else
-                               "disk full" if isinstance(e, diskroom.DiskFull) else
+                got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
                                "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
         why = cut(f"{type(e).__name__}: {e}", 300)
@@ -2281,6 +2283,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         actions.append(f"{', '.join(missed)}: done, but not verified: the check passes without that change too, so it says nothing about "
                        "it (normal for work that only tidies). Look at the change, then " +
                        ", ".join(" then ".join(f"`{x}`" for x in wq.how_to_take(q["items"][i])) for i in missed))
+    if gone := [r["id"] for r in out["results"] if r.get("refused") == BRANCH]:
+        actions.append(f"{', '.join(gone)}: no start without its branch (see `skipped`): put that branch back, or add the piece again with another one")
     if out.get("next"):
         actions.append(out["next"])
     if again:                            # what waits on a part of a split piece is not in `waiting`
@@ -2538,7 +2542,7 @@ def register(sub) -> None:
     ad.add_argument("--check", metavar="CMD")
     ad.add_argument("--minutes", type=float)
     ad.add_argument("--mode", choices=["read", "write"])
-    ad.add_argument("--from-branch", metavar="NAME", help="isolate a write piece in a worktree starting from a local "
+    ad.add_argument("--from-branch", metavar="NAME", help="experimental: isolate a write piece in a worktree starting from a local "
                     "or existing remote-tracking branch, without fetching. Fix the branch ref now and its commit at "
                     "dispatch (plan field: from_branch)")
     ad.add_argument("--kind", choices=["code", "read", "research", "write"])

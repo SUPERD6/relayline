@@ -3,8 +3,11 @@ import json
 from pathlib import Path
 from unittest import mock
 
-from ccx import automerge, autonomy, nod, queue as wq, same_task, workspace
+import pytest
+
+from ccx import automerge, autonomy, delegate, nod, queue as wq, same_task, workspace
 from ccx.config import Paths
+from ccx.request import Request
 from test_queue_accept import AcceptEnv, git
 from test_remote_main import COMMIT, Project
 
@@ -75,7 +78,7 @@ run_cli({str(root / "ccx.py")!r})
         qid = self.q("add", "edit shared.txt", "--from-branch", "team/next", "--to", "codex")["id"]
         git(self.work, "update-ref", "-d", "refs/remotes/team/next")
         git(self.work, "branch", "team/next", self.original)
-        out = self.q("run", "--once", code=2)
+        out = self.q("run", "--once")
         item = wq.load(self.work)["items"][qid]
         assert "refs/remotes/team/next" in out["results"][0]["skipped"]
         assert (item["status"], item["failures"], item["from_ref"]) == ("todo", 0, "refs/remotes/team/next")
@@ -96,7 +99,7 @@ run_cli({str(root / "ccx.py")!r})
 
     def test_legacy_queue_short_name_without_a_namespace_cannot_switch_sources(self):
         old = wq.add(self.work, "edit shared.txt", "edit shared.txt", from_branch="team/next", to="codex")
-        out = self.q("run", "--once", code=2)
+        out = self.q("run", "--once")
         assert "no saved reference" in out["results"][0]["skipped"]
         assert wq.load(self.work)["items"][old["id"]]["status"] == "todo"
         assert not self.calls()
@@ -104,7 +107,7 @@ run_cli({str(root / "ccx.py")!r})
     def test_queue_holds_the_plan_preview_until_creation(self):
         qid = self.plan({"tasks": [{"brief": "edit shared.txt", "from_branch": "topic/next", "to": "codex"}]})["added"][0]
         self.move_after_preflight()
-        out = self.q("run", "--once", code=2)
+        out = self.q("run", "--once")
         item = wq.load(self.work)["items"][qid]
         assert "changed" in out["results"][0]["skipped"]
         assert (item["status"], item["failures"], item["from_ref"]) == ("todo", 0, "refs/heads/topic/next")
@@ -382,10 +385,59 @@ run_cli({str(root / "ccx.py")!r})
     def test_branch_disappears_while_waiting_no_fallback_to_the_project(self):
         item = self.q("add", "edit shared.txt", "--from-branch", "topic/next", "--mode", "write", "--to", "codex")
         git(self.work, "branch", "-D", "topic/next")
-        out = self.q("run", "--once", code=2)
+        out = self.q("run", "--once")
         assert "topic/next" in out["results"][0]["skipped"]
         assert self.items()[item["id"]]["status"] == "todo"
         assert not self.calls() and not git(self.work, "status", "--porcelain")
+
+    def test_a_branch_that_is_gone_stops_its_own_piece_alone(self):
+        def add(what, *args):
+            return self.q("add", what, "--mode", "write", "--to", "codex", "--minutes", "5", *args)["id"]
+        gone = add("edit shared.txt", "--from-branch", "topic/next")
+        other = add("edit another thing")
+        git(self.work, "branch", "-D", "topic/next")
+        r = self.ccx("q", "run", "--max", "1")
+        now = self.items()
+        assert (now[gone]["status"], now[other]["status"]) == ("todo", "done"), r.stdout + r.stderr
+        assert "topic/next" in now[gone]["summary"] and not now[gone].get("failures")
+        # and one that goes just before its worktree is made: the same
+        git(self.work, "branch", "topic/next", self.start)
+        self.env["FAKE_WRITE"] = "third.txt=new"
+        third = add("edit a third thing")
+        self.move_after_preflight()
+        r = self.ccx("q", "run")
+        now = self.items()
+        assert (now[gone]["status"], now[third]["status"]) == ("todo", "done"), r.stdout + r.stderr
+        assert f"{gone}: no start without its branch" in r.stdout
+
+    def test_the_brief_says_that_the_branch_may_not_have_what_came_before(self):
+        one = self.q("add", "one", "--brief", "say it", "--to", "codex", "--mode", "read")["id"]
+        two = self.q("add", "two", "--to", "codex", "--mode", "write", "--dep", one, "--from-branch", "topic/next")["id"]
+        self.q("run", "--from", "user")
+        brief = (Path(self.hub) / "ccx" / "runs" / self.items()[two]["run"] / "prompt.md").read_text(encoding="utf-8")
+        assert "starts from the branch topic/next: what they changed is in this folder only as far as" in brief
+
+    def test_what_is_not_committed_there_is_said(self):
+        first = self.j("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off", "--worktree",
+                       "edit shared.txt")["run_id"]
+        self.env["FAKE_WRITE"] = "inherited.txt=next"
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off", "--worktree",
+                     "--from-branch", f"ccx/{first}", "edit inherited.txt")
+        assert "without the uncommitted changes in" in r.stderr and first in r.stderr, r.stderr
+        note = self.rec(json.loads(r.stdout)["run_id"])["base_note"]
+        assert "commit them there first" in note and Path(self.rec(first)["cwd"]).name in note
+
+    def test_going_on_from_a_run_with_another_start_is_refused(self):
+        first = self.rec(self.j("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off",
+                                "--worktree", "--from-branch", "topic/next", "edit shared.txt")["run_id"])
+        def fits(name, **kw):
+            req = Request(brief="x", to="codex", mode="write", worktree=True, from_branch=name, **kw)
+            return delegate._from_branch_fits(req, Paths(self.hub), first)
+        fits("topic/next")
+        fits("refs/heads/topic/next", branch_preview={"base_sha": self.start})
+        for name, kw in (("work", {}), ("team/next", {}), ("topic/next", {"branch_preview": {"base_sha": self.original}})):
+            with pytest.raises(ValueError, match="started somewhere else"):
+                fits(name, **kw)
 
     def test_missing_start_is_not_treated_as_head(self):
         for sha in (None, "HEAD"):

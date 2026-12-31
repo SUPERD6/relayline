@@ -1948,10 +1948,29 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None) -> tuple[Path,
     note, info = gitstate.base_note(cwd), {}
     wt = make_worktree(cwd, run_id, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
                        branch_preview=req.branch_preview)
-    if note:
+    if req.from_branch is not None and (left := gitstate.left_behind(cwd, info["base_ref"])):
+        info["base_note"] = left
+    elif note:
         # Committing in the original checkout does not bring those changes into another branch.
         info["base_note"] = f"base: {info['base_ref']}, uncommitted changes not included" if info.get("base_ref") else note
     return wt, info
+
+
+def _from_branch_fits(req: Request, p: Paths, prev: dict | None) -> None:
+    """A named start that would not be the one this run has is refused, not left out."""
+    if (name := req.from_branch) is None:
+        return
+    if req.mode != "write" or not req.worktree or req.worktree_base is not None:
+        raise ValueError("--from-branch needs a write run with --worktree and no --base")
+    if not prev:
+        return
+    if not worktree_repo(prev.get("cwd")):
+        raise ValueError("--from-branch cannot continue a run outside its isolated worktree")
+    from .autonomy import upstream_start
+    start = upstream_start(p, prev) or {}
+    if "unknown" not in start and (start.get("ref") not in (name, f"refs/heads/{name}", f"refs/remotes/{name}")
+                                   or req.branch_preview and req.branch_preview["base_sha"] != start["sha"]):
+        raise ValueError(f"--from-branch {name}: run {prev.get('run_id')}, which this goes on from, started somewhere else")
 
 
 @quota.reading_scope()
@@ -1967,10 +1986,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     stall_sec = stall_seconds(cfg)
 
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
-    if req.from_branch is not None and (req.mode != "write" or not req.worktree or req.worktree_base is not None):
-        raise ValueError("--from-branch needs a write run with --worktree and no --base")
-    if req.from_branch is not None and prev and not worktree_repo(prev.get("cwd")):
-        raise ValueError("--from-branch cannot continue a run outside its isolated worktree")
+    _from_branch_fits(req, p, prev)
     not_held = None
     if prev:
         if not req.handover:                 # another agent takes the job over: the one before need not be there
