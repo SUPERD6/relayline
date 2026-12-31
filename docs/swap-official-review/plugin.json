@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "relayline-agent-officialreview",
+  "version": "0.1.0",
+  "description": "Lets relayline ask Codex's own review command for its reviews.",
+  "extensions": {
+    "io.github.superd6.relayline": {
+      "requires": ">=0.8",
+      "agent": {
+        "name": "officialreview",
+        "label": "Codex's own review",
+        "vendor": "openai",
+        "command": "official-review",
+        "args": ["acp", "--offer", "gpt-6.3-astra"],
+        "permissions": { "read": ["--only-looks"], "write": ["--only-looks"] },
+        "login": "codex login",
+        "billing": "plan",
+        "repo_files": [".codex/config.toml", ".codex/hooks.json", ".codex/rules"],
+        "proof": { "level": "docs", "version": "0.180.0", "date": "2026-12-31" }
+      }
+    }
+  }
+}

@@ -153,8 +153,8 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
 
 ## Pull requests
 
-A pull request runs two cells (Windows 3.11, in five parts at once: `scripts/test_part.py`; Ubuntu 3.13); the full
-matrix runs after it lands on main. The
+A pull request runs two cells (Windows 3.11, in five parts at once, and Ubuntu 3.13, in two:
+`scripts/test_part.py`); the full matrix runs after it lands on main. The
 maintainer checks main's run (`gh run list --branch main --workflow tests -L 3`). A red main is fixed, or the pull
 request reverted, before anything else is merged. A change to platform-specific code (paths, processes, signals,
 worktrees, encodings) runs the full matrix before it is merged: `gh workflow run tests --ref <branch>`.

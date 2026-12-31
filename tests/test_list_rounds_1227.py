@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from _own_procs import written
 from test_list_judged import ASKS, ListEnv, wrote
 from test_nod import ROOT, wait_for
 
@@ -133,7 +134,7 @@ class TestRounds(ListEnv):
     def test_a_stop_while_the_check_runs_is_no_failed_check(self):
         i, run = self.checked(True, 1, ",,,,")
         try:
-            self.assertTrue(wait_for(lambda: (self.work / "pid").exists() and (self.work / "pid").read_text(), 60))
+            self.assertTrue(wait_for(lambda: written(self.work / "pid"), 60))
             self.ccx("stop", self.item(i)["live"])
         finally:
             run.wait(60)
@@ -190,7 +191,7 @@ class TestRounds(ListEnv):
         """ccx is killed while that check runs. -> the piece"""
         i, run = self.checked(yes, hang_at, says)
         try:
-            self.assertTrue(wait_for(lambda: (self.work / "pid").exists() and (self.work / "pid").read_text(), 60))
+            self.assertTrue(wait_for(lambda: written(self.work / "pid"), 60))
         finally:
             run.kill()
             run.wait()

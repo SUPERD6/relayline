@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, pictures, printed, remotemain, staging, wholejob
+from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, pictures, printed, remotemain, staging, wholejob, worktree_files
 from .assessment import assess, files_before, not_seen_to_run, not_verified, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
@@ -534,6 +534,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["commit_state"] = commit_note(cs.get("root") or record["cwd"], cs)
     if record.get("base_note"):                     # --worktree on a dirty project: its check ran on HEAD's code
         out["base"] = record["base_note"]
+    if missing := worktree_files.left_out(record.get("worktree_files")):
+        out["not_brought"] = missing
     if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
         out["subagent_tools"] = "told only"
     for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held",    # #1215, #1217, #1216: what this resume found

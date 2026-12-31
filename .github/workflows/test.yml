@@ -8,8 +8,9 @@ name: tests
 # was still going at 112. The same part of the same commit takes 60 minutes on one Windows machine and 100 on another,
 # so a part needs that much room. One of four took 112 again: the files were dealt by name, and it had a quarter more
 # work than the average part; they are now dealt by the time they take. macOS runs it in two: the whole took up to 108
-# by then (issue #2023). Every test job runs one pytest worker per core; the few tests marked `serial` run on their own
-# after that, in the same job. Each job prints how long every file took (`file seconds:`).
+# by then (issue #2023). So does Linux: the whole took up to 92, the longest job of a pull request once Windows had five
+# parts. Every test job runs one pytest worker per core; the few tests marked `serial` run on their own after that, in the
+# same job. Each job prints how long every file took (`file seconds:`).
 # Why: results come back in minutes and a PR, pushed several times, no longer queues for the few macOS runners a free
 # account gets at once. While the repository was private every minute was billed (macOS 10x, Windows 2x) and the full
 # matrix on every push used up the free minutes in October 2026; if it goes private again, this also keeps the bill
@@ -71,17 +72,17 @@ jobs:
             if [ "$found" = 1 ]; then  # 2: grep itself failed
               rust=false
             fi
-            echo 'test={"include":[{"os":"windows-latest","python":"3.11","part":"1/5"},{"os":"windows-latest","python":"3.11","part":"2/5"},{"os":"windows-latest","python":"3.11","part":"3/5"},{"os":"windows-latest","python":"3.11","part":"4/5"},{"os":"windows-latest","python":"3.11","part":"5/5"},{"os":"ubuntu-latest","python":"3.13","part":"1/1"}]}' >> "$GITHUB_OUTPUT"
+            echo 'test={"include":[{"os":"windows-latest","python":"3.11","part":"1/5"},{"os":"windows-latest","python":"3.11","part":"2/5"},{"os":"windows-latest","python":"3.11","part":"3/5"},{"os":"windows-latest","python":"3.11","part":"4/5"},{"os":"windows-latest","python":"3.11","part":"5/5"},{"os":"ubuntu-latest","python":"3.13","part":"1/2"},{"os":"ubuntu-latest","python":"3.13","part":"2/2"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest"]}' >> "$GITHUB_OUTPUT"
           else
-            echo 'test={"os":["ubuntu-latest"],"python":["3.11","3.12","3.13"],"part":["1/1"],"include":[{"os":"macos-latest","python":"3.11","part":"1/2"},{"os":"macos-latest","python":"3.11","part":"2/2"},{"os":"macos-latest","python":"3.12","part":"1/2"},{"os":"macos-latest","python":"3.12","part":"2/2"},{"os":"macos-latest","python":"3.13","part":"1/2"},{"os":"macos-latest","python":"3.13","part":"2/2"},{"os":"windows-latest","python":"3.11","part":"1/5"},{"os":"windows-latest","python":"3.11","part":"2/5"},{"os":"windows-latest","python":"3.11","part":"3/5"},{"os":"windows-latest","python":"3.11","part":"4/5"},{"os":"windows-latest","python":"3.11","part":"5/5"},{"os":"windows-latest","python":"3.12","part":"1/5"},{"os":"windows-latest","python":"3.12","part":"2/5"},{"os":"windows-latest","python":"3.12","part":"3/5"},{"os":"windows-latest","python":"3.12","part":"4/5"},{"os":"windows-latest","python":"3.12","part":"5/5"},{"os":"windows-latest","python":"3.13","part":"1/5"},{"os":"windows-latest","python":"3.13","part":"2/5"},{"os":"windows-latest","python":"3.13","part":"3/5"},{"os":"windows-latest","python":"3.13","part":"4/5"},{"os":"windows-latest","python":"3.13","part":"5/5"}]}' >> "$GITHUB_OUTPUT"
+            echo 'test={"os":["ubuntu-latest"],"python":["3.11","3.12","3.13"],"part":["1/2","2/2"],"include":[{"os":"macos-latest","python":"3.11","part":"1/2"},{"os":"macos-latest","python":"3.11","part":"2/2"},{"os":"macos-latest","python":"3.12","part":"1/2"},{"os":"macos-latest","python":"3.12","part":"2/2"},{"os":"macos-latest","python":"3.13","part":"1/2"},{"os":"macos-latest","python":"3.13","part":"2/2"},{"os":"windows-latest","python":"3.11","part":"1/5"},{"os":"windows-latest","python":"3.11","part":"2/5"},{"os":"windows-latest","python":"3.11","part":"3/5"},{"os":"windows-latest","python":"3.11","part":"4/5"},{"os":"windows-latest","python":"3.11","part":"5/5"},{"os":"windows-latest","python":"3.12","part":"1/5"},{"os":"windows-latest","python":"3.12","part":"2/5"},{"os":"windows-latest","python":"3.12","part":"3/5"},{"os":"windows-latest","python":"3.12","part":"4/5"},{"os":"windows-latest","python":"3.12","part":"5/5"},{"os":"windows-latest","python":"3.13","part":"1/5"},{"os":"windows-latest","python":"3.13","part":"2/5"},{"os":"windows-latest","python":"3.13","part":"3/5"},{"os":"windows-latest","python":"3.13","part":"4/5"},{"os":"windows-latest","python":"3.13","part":"5/5"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest","windows-latest","macos-latest"]}' >> "$GITHUB_OUTPUT"
           fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
 
   test:
     needs: plan
-    name: test (${{ matrix.os }}, ${{ matrix.python }}${{ matrix.part != '1/1' && format(', part {0}', matrix.part) || '' }})
+    name: test (${{ matrix.os }}, ${{ matrix.python }}, part ${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.test) }}

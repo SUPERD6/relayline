@@ -329,6 +329,12 @@ def test_a_linked_folder_is_not_taken_on_trust(repo, tmp_path):
     assert "link to another folder" in repofiles.why_not("antigravity", repo, "read").why
 
 
+def test_only_considering_an_agent_asks_the_person_nothing(repo):
+    write(repo, ".agents/hooks.json", HOOKS)
+    assert repofiles.why_not("antigravity", repo, "read", note=False).cause == "look_repo" and not holds.holds("antigravity")
+    assert repofiles.why_not("antigravity", repo, "read") and holds.holds("antigravity")
+
+
 def test_asking_twice_is_one_question(repo, monkeypatch):
     write(repo, ".agents/hooks.json", HOOKS)
     for _ in range(2):
