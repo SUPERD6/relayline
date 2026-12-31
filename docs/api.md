@@ -1147,7 +1147,7 @@ Why a call was turned down; nothing happened, except with `unsure`. Words may be
 | `cannot` | it cannot be done as things are, `say` has why: the files were changed since, there is no copy, ... |
 | `busy` | another change is under way: try again soon |
 | `secret` | the text holds what looks like a key; it was not kept and not sent on |
-| `unreadable` | a record cannot be read |
+| `unreadable` | a record cannot be read, or a job that was just sent has none yet: `say` tells which |
 | `unsure` | it may have happened: send the same request_id again to hear |
 | `not_built` | described here, not built yet |
 

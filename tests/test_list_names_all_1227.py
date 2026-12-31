@@ -326,7 +326,8 @@ def test_background_log_does_not_prove_launch_or_project(start, monkeypatch, sou
         assert not card["incomplete"] and [r["run_id"] for r in card["items"]] == expected
         assert "private body" not in json.dumps(card)
     assert not overview(p, other, monkeypatch)["unreadable_lines"]
-    assert not api(p, monkeypatch).look({"only": ["jobs"]}, apiread.Caller("ai", "codex", other)).get("unread")
+    elsewhere = api(p, monkeypatch).look({"only": ["jobs"]}, apiread.Caller("ai", "codex", other))
+    assert "unread" not in elsewhere and "starting" not in elsewhere
 
 
 @pytest.mark.parametrize("label,visible", [("way:plan", True), ("discuss:plan", True), ("review:plan", False)])

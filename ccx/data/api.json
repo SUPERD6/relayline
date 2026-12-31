@@ -307,7 +307,7 @@
     "cannot": {"en": "it cannot be done as things are, `say` has why: the files were changed since, there is no copy, ...", "zh": "照现在的情况办不了，原因在 say 里：文件后来又改过、没存过副本等等"},
     "busy": {"en": "another change is under way: try again soon", "zh": "正有别的改动，过一会儿再试"},
     "secret": {"en": "the text holds what looks like a key; it was not kept and not sent on", "zh": "里面像是有密钥，没存也没往外传"},
-    "unreadable": {"en": "a record cannot be read", "zh": "记录读不出来"},
+    "unreadable": {"en": "a record cannot be read, or a job that was just sent has none yet: `say` tells which", "zh": "记录读不出来，或者刚派出去的活还没有记录，看 `say`"},
     "unsure": {"en": "it may have happened: send the same request_id again to hear", "zh": "说不准办没办成，拿同一个 request_id 再发一次就知道"},
     "not_built": {"en": "described here, not built yet", "zh": "写好了格式，还没做出来"}
    }
