@@ -46,11 +46,13 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   `package.json`, `Cargo.toml` or a `Makefile`, and one folder down). The plan shows it word for word, with what it runs and where it was found. Click
   *Always use this one* once, and ccx runs it after every job that is started here in that project; the result names it. You can pick another one, write
   your own, or stop it for new jobs. When what it runs has changed (the script in `package.json`, the `Makefile`), ccx does not run it until you
-  have looked and clicked again. Finding none is said as that: there may be one that ccx does not recognise, such as a script of your own.
+  have looked and clicked again. ccx follows the scripts of `package.json` and their like, the targets of a `Makefile`, and script files that are run,
+  through one another. It does not follow what a Python or Node program starts in turn, nor the settings of a test tool. Finding none is said as that: there may be one that ccx does not recognise, such as a script of your own.
   A command that you did not click is never run by this page. An AI that ccx sent, or a page that an AI opened, gets no button, and a
-  job cannot change the command it is tested with. What is clicked is kept in `tests.json` in ccx's own folder, not in the project: an AI with your
+  job cannot change the command it is tested with. What is clicked is kept in ccx's own folder (`state/project-tests`), not in the project: an AI with your
   rights on this computer could write there, as with every yes that ccx keeps, so each plan shows the command. The tests themselves belong to the
-  project, and a job may change them. A job done in a copy of the project has no `.venv` or `node_modules` there, so a command that needs one fails and says so.
+  project, and a job may change them. A job done in a copy of the project has no `.venv` or `node_modules` there, so a command that needs one fails and says so;
+  and a change of yours that is not committed is missing there: when it is in one of those scripts, the command is not run, and the page says why.
   Without a command nothing is tested, and
   a change is reviewed even when it is small, up to 20 such reviews a day (`[review] weak_daily`), unless you say "no review".
 - **Files:** paste a screenshot, drop files on the page or pick them, 20 MB each and 100 MB together. When the job starts they are put into `.ccx/attached/` of its

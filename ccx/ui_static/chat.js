@@ -243,7 +243,7 @@
     busy = true; draw();
     try {
       if (first && !p.wish.tell_first) {
-        const same = x => JSON.stringify([x.plan?.by, x.plan?.same_as, x.project]);
+        const same = x => JSON.stringify([x.plan?.by, x.plan?.same_as, x.project, x.plan?.tests?.state, x.plan?.tests?.cmd, x.plan?.tests?.means]);
         const next = await call("plan", {text: sent.text, project: p.project, wish: {...p.wish, tell_first: true}, attached: sent.attached, ...flag(sent.text)});
         if (mine !== seq) throw fail("changed");        // nothing was started: it is said below
         answer = next;
@@ -288,16 +288,18 @@
     if (busy || !answer?.plan?.tests?.ask) return;
     try { if (await act("answer", {need: answer.plan.tests.ask.id, ...more})) Object.assign(test, {open: false, text: ""}); }
     catch { return toast(t("e_secret")); }
-    if (answer?.plan) replan(answer.wish);   // what was shown, was shown without it
+    if (answer?.plan) await replan(answer.wish);   // what was shown, was shown without it
+    if (document.activeElement === document.body) testFocus("testmore", "testuse", "testown", "start");
   }
-  function testBox(x) {
+  const testFocus = (...names) => names.map(f => document.querySelector(`#reply [data-f=${f}]`)).find(Boolean)?.focus({preventScroll: true});
+  function testBox(x, first) {
     if (!x) return null;
     const ask = x.ask, set = x.state === "agreed", none = x.state === "none", rest = (ask?.options || []).slice(set || none ? 0 : 1), wide = test.open || none;
     const own = wide && ask && h("input", {type: "text", "data-f": "testown", "aria-label": t("test_own"), placeholder: t("test_own"), maxlength: 400, value: test.text, spellcheck: "false", autocomplete: "off", oninput: () => { test.text = own.value; },
       onkeydown: e => { if (e.key === "Escape" && test.open) { e.preventDefault(); e.stopPropagation(); more(); } else if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); use(); } }});
-    const use = () => own.value.trim() ? testWith({say: own.value.trim()}) : own.focus(), more = () => { test.open = !test.open; draw(); };
-    return h("div.test", {"data-f": "test", class: x.state === "changed" ? "warm" : ""}, h("p", set ? t("test_will") : ask?.ask || t(none ? "test_none" : "test_not_yet"), set && [zh() ? "" : " ", h("code", x.cmd)]), !set && x.cmd && h("p", h("code", x.cmd)),
-      x.means && h("p.small", t("test_means"), h("span.means", x.means)), !set && x.where && h("p.small", t("test_where", {f: x.where})), !ask && !set && h("p.small", t("test_yours")),
+    const use = () => own.value.trim() ? testWith({say: own.value.trim()}) : own.focus(), more = () => { test.open = !test.open; draw(); testFocus(test.open ? "testown" : "testmore"); };
+    return h("div.test", {"data-f": "test", class: x.state === "changed" ? "warm" : ""}, h("p", set ? t(first ? "test_will_later" : "test_will") : ask?.ask || t(none ? "test_none" : "test_not_yet"), set && [zh() ? "" : " ", h("code", x.cmd)]), !set && x.cmd && h("p", h("code", x.cmd)),
+      x.means && h("p.small", t("test_means"), h("span.means", x.means)), x.files?.length > 0 && h("p.small", t("test_files", {f: x.files.join(zh() ? "、" : ", ")})), !set && x.where && h("p.small", t("test_where", {f: x.where})), !ask && !set && h("p.small", t("test_yours")),
       ask && h("div.acts", !set && !none && h("button", {"data-f": "testuse", "data-busy": "", onclick: () => testWith({option: ask.options[0].key})}, t(x.state === "changed" ? "test_again" : "test_use")),
         !none && h("button.quiet", {"data-f": "testmore", "aria-expanded": String(test.open), onclick: more}, t(test.open ? "cancel" : "test_other"))),
       wide && ask && h("div.opts", rest.map((o, i) => h("button", {"data-f": "test" + i, "data-busy": "", onclick: () => testWith({option: o.key})}, o.say)), h("div.own", own, h("button", {"data-f": "testsave", "data-busy": "", onclick: use}, t("test_save")))));
@@ -312,7 +314,7 @@
         rev ? [rev[0], who(p.reviewer, "change_rev", "reviewer"), rev[1]] : reads ? "" : word("rev_none_", p.why_review), sp,
         touch[0], touch.length > 1 && [h("b", p.project.name), touch[1]], !reads && p.why_review !== "no_check" && [sp, p.tests ? p.tests.state !== "agreed" && t("no_test_" + p.tests.state) : t(p.check ? "will_test" : "no_test")]),
       also.length > 0 && h("p.small", also.join(zh() ? "；" : "; ") + (zh() ? "。" : ".")), h("p.small", costs(p), p.cost?.unpriced > 0 && " " + t("unpriced", {n: p.cost.unpriced})),
-      p.notes.filter(n => !["no_undo", "cost_unknown"].includes(n)).map(n => h("p.note", has("n_" + n) ? t("n_" + n) : n)), testBox(p.tests),
+      p.notes.filter(n => !["no_undo", "cost_unknown"].includes(n)).map(n => h("p.note", has("n_" + n) ? t("n_" + n) : n)), testBox(p.tests, first),
       h("div.acts", twice && h("button.primary", {"data-f": "same", onclick: () => show(twice)}, t("see_same")),
         h("button", {class: twice ? "" : "primary", "data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(twice ? "once_more" : first ? "tell_first" : "start")),
         !w.tell_first && !reads && !twice && h("button", {"data-f": "first", "data-busy": "", onclick: () => busy || start(true)}, t("tell_first")),

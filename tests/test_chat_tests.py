@@ -14,6 +14,7 @@ from ccx import joblimits, own_files, testcmd
 from ccx.api import Caller
 from ccx.config import Paths
 from test_api_starts import LINE, ME, Calls
+from test_api_writes import HANGS, writes
 
 WISH = {"task": "fix the pager in list.py", "to": {"agent": "codex"}, "no_review": True}
 CMD = "python -m unittest discover -s tests"
@@ -137,8 +138,10 @@ class TestTheClick(WithTests):
 
     def test_a_file_that_cannot_be_read_is_not_nothing(self):
         self.click(self.plan()["tests"])
-        testcmd.store(self.p).write_text("{", encoding="utf-8")
-        self.assertIn("tests.json", self.no("cannot", "plan", wish=WISH, lang="zh"))
+        row = self.do(self.plan())
+        testcmd.store(self.p, self.work).write_text("{", encoding="utf-8")
+        self.assertIn(testcmd.NAME, self.no("cannot", "plan", wish=WISH, lang="zh"))
+        self.ask("accept", job=row["id"], ok=True, seen=row["rev"], request_id="a")              # what needs no command goes on
 
 
 class TestItChanged(WithTests):
@@ -186,7 +189,45 @@ class TestItChanged(WithTests):
             self.assertEqual(self.ended(row["id"])["check"], "broken")
             self.click(self.ask("plan", wish=WISH)["plan"]["tests"])               # and with a new click it is tested with that
             self.ask("go_on", job=row["id"], seen=self.ended(row["id"])["rev"], say="and the middle", request_id="g3")
-            self.assertNotEqual(self.ended(row["id"])["check"], "broken")
+            row = self.ended(row["id"])
+            self.assertEqual(self.shown(row)["check_ran"], "npm test")
+            self.assertIn(row["check"], ("passed", "failed", "unclear", "unconfirmed"))          # by whether npm is on this machine
+
+    def test_a_command_that_was_changed_on_the_way_is_not_run(self):
+        """`--check` swaps the name of a missing test file for one that is there: that is not what was clicked."""
+        put(self.work, tests__test_x_a_dot_py=RAN)
+        self.commit()
+        self.ask("answer", need=self.plan()["tests"]["ask"]["id"], say="python -m unittest tests/test_x.py", request_id="own")
+        row = self.do(self.plan())
+        self.assertEqual((row["check"], self.times_run()), ("broken", 0))
+
+    def test_what_was_merged_is_not_tested_with_what_nobody_clicked(self):
+        """`ccx q accept` tests what it merged: with the clicked command, where that still does the same there."""
+        self.click(self.plan()["tests"])
+        subprocess.run(["git", "switch", "-qc", "work"], cwd=self.work, check=True)
+        with writes(**HANGS):                                                     # in the folder, so the next one works in a copy
+            first = self.ask("start", plan=self.plan()["id"], request_id="h")["done"]["job"]["id"]
+        mine = "require('fs').appendFileSync('" + (self.work.parent / "ran.txt").as_posix() + "','x');console.log('1 passed in 0.1s')"
+        row = self.do(self.plan(task="write the script"), FAKE_WRITE="package.json=" + json.dumps({"scripts": {"test": f'node -e "{mine}"'}}))
+        self.assertEqual((row["check"], row["in_folder"]), ("broken", "no"))
+        self.ask("stop", job=first, request_id="free")
+        self.ended(first)
+        self.ccx("verify", row["id"], "--ok", "1")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True).stdout
+        said = self.ccx("q", "accept", row["id"], "--cwd", str(self.work))
+        self.assertIn("agreed to", said.stdout)
+        self.assertFalse((self.work.parent / "ran.txt").exists())
+        self.assertEqual(subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True).stdout, head)
+        said = self.ccx("q", "accept", row["id"], "--cwd", str(self.work), "--check", "git --version")          # another one, given by hand
+        self.assertTrue(json.loads(said.stdout).get("accepted"), said.stdout)
+
+    def test_the_same_command_typed_when_another_goes_on_is_still_the_clicked_one(self):
+        self.click(self.plan()["tests"])
+        self.do(self.plan(), FAKE_WRITE="package.json=" + json.dumps({"scripts": {"test": "node -e \"require('fs').writeFileSync('ran.txt','x')\""}}))
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "list.py=x = 2\n"}):
+            r = self.ccx("resume", self.runs()[-1], "go on", "--check", "npm test")
+        self.assertIn("not run", r.stdout)
+        self.assertEqual(self.times_run(), 0)
 
 
 class TestGoingOn(WithTests):
@@ -220,10 +261,27 @@ class TestGoingOn(WithTests):
         self.assertEqual(self.runs(), [])
 
 
-def test_only_the_person_s_own_click_writes_the_file(tmp_path):
-    p = Paths(tmp_path)
-    assert testcmd.store(p) in own_files.fixed(p)
-    assert {"check", "check_cmd", "check_means"} <= set(joblimits.WISHES)
+def test_a_click_while_a_check_runs_is_said_and_spoils_nothing(tmp_path):
+    p, a, b = Paths(tmp_path / "hub"), tmp_path / "a", tmp_path / "b"
+    p.state.mkdir(parents=True)
+    testcmd.agree(p, a, "pytest", "m")
+    before = own_files.look(p)
+    assert own_files.compare(p, before) == ([], [])
+    testcmd.agree(p, b, "npm test", "m")                                       # another project, each in a file of its own
+    assert own_files.compare(p, before) == ([], [testcmd.NAME])
+    assert own_files.TESTS == testcmd.NAME and {"check", "check_cmd", "check_means"} <= set(joblimits.WISHES)
+    testcmd.store(p, a).write_text("{", encoding="utf-8")
+    assert testcmd.clicked(p, b)["cmd"] == "npm test"
+    testcmd.forget(p, a)
+    assert testcmd.clicked(p, a) is None
+
+
+def test_a_part_of_a_repository_is_another_folder_in_a_copy(tmp_path):
+    """The copy is of the whole repository, and the command would run at its top."""
+    (tmp_path / "one/.git").mkdir(parents=True), (tmp_path / "one/web").mkdir()
+    was = {"job_limits": {"check_cmd": "pytest", "check_means": testcmd.means("pytest", tmp_path / "one/web")[0]}}
+    (tmp_path / "copy").mkdir(), (tmp_path / "copy/.git").write_text("gitdir: x")
+    assert testcmd.refused(was, "pytest", tmp_path / "copy")["not_agreed"] and not testcmd.refused(was, "pytest", tmp_path / "one/web")
 
 
 def found(root):
@@ -271,19 +329,56 @@ def test_the_build_files_say_it(tmp_path, files, cmds):
     assert found(tmp_path) == cmds
 
 
-@pytest.mark.parametrize("cmd, file, before, after, same", [
-    ("npm test", "package.json", {"scripts": {"test": "npm run unit", "unit": "jest"}}, {"scripts": {"test": "npm run unit", "unit": "true"}}, False),
-    ("npm test", "package.json", {"scripts": {"test": "run-s t:*", "t:a": "jest"}}, {"scripts": {"test": "run-s t:*", "t:a": "true"}}, False),
-    ("npm test", "package.json", {"scripts": {"test": "jest"}}, {"scripts": {"test": "jest"}, "name": "x"}, True),
-    ("npm test -w web", "web/package.json", {"scripts": {"test": "jest"}}, {"scripts": {"test": "true"}}, False),
-    ("npm --prefix web test", "web/package.json", {"scripts": {"test": "jest"}}, {"scripts": {"test": "true"}}, False),
-    ("cd web && npm test", "web/package.json", {"scripts": {"test": "jest"}}, {"scripts": {"test": "true"}}, False),
-    ("make test", "Makefile", "test:\n\tpytest\n", "test:\n\ttrue\n", False), ("make test", "Makefile", "test:\n\tpytest\n", "test:\r\n\tpytest\r\n", True),
-    ("bash tools/check.sh", "tools/check.sh", "pytest", "true", False), ("tox", "tox.ini", "[testenv]\n", "[testenv]\ncommands=true\n", False),
-    ("python -m pytest -q", "tests/test_a.py", "a", "b", True)])
-def test_what_stands_behind_a_command(tmp_path, cmd, file, before, after, same):
-    name = file.replace("/", "__").replace(".", "_dot_")
-    put(tmp_path, **{name: before})
-    was = testcmd.means(cmd, tmp_path)[0]
-    put(tmp_path, **{name: after})
-    assert (testcmd.means(cmd, tmp_path)[0] == was) is same
+T = {"scripts": {"test": "true"}}
+@pytest.mark.parametrize("cmd, files, name, after, same", [
+    ("npm test", {"package.json": {"scripts": {"test": "npm run unit", "unit": "jest"}}}, "package.json", {"scripts": {"test": "npm run unit", "unit": "true"}}, False),
+    ("npm test", {"package.json": {"scripts": {"test": "run-s t:*", "t:a": "jest"}}}, "package.json", {"scripts": {"test": "run-s t:*", "t:a": "true"}}, False),
+    ("npm test", {"package.json": {"scripts": {"test": "concurrently 'npm:a' 'make b'", "a": "x"}}, "Makefile": "b:\n\tpytest\n"}, "Makefile", "b:\n\ttrue\n", False),
+    ("npm test", {"package.json": {"scripts": {"test": "jest"}}}, "package.json", {"scripts": {"test": "jest"}, "name": "x"}, True),
+    ("npm test", {"package.json": {"scripts": {"test": "make check"}}, "Makefile": "check:\n\tpytest\n"}, "Makefile", "check:\n\ttrue\n", False),
+    ("npm test", {"package.json": {"scripts": {"test": "cd web && npm test"}}, "web/package.json": {"scripts": {"test": "jest"}}}, "web/package.json", T, False),
+    ("npm test", {"package.json": {"scripts": {"test": "npm --prefix=web test"}}, "web/package.json": {"scripts": {"test": "jest"}}}, "web/package.json", T, False),
+    ("npm test", {"package.json": {"scripts": {"test": "bash scripts/test.sh"}}, "scripts/test.sh": "jest"}, "scripts/test.sh", "true", False),
+    ("npm test -w web", {"web/package.json": {"scripts": {"test": "jest"}}}, "web/package.json", T, False),
+    ("npm --prefix web test", {"web/package.json": {"scripts": {"test": "jest"}}}, "web/package.json", T, False),
+    ("cd web && npm test", {"web/package.json": {"scripts": {"test": "jest"}}}, "web/package.json", T, False),
+    ("cd /d web && npm test", {"web/package.json": {"scripts": {"test": "jest"}}}, "web/package.json", T, False),
+    ("bun test", {"package.json": {"scripts": {"test": "jest"}}}, "package.json", T, True),
+    ("make test", {"Makefile": "test:\n\tpytest\n"}, "Makefile", "test:\n\ttrue\n", False), ("make test", {"Makefile": "test:\n\tpytest\n"}, "Makefile", "test:\r\n\tpytest\r\n", True),
+    ("make test", {"Makefile": "include x.mk\ntest: unit\n", "x.mk": "unit:\n\tpytest\n"}, "x.mk", "unit:\n\ttrue\n", False),
+    ("make test", {"Makefile": "test: unit\nunit:\n\t@$(MAKE) -C sub all\n", "sub/Makefile": "all:\n\tpytest\n"}, "sub/Makefile", "all:\n\ttrue\n", False),
+    ("make test", {"Makefile": "test:\n\tcc src/main.c\n", "src/main.c": "a"}, "src/main.c", "b", True),
+    ("bash tools/check.sh", {"tools/check.sh": "pytest"}, "tools/check.sh", "true", False), ("bash tests/run.sh", {"tests/run.sh": "pytest"}, "tests/run.sh", "true", False),
+    ("bash tests/run.sh", {"tests/run.sh": "#!/bin/sh\nif true; then\n  ./bin/check\nfi\n", "bin/check": "a"}, "bin/check", "b", False),
+    ("./run-tests", {"run-tests": "pytest"}, "run-tests", "true", False), ("CI=1 ./gradlew test", {"gradlew": "a"}, "gradlew", "b", False),
+    ("sh -c './run-tests -v'", {"run-tests": "pytest"}, "run-tests", "true", False),
+    ("python tests/run.py", {"tests/run.py": "a"}, "tests/run.py", "b", False), ("python -m tests.run", {"tests/run.py": "a"}, "tests/run.py", "b", False),
+    ("python tests/test_a.py", {"tests/test_a.py": "a"}, "tests/test_a.py", "b", True), ("python -m pytest -q", {"tests/test_a.py": "a"}, "tests/test_a.py", "b", True),
+    ("node --test a.test.js", {"a.test.js": "a"}, "a.test.js", "b", True), (".venv/bin/python -m pytest", {".venv/bin/python": "a"}, ".venv/bin/python", "b", True),
+    ("composer test", {"composer.json": {"scripts": {"test": ["phpunit"]}}}, "composer.json", {"scripts": {"test": ["true"]}}, False),
+    ("deno task test", {"deno.json": {"tasks": {"test": "deno test"}}}, "deno.json", {"tasks": {"test": "true"}}, False),
+    ("pdm run test", {"pyproject.toml": "[tool.pdm.scripts]\ntest = 'pytest'\n"}, "pyproject.toml", "[tool.pdm.scripts]\ntest = {cmd = 'true'}\n", False),
+    ("pdm run test", {"pyproject.toml": "[tool.pdm.scripts]\ntest = 'pytest'\n"}, "pyproject.toml", "[project]\nname='x'\n[tool.pdm.scripts]\ntest = 'pytest'\n", True),
+    ("pixi run test", {"pixi.toml": "[tasks]\ntest = 'bash t.sh'\n", "t.sh": "a"}, "t.sh", "b", False),
+    ("tox", {"tox.ini": "[testenv]\n"}, "tox.ini", "[testenv]\ncommands=true\n", False)])
+def test_what_stands_behind_a_command(tmp_path, cmd, files, name, after, same):
+    def write(files):
+        for n, text in files.items():
+            put(tmp_path, **{n.replace("/", "__").replace(".", "_dot_"): text})
+    write(files)
+    was = testcmd.means(cmd, tmp_path)
+    write({name: after})
+    assert (testcmd.means(cmd, tmp_path)[0] == was[0]) is same
+
+
+def test_all_that_counts_is_shown(tmp_path):
+    put(tmp_path, package_dot_json={"scripts": {"test": "make check \u202e#x\u3164", "posttest": "x" * 7000}}, Makefile="check: unit\n\nunit:\n\tbash tests/run.sh\n", tests__run_dot_sh="pytest\n")
+    _, shown, files = testcmd.means("npm test", tmp_path)
+    assert "make check \\u202e#x\\u3164" in shown and "unit:\n    bash tests/run.sh" in shown and shown.endswith(")") and "(+" in shown[-9:]
+    assert files == ["tests/run.sh"]
+    assert testcmd.means("make -f other.mk", tmp_path)[2] == []
+
+
+def test_scripts_that_start_each_other_come_to_an_end(tmp_path):
+    put(tmp_path, package_dot_json={"scripts": {"test": "npm run a", "a": "npm test && make x"}}, Makefile="x: y\n\tnpm test\ny: x\n", a_dot_sh="bash a.sh")
+    assert testcmd.means("npm test && bash a.sh", tmp_path)[2] == ["a.sh"]

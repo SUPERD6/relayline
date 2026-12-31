@@ -14,7 +14,7 @@ from .config import Paths, user_config_file
 from .holds import FOLDERS
 from .runroot import queue_piece
 
-TYPED, LOOKED, STOPPED = "typed-checks", "looked", "dispatch-stopped.json"
+TYPED, LOOKED, TESTS, STOPPED = "typed-checks", "looked", "project-tests", "dispatch-stopped.json"          # TESTS: testcmd.NAME
 QUEUES = "queues"                       # queuecopy.folder: the queue lines ccx wrote
 FIELDS = ("own_files_changed", "own_files_longer")
 
@@ -22,7 +22,7 @@ FIELDS = ("own_files_changed", "own_files_longer")
 def fixed(p: Paths) -> list[Path]:
     """Files only a person's own command writes: where the hub is, its settings, and what each project allows."""
     return [user_config_file(), p.settings, p.user_tiers, p.state / "layout.toml", p.state / "autonomy.json",
-            p.state / "walk.json", p.state / "tests.json", p.state / "modules.json"]
+            p.state / "walk.json", p.state / "modules.json"]
 
 
 def growing(p: Paths) -> list[Path]:
@@ -96,11 +96,11 @@ def _holds(p: Paths) -> dict[Path, str]:
 
 def look(p: Paths) -> dict:
     lists = {f: _read(f) for f in growing(p)}
-    folders = [p.state / x for x in (*FOLDERS, TYPED, LOOKED, QUEUES)]
+    folders = [p.state / x for x in (*FOLDERS, TYPED, LOOKED, TESTS, QUEUES)]
     return {"fixed": {f: _digest(_read(f)) for f in fixed(p)},
             "growing": {f: _whole(x) for f, x in lists.items()}, "queues": _queues(p),
             "begun": _digest(_read(p.state / QUEUES / "begun.json")),
-            "holds": _holds(p), "stopped": (p.state / STOPPED).exists(),
+            "tests": {n: _digest(_read(f)) for n, f in _files(p.state / TESTS).items()}, "holds": _holds(p), "stopped": (p.state / STOPPED).exists(),
             **{x: set(_files(p.state / x)) for x in (TYPED, LOOKED)},
             # a link in place of one of them, with the same in it
             "real": {f: os.path.realpath(f) for f in (*fixed(p), *lists, *folders)}}
@@ -142,6 +142,8 @@ def compare(p: Paths, before: dict) -> tuple[list[str], list[str]]:
     if before[TYPED] - now[TYPED]:
         changed.append(p.state / TYPED)
     longer += [x for x in (TYPED, LOOKED) if now[x] - before[x]]
+    if any(before["tests"].get(n) != x for n, x in now["tests"].items()):          # a click for another job, at the page, while this one is tested
+        longer.append(TESTS)
     return list(dict.fromkeys(map(str, changed))), longer
 
 

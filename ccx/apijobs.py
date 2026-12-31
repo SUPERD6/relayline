@@ -775,7 +775,7 @@ class Facts:
             self.told(rec["error"]) if self.state != "interrupted" or not str(rec["error"]).startswith(recover.BROKE_OFF) else self._broke_off(str(rec["error"])))
         return kept({
             "asked": self.asked(), "said": clean(res.get("summary")), "problem": problem, "heed": self.heed() or None, "why_review": self.why_review(), "files": files,
-            "files_from": source, "check_ran": clean(_dict(self.of.get("check")).get("cmd")), "reached": self.reached, "findings": self.findings(),
+            "files_from": source, "check_ran": clean(None if (ran := _dict(self.of.get("check"))).get("not_agreed") else ran.get("cmd")), "reached": self.reached, "findings": self.findings(),
             "review_gap": review_gap(self.of) if self.began and not self.running else None,
             "acceptance_hint": leadview.acceptance_hint(self.of) if self.began and not self.running else None,
             "reviewer_said": clean(review_of(self.of).get("summary")), "views": self.views() or None, "steps": self.steps() or None,

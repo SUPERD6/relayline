@@ -54,7 +54,10 @@
     "tests": {
      "state": "found",
      "cmd": "npm test",
-     "means": "test: jest --ci",
+     "means": "test: bash scripts/ci.sh",
+     "files": [
+      "scripts/ci.sh"
+     ],
      "where": "package.json",
      "ask": {
       "id": "tests-p-3f9a12",
@@ -63,11 +66,11 @@
       "options": [
        {
         "key": "t-5be1c0a97d24",
-        "say": "npm test  (test: jest --ci)"
+        "say": "npm test\ntest: bash scripts/ci.sh\nscripts/ci.sh"
        },
        {
         "key": "t-91aa03cf7e10",
-        "say": "make test  (test: pytest -q)"
+        "say": "make test\ntest:\n    bash scripts/test.sh\nscripts/test.sh"
        }
       ],
       "in_words": true

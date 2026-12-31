@@ -110,7 +110,7 @@ def go_on(p, req, prev: dict, model_of: Callable[[str], str] | None = None) -> N
             now.pop("no_review", None)
         elif req.review == "off":
             now["no_review"] = True
-        if req.check:                                     # the one named at the page is not asked for any more
+        if req.check and not (now.get("check_means") and req.check == now.get("check_cmd")):          # the one named at the page is not asked for any more
             now.pop("check", None), now.pop("check_cmd", None), now.pop("check_means", None)
     by = now.get("reviewer") or {}
     if by.get("agent") in barred:

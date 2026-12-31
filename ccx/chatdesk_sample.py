@@ -505,7 +505,7 @@ class Sample:
         say = {"agreed": _w("以后都用这条测试命令。要换，就选一条或自己写一条。", "This command tests every job from here on. To change it, pick one or write your own."),
                "found": _w("找到了这个项目的测试命令。点一次，以后在这里派的活做完都会跑它；没点之前不跑。", "This looks like the command that tests the project. Click it once and every job from here is tested with it; until then it is not run."),
                "none": _w("没找到这个项目的测试命令（不等于没有）。知道的话，自己写一条。", "No command that tests this project was found, which does not mean there is none. If you know it, write it here.")}[state]
-        options = [{"key": "found", "say": found + (f"  ({means})" if means else "")}] if found and found != cmd else []
+        options = [{"key": "found", "say": found + (f"\n{means}" if means else "")}] if found and found != cmd else []
         return {"state": state, "cmd": cmd or found, "means": means if (cmd or found) == found else None, "where": where if not cmd else None,
                 "ask": {"id": "tests-" + project, "kind": "tests", "ask": say, "in_words": True, "options": [*options, *([{"key": "off", "say": _w("不再跑测试", "Run no tests any more")}] if cmd else [])]}}
 

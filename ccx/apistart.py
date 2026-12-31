@@ -19,6 +19,7 @@ from .agents import NAMES, find_bin, vendor
 from .apijobs import Facts, clean, kept, line, state_word, told, when, worker
 from .apiread import DAMAGED, Caller, Reads, Refused
 from .lang import Keyed, current, say
+from .printed import in_a_window
 from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
 from .folders import in_git
 from .gitpaths import worktree_repo
@@ -143,7 +144,10 @@ class Plans:
         if caller.kind == "ai":                            # an AI's jobs come from its own connection (ccx/mcp_jobs.py)
             raise Refused("not_built", say("api_not_built", self.p))
         # Pages and the API have no connection-specific amount. Jobs reads the setting when it starts.
-        was = self.tests(root)
+        try:
+            was = self.tests(root)
+        except Refused:                                    # said where the command is asked for: this may be a job that needs none
+            was = None
         checks = self.checks | ({testcmd.NAME: was["check_cmd"]} if was else {})
         if self.starts.get(root, (None,))[0] != checks:
             self.starts[root] = checks, in_folder(self.p, root, checks)
@@ -164,8 +168,8 @@ class Plans:
         first = got["pick"][0] if got["pick"] else {}
 
         def text(x):
-            return line(x["cmd"] + (f"  ({x['shown']})" if x["shown"] else ""), 300)
-        out = {"state": got["state"], "cmd": clean(first.get("cmd")), "means": clean(first.get("shown")), "where": clean(first.get("where"))}
+            return clean("\n".join([in_a_window(x["cmd"]), *filter(None, [x["shown"], ", ".join(x["files"])])]))
+        out = {"state": got["state"], "cmd": clean(in_a_window(first.get("cmd") or "")) or None, "means": clean(first.get("shown")), "files": first.get("files") or None, "where": clean(first.get("where"))}
         if self.is_person(caller):
             options = [{"key": x["key"], "say": text(x)} for x in got["pick"][got["state"] == "agreed":]]
             if got["state"] in ("agreed", "changed"):

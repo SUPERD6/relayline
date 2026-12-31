@@ -649,6 +649,7 @@ ccx 认识的一个项目。
 | `state` | `word:tests` | 到哪一步 |
 | `cmd` | `text`, 可能没有 | 命令原文 |
 | `means` | `text`, 可能没有 | 这条命令背后写的是什么：package.json 里的脚本、Makefile 里的那几行 |
+| `files` | `list:text`, 可能没有 | 整个文件都算的那些，比如它跑的脚本：哪个变了，都要再点一次 |
 | `where` | `text`, 可能没有 | 在哪个文件里找到的 |
 | `ask` | `need`, 可能没有 | 点一条或自己写一条，用 answer 回，再调一次 plan。它不进清单。没有这一项：在这里分不清是本人还是 AI |
 
