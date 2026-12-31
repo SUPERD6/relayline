@@ -245,7 +245,7 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
         raise Refused(f"none of the AI tools ccx can connect is installed here ({', '.join(clients())})"
                       + "".join(f"; {x}" for x in wrong))
     room, plan = room_of(project), Changes(apply=apply)
-    plan.warnings += [f"{x}; not connected" for x in wrong]
+    plan.warnings += [f"{x}; nothing was changed there" for x in wrong]
     lost = _lost(p, project)
     if apply:                                            # also when the entries are right already: this file may be gone
         _room(p, project, list(clients()))
