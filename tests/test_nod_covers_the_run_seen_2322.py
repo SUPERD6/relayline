@@ -606,6 +606,21 @@ class TestWhatLands(LandEnv):
         g.approve(gid, Verifier())
         out = json.loads(self.ccx(*argv, "--grant", gid).stdout)
         self.assertEqual(out["judged_run"]["runs"], {b: new}, out)
+        self.assertEqual((self.items()[b]["verdict_run"], self.rec(new)["verdict"]["ok"]), (new, True))
+
+    def test_a_word_on_a_piece_that_was_cut_off_says_which_run_it_is_for(self):
+        self.repo()
+        for judged in (None, False):
+            with self.subTest(judged=judged):
+                a, first, new = self.nothing_then_more()
+                self.record(first, diffstat="1 file changed")                 # it had done a part
+                queue._append(self.work, {"ev": "update", "id": a, "status": "doing"})
+                if judged is not None:
+                    self.verdict(first, judged)
+                said = self.say_yes("done", a, first)
+                self.assertEqual(self.items()[a]["verdict_run"], new)
+                self.assertEqual("judged_run" in said, judged is None)
+                self.assertNotIn("no result", json.dumps(said))
 
     def test_a_first_run_judged_wrong_did_give_a_result(self):
         self.repo()
