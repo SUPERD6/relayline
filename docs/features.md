@@ -2400,8 +2400,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   changing the setting does not move them or change where undo, stop, resume or session archiving act; remove a
   finished worktree with `git worktree remove <path>` when its changes are safe to discard.
   **A folder of your own, and what the branch is called (experimental, tested with fake agents).**
-  `ccx config set worktree.location D:/trees` (the full path of a folder that is there) puts new worktrees of all your
-  projects in `D:/trees/.ccx-worktrees/<repo name>-<8 characters>/<run_id>`. The characters keep two projects of one name
+  `ccx config set worktree.location <your folder>` (the full path of a folder that is there) puts new worktrees of all your
+  projects in `<your folder>/.ccx-worktrees/<repo name>-<8 characters>/<run_id>`. The characters keep two projects of one name
   apart, and the file `.project` beside the worktrees says whose they are: leave it there, ccx finds the project by it.
   `ccx run --mode write --worktree --branch team/ "edit the parser"` calls the new branch `team/<run_id>`;
   `--branch fix-login` makes it `fix-login-<run_id>`. The run id is always at the end, so the name is a new one and ccx

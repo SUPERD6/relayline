@@ -1378,8 +1378,8 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   改设置不会移动已有运行；undo、stop、resume 和会话归档仍使用运行记录里的路径。确认改动可丢弃后，可用
   `git worktree remove <路径>` 清理已完成的 worktree。
   **放到你指定的文件夹，分支叫什么也由你定（实验性，用模拟助手验证）。**
-  `ccx config set worktree.location D:/trees`（写已有文件夹的完整路径）以后，所有项目的新 worktree 都放在
-  `D:/trees/.ccx-worktrees/<repo 名>-<8 位字符>/<run_id>`。那 8 位字符用来分开两个同名的项目；worktree 旁边的
+  `ccx config set worktree.location <你的文件夹>`（写已有文件夹的完整路径）以后，所有项目的新 worktree 都放在
+  `<你的文件夹>/.ccx-worktrees/<repo 名>-<8 位字符>/<run_id>`。那 8 位字符用来分开两个同名的项目；worktree 旁边的
   `.project` 文件写着它们属于哪个项目，ccx 靠它认，别删。
   `ccx run --mode write --worktree --branch team/ "修改解析器"` 把新分支叫做 `team/<run_id>`；
   `--branch fix-login` 则是 `fix-login-<run_id>`。末尾总是运行编号，所以名字一定是新的，合并和清理时 ccx 也认得出来。

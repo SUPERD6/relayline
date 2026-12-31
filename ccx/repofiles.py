@@ -556,9 +556,10 @@ class Stop(NamedTuple):
     record: str = ""                # ccx's own record that cannot be read
 
 
-def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> Stop | None:
+def why_not(kind: str, cwd: Path, mode: str, loads: bool = True, note: bool = True) -> Stop | None:
     """Why agent `kind` is not to be started in `cwd`; None = go on. loads: whether this start reads the repository's
-    settings at all (ccx leaves them out of Claude's and Codex's read runs)."""
+    settings at all (ccx leaves them out of Claude's and Codex's read runs). note: put it down for a person to look at; not
+    when it is only asked who could do a job."""
     a = agents.get(kind)
     if not a.repo_files or not loads:
         return None
@@ -588,7 +589,7 @@ def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> Stop | None:
     if not ask:
         return None
     why = f"{does} and has no option to leave them out"
-    if not asked:                           # else a person may be looking at that very record now
+    if note and not asked:                  # else a person may be looking at that very record now
         holds.hold(kind, cwd, look_at=its[0].path, names=[shown(i.name, 200) for i in its], why=why)
     return Stop(f"{wait}. {why}: {_says(its)}. {how}", "look_repo", its)
 

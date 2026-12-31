@@ -224,6 +224,7 @@ class TestPlace(AcceptEnv):
         r = self.ccx("q", "run")
         now = self.items()[one]
         assert "its work so far is in" in r.stdout and '"no_folder"' in r.stdout and len(self.calls()) == calls, r.stdout + r.stderr
+        assert '"skipped": "plug in or unlock the drive of ' in r.stdout, r.stdout          # first: a list with several has room for no more
         assert (now["status"], now["resume"], now["run"], now.get("failures") or 0) == ("todo", "limit", it["run"], 0)
         assert (self.work / "shared.txt").read_text(encoding="utf-8").strip() == "base"
         # what can be done without the drive is done
@@ -291,7 +292,7 @@ class TestPlace(AcceptEnv):
                     workspace.place_preview(self.work)
         with mock.patch.object(Path, "is_dir", side_effect=locked):
             assert workspace.place_away(str(wt)) is None        # the folder is there
-            assert "Plug in" in workspace.place_away(str(wt).replace("my trees", "gone"))
+            assert "plug in" in workspace.place_away(str(wt).replace("my trees", "gone"))
 
     def test_pieces_that_start_together_do_not_take_the_drive_for_one_that_refuses(self):
         def go(n):
