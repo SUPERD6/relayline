@@ -88,7 +88,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `--jobs write` | 还能开改文件的活 |
 | `--check 名字=命令` | 派活时可以点名的验收命令，可写多次。AI 只能选名字 |
 | `--max-usd 2` | 一件活最多花多少（按官方 API 价折算；不写就用 `[run] max_usd`，和别的派法同一个数，那里是 0 时按 2 算）；用 `after` 接着做的都算在这一件里，不管换成哪家 |
-| `--wait-limit 600` | 一次 `ccx_show` 最多等几秒。每问一次，派活的 AI 都要把自己的整段对话重读一遍，所以少问几次、每次等久一点更省；活做完了、断了或中途要你拍板，马上就返回（本来就在等你拍板的，最多看 50 秒，看你是不是刚处理完）。客户端自己也有工具超时，所以 `config` 只给叫 `claude`、`codex`、`antigravity` 的成员写 600（后两家需要的超时设置一起写进条目），别的名字写 50；你自己给了数字就用你的，也不另加设置。Claude Code 30 分钟没有回应才断，主对话里超过两分钟的调用会自己转到后台（[官方文档](https://code.claude.com/docs/en/mcp)）；Codex 默认 60 秒，用 `tool_timeout_sec` 改（[官方文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)）；Antigravity 默认 180 秒，用 `timeoutSeconds` 改（[官方文档](https://antigravity.google/docs/mcp)）。都是 2026-12-23 查的，长时间的等还没用真程序试过。客户端中途取消了等待，活照样做，这条连接接下来十分钟每次最多等 50 秒；前一次同样的问话还在等时，新的一次也最多等 50 秒。以前打印的条目还是 50 |
+| `--wait-limit 600` | 一次 `ccx_show` 最多等几秒。每问一次，派活的 AI 都要把自己的整段对话重读一遍，所以少问几次、每次等久一点更省；活做完了、断了或中途要你拍板，马上就返回（本来就在等你拍板的，当场就答）。客户端自己也有工具超时，所以 `config` 只给叫 `claude`、`codex`、`antigravity` 的成员写 600（后两家需要的超时设置一起写进条目），别的名字写 50；你自己给了数字就用你的，也不另加设置。Claude Code 30 分钟没有回应才断，主对话里超过两分钟的调用会自己转到后台（[官方文档](https://code.claude.com/docs/en/mcp)）；Codex 默认 60 秒，用 `tool_timeout_sec` 改（[官方文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)）；Antigravity 默认 180 秒，用 `timeoutSeconds` 改（[官方文档](https://antigravity.google/docs/mcp)）。都是 2026-12-23 查的，长时间的等还没用真程序试过。客户端中途取消了等待，活照样做，这条连接接下来十分钟每次最多等 50 秒；前一次同样的问话还在等时，新的一次也最多等 50 秒。以前打印的条目还是 50 |
 | `--rules-ok` | 只有你能加，意思见下面 |
 
 ### 加上 `--rules-ok` 代表什么
@@ -124,7 +124,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `not verified` | 只有 `check.sensitivity = "reach"` 时才会出现：AI 做完了，也没查出问题，但拿掉这次改动，检查照样过（`check_reached` 是 `no`），所以它说明不了什么，别家审过也一样。`not_verified` 写着接下来怎么办。这不是失败，只整理代码时很正常：不用再派，也不能说成做完了。有人看过、收下以后，同一个编号就写 `done` |
 | `not reviewed yet` | 只有打开 `review.late` 才会出现（[补审](late-review.zh.md)）：AI 做完了，但别家没有一个能审。`waiting_for` 是在等谁，`since`、`until` 是时间（秒），`being_reviewed` 表示正有人在补审；这时 `stop` 只停补审，活还是原来那样；补审刚查出问题时，回复会说返工还可能开始，`next` 让你过一会儿再停一次。这不是终点：等有人能审，ccx 会补上，同一个编号随后变成 `done`、又回到 `running`（在改审出来的问题）或 `review found problems`，用带 `since` 的 `ccx_show` 能看到。带 `wait` 不会等它。不能说成做完了。之后 `review` 也可能写 `reviewed by each other`：两家都写过，各审了对方那段，所以只有你本人点头才放进主线 |
 
-要你定的活从那时起就有编号：`ccx_show` 的清单里看得到；`ccx_show` 带 `wait`，等到没有东西拦着就会返回；同样的请求再发一次，就用这个
+要你定的活从那时起就有编号：`ccx_show` 的清单里看得到；用编号问 `ccx_show`，带不带 `wait` 都马上回答，没有东西拦着了就说 `not started`；这时同样的请求再发一次，就用这个
 编号开工；`ccx_decide` 用 `stop` 可以撤回。它不会自己开工。派活的 AI 会告诉你；在那个项目里运行 `ccx now`、
 打开 `ccx ui` 的网页，也会把它列在「等你」里，写明要你做什么、输入哪一行。同意不是在网页上点，照那一行做完，再让同一个 AI 把活重发一次。
 活开工了、撤回了（由那个 AI 用 `ccx_decide` 的 `stop` 撤）、被拒了，或者那个 AI 的连接看到已经没有东西挡着了，它就从清单里消失；
@@ -180,7 +180,7 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 （新的、空的，或者以前练习用过的那个），里面有一个自己的小项目；不登录、不用密钥、不联网，不碰你自己的 ccx 和 git 设置；其他几家 AI 工具一律当作没装。练完把文件夹删掉就行。
 如果文件夹里已经有其他文件，练习会报错退出，保留原文件。程序接收错误提示时请用 UTF-8 解码，Windows 上也一样。
 
-任务要写成一句话，太短的会和真的 ccx 一样回答「自己做更划算」；想要什么结果接在后面写，
+用 `to` 写明给谁：没写给谁、又只有几个字的活，会和真的 ccx 一样回答「自己做更划算」；想要什么结果接在后面写，
 例如 `{"task": "Add a file. practice: issues", "to": "codex", "mode": "write"}`：
 
 | 任务后面接着写 | 假 AI 怎么做 |
@@ -213,7 +213,7 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 `plan_only` 这时仍会说打算交给谁，AI 可以先告诉你再由你定。仓库自带的设置会让选中的那家 AI 启动程序，
 因此被停下的活也先回答 `needs the person`：只读的活派给不能不加载这些设置的那家，或者之前的活改过这些设置（见[威胁模型](threat-model.zh.md#仓库自带的设置)）。
 这时 `for_the_person` 里是给你看的几行话，其中一行命令留给你自己输入。这样的只读活里，ccx 看不清设置时回答 `not started`：换一家 AI 做。活改了会让 git 启动程序的设置，
-就以 `failed` 结束，要你输入的命令写在 `git_settings` 的末尾；之后的每件活都先回答 `needs the person`，命令写在 `why` 的末尾。很小的活可能回答 `not started`，理由是自己做更划算。
+就以 `failed` 结束，要你输入的命令写在 `git_settings` 的末尾；之后的每件活都先回答 `needs the person`，命令写在 `why` 的末尾。很小、又没写 `to` 的活可能回答 `not started`，理由是自己做更划算；写了 `to` 就交给那一家，除非你开了 `routing.small_self_run`（出厂关着，见[小活](small-tasks.zh.md)）。
 
 在这里说的接受或不接受只是一个看法，会跟活一起显示，不算人的结论。
 

@@ -35,7 +35,7 @@ from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import BranchUnavailable, branch_has_path, branch_start, canonical, missing_test_paths, place_preview
 from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
-    apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
+    apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota,
     picked_tier,
     resolve, tier_policy)
 from ..plan import NoRungLeft, routing_mode
@@ -356,6 +356,9 @@ def _asker() -> dict:
     return {k: v for k, v in lead.behind().items() if k != "grant"}
 
 
+INSIST = "name who does it, for example --to codex, to delegate anyway (or add --force)"
+
+
 def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
     """The detached half of `ccx run --bg` whose routing says "do it yourself": no sub-agent starts, so nothing
     would ever write the run.json `ccx show <id> --wait` polls, and the lead waited out its whole timeout. Write a
@@ -372,7 +375,7 @@ def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
            "attempts": [], "route": route, "error": advice,
            "ephemeral": True,                       # no session, no spend: not a piece of work in stats or the ui
            "result": {"status": "not_delegated", "summary": advice,
-                      "next_step": "do it yourself, or run it again with --force to delegate anyway"}}
+                      "next_step": "do it yourself, or " + (INSIST if route.get("insist") else "run it again with --force to delegate anyway")}}
     ledger.write_record(p.runs / rid, rec)
 
 
@@ -1127,10 +1130,6 @@ def _run_task(a, admission, held) -> int:
     if before:                                   # sized by the whole job, which was given out already
         spec.update(goes_on=True, brief=after.whole(p, before, text), also=bool(beside.second(before)),
                     pictures=spec["pictures"] or bool(pictures.rows_of(before)))
-    if person_named_to(caller, a.to, a.force) and not a.proposal:
-        # with --project or --autonomy it is a manager's dispatch, which keeps small work like a lead's (#172): the
-        # refusal then says so, as the same words outside a listed project do start (#1662)
-        spec["managed_to" if proj or a.autonomy else "person_to"] = True
     if dry_run:
         spec["no_ab"] = True                     # a dry run opens no A/B self-run sample
     # what the person named on the command line: the rung reasons say so (#379); it changes no choice
@@ -1229,11 +1228,11 @@ def _run_task(a, admission, held) -> int:
         _bg_not_delegated(p, a, route, caller)
         ranked = route.get("quota_routing") or {}
         hint = (f"建议自己做或等重置到 {quota.reset_text(ranked.get('resets_at'))}" if ranked.get("all_tight")
-                else "add --force to delegate anyway")
+                else INSIST if route.get("insist") else "add --force to delegate anyway")
         _out({**({"dry_run": True} if dry_run else {}), "delegated": False, "advice": route.get("advice"),
               "route": route, "hint": hint})
         human_tail([f"Not delegated: {route.get('advice')}", "Cost: $0 (nothing ran)",
-                    hint if ranked.get("all_tight") else "Next: do it yourself, or add --force to delegate anyway"])
+                    hint if ranked.get("all_tight") else f"Next: do it yourself, or {hint}"])
         return 0
     if route.get("cheaper_self"):
         print(f"ccx: {route['cheaper_self']}", file=sys.stderr, flush=True)
@@ -2336,8 +2335,11 @@ def cmd_batch(a) -> int:
             continue
         older += _not_considered(route)
         if kw is None:
-            skipped.append({"id": t.get("id"), "advice": route.get("advice")})
+            skipped.append({"id": t.get("id"), "advice": route.get("advice"),
+                            **({"hint": 'name who does it in the plan ("to": "codex", for example) to delegate anyway'} if route.get("insist") else {})})
             continue
+        if route.get("cheaper_self"):
+            print(f"ccx: {t.get('id')}: {route['cheaper_self']}", file=sys.stderr, flush=True)
         # a plan file's check is data: it runs only a command check.plan_commands lists (ccx/plan_check.py)
         check, not_run = plan_check.resolve(t.get("check"), cfg)
         r = Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
@@ -2619,8 +2621,7 @@ def _route_summary(out: dict) -> list[str]:
     if out.get("quota_note"):
         why = "; ".join(x for x in (why, out["quota_note"]) if x)
     if tier == "T0":
-        nxt = ("do it yourself (a lead's `ccx run` refuses it; from your terminal, `ccx run --to <agent>` still "
-               "delegates it, on the cheapest rung)")
+        nxt = "do it yourself (`ccx run` turns it back; with `--to <agent>` it is delegated, on the cheapest rung)"
     else:
         nxt = f"ccx run --tier {tier} --brief-file FILE"
     return ([f"Tier: {tier} ({label})" + (f": {why}" if why else "")] + ([out["auto_note"]] if out.get("auto_note")

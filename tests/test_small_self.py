@@ -34,12 +34,11 @@ class TestSmallSelf(ReportEnv):
         for caller in ("claude", "user"):
             out = self.j("run", "--from", caller, "--to", "codex", "--b", "4", "--files", "1", "add a parser")
             self.assertEqual(out["status"], "done", (caller, out))
-        tiny = ("run", "--from", "claude", "--to", "codex", "rename a flag")
-        self.assertFalse(self.j(*tiny)["delegated"])                 # sent by the AI on its own: turned back, as before
-        self.assertEqual(self.j(*tiny[:-1], "--force", tiny[-1])["status"], "done")      # what the skill says to type
+        self.assertFalse(self.j("run", "--from", "claude", "rename a flag")["delegated"])      # nobody named: turned back, as before
+        self.assertEqual(self.j("run", "--from", "claude", "--to", "codex", "rename a flag")["status"], "done")      # what the skill says to type
         for name in ("SKILL.md", "README.zh.md"):
             text = (ROOT / "skills/agent-delegate" / name).read_text(encoding="utf-8")
-            self.assertIn("--force`", text.split("routing.small_self off", 1)[1][:400], name)
+            self.assertIn("ccx run --to <", text.split("routing.small_self off", 1)[1][:400], name)
 
     def test_it_holds_in_every_picked_tier(self):
         import json
