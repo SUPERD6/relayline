@@ -146,12 +146,16 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
     a._explicit = {x.split("=", 1)[0] for x in options if x.startswith("--")}
     if "--force" in a._explicit and getattr(a, "force", False) is True:
         a._user_force = True
+    if rest and getattr(a, "message", None) == [] and not any(r.startswith("-") for r in rest):
+        a.message, rest = rest, []         # `ccx reply 1 --from deepseek "hi"`: Python 3.13 gives the text to it, 3.11 leaves it (#1851)
     if rest and not (isinstance(getattr(a, "brief", None), list) and not any(r.startswith("-") for r in rest)):
         ap.error(f"unrecognized arguments: {' '.join(rest)}")
     if isinstance(getattr(a, "brief", None), list):
         # leftovers: after any free-text option; words argparse itself put in the brief: after --check only (the
-        # acceptance gate), so that a one-word brief such as `--provider deepseek x` keeps working
-        hit = _split_value(ap, a.cmd, normalized, rest) or _split_value(ap, a.cmd, normalized, a.brief, only={"--check"})
+        # acceptance gate), so that a one-word brief such as `--provider deepseek x` keeps working. `resume` has a word
+        # before its brief: there Python 3.11 and 3.12 leave over what 3.13 puts in, so all are looked at alike (#2163)
+        hit = (_split_value(ap, a.cmd, normalized, rest)
+               or _split_value(ap, a.cmd, normalized, a.brief, only=None if a.cmd == "resume" else {"--check"}))
         a.brief += rest
         if hit:
             opt, word = hit

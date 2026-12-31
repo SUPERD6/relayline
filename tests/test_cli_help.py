@@ -211,6 +211,11 @@ def test_unknown_options_and_stray_words_still_exit_2(argv, capsys):
     (["run", "--check", "pytest", "tests/x.py"], "tests/x.py"),      # argparse itself would make it the brief
     (["run", "do", "--check=pytest", "it"], "it"),
     (["run", "do", "--label", "a", "b"], "b"),
+    # #2163: Python 3.13 puts the word into the brief of `resume` by itself, 3.11 and 3.12 leave it over
+    (["resume", "R", "--reviewer", "claude", "more"], "more"),
+    (["resume", "R", "--reviewer=claude", "more"], "more"),
+    (["resume", "R", "--model", "a", "b"], "b"),
+    (["resume", "R", "--check", "X", "more"], "more"),
 ])
 def test_a_bare_word_after_a_one_value_option_exits_2(argv, word, capsys):
     with pytest.raises(SystemExit) as e:
@@ -218,6 +223,40 @@ def test_a_bare_word_after_a_one_value_option_exits_2(argv, word, capsys):
     assert e.value.code == 2
     err = capsys.readouterr().err
     assert repr(word) in err and "Quote a value of several words" in err
+
+
+@pytest.mark.parametrize("argv, brief", [
+    (["resume", "R", "--reviewer", "claude", "fix it"], ["fix it"]),
+    (["resume", "R", "more", "--reviewer", "claude"], ["more"]),
+    (["resume", "R", "--reviewer", "claude"], []),
+    (["run", "--provider", "deepseek", "x"], ["x"]),
+])
+def test_a_quoted_brief_or_one_before_the_options_is_still_taken(argv, brief):
+    assert cli.parse(argv).brief == brief
+
+
+@pytest.mark.parametrize("argv, words", [
+    (["reply", "1", "--from", "deepseek", "hi there"], ["hi there"]),
+    (["reply", "1", "hi there", "--from", "deepseek"], ["hi there"]),
+    (["reply", "1", "--from", "deepseek"], []),                           # then it is read from stdin
+])
+def test_a_reply_may_stand_on_either_side_of_its_options(argv, words):
+    a = cli.parse(argv)                               # #1851: 3.11 and 3.12 refused the first one
+    assert (a.id, a.from_, a.message) == (1, "deepseek", words)
+
+
+@pytest.mark.parametrize("argv", [["reply", "1", "hi", "--from", "deepseek", "there"], ["reply", "1", "--form", "deepseek", "hi"]])
+def test_a_reply_in_two_parts_or_with_a_mistyped_option_exits_2(argv):
+    with pytest.raises(SystemExit) as e:
+        cli.parse(argv)
+    assert e.value.code == 2
+
+
+def test_intake_takes_its_words_on_either_side_too():
+    for argv in (["intake", "done", "1", "--pr", "5", "it is done"], ["intake", "done", "1", "it is done", "--pr", "5"]):
+        a = cli.parse(argv)
+        assert (a.number, a.result, a.pr) == (1, ["it is done"], "5")
+    assert cli.parse(["intake", "ask", "1", "go ahead?"]).question == ["go ahead?"]        # it has no options
 
 
 @pytest.mark.parametrize("spec", ["2", "off", "auto"])
