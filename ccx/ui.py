@@ -1133,6 +1133,19 @@ def _chat_scope(project: Path) -> Path:
     return (project_root(str(project)) if project.is_dir() else None) or project
 
 
+def _task_folders(p: Paths, rd: Reader) -> set[Path]:
+    """Every folder the server knows a task could go to: the `ccx projects` catalog and the runs, of any age."""
+    folders = set(catalog_of(rd))
+    for f in p.runs.glob("*/run.json"):
+        rec = rd.json_file(f)
+        if not isinstance(rec, dict) or rec.get("run_id") != f.parent.name or not _ordinary_run(rec):
+            continue
+        root = project_root(rec.get("cwd"))
+        if root:
+            folders.add(root)
+    return folders
+
+
 def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader | None = None,
             now: float | None = None, quota_wait: bool = True) -> dict:
     """Reads the configuration strictly: the buttons and the export use this too. Only a GET that draws the page
@@ -1361,8 +1374,10 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         return {"id": project_key(root), "name": catalog.get(root, {}).get("name") or root.name or str(root),
                 "test": is_scratch(root, scratch), "scoped": scope is not None}
 
-    first = scope or (top_of(next(iter(catalog))) if len(catalog) == 1 else None)
-    chat_default = chat_target(first) if first else None
+    known = {scope} if scope else {top_of(root) for root in catalog}
+    if not known and not projects:                   # only runs older than the page shows
+        known = {top_of(root) for root in _task_folders(p, rd)}
+    chat_default = chat_target(*known) if len(known) == 1 else None
 
     providers = set((cfg.get("providers") or {}).keys())
     week = [r for r in shown.values() if float(r.get("ts") or 0) >= now - 7 * 86400]   # a review is in its run's
@@ -3118,14 +3133,7 @@ class UI:
         scope = _chat_scope(self.project) if self.project else None
         if scope and (not pid or pid in (project_key(scope), project_key(shown_project(scope)))):
             return scope
-        folders = set(catalog_of(self.reader))
-        for f in self.p.runs.glob("*/run.json"):
-            rec = self.reader.json_file(f)
-            if not isinstance(rec, dict) or rec.get("run_id") != f.parent.name or not _ordinary_run(rec):
-                continue
-            root = project_root(rec.get("cwd"))
-            if root:
-                folders.add(root)
+        folders = _task_folders(self.p, self.reader)
         # Projects are listed by repository; a linked worktree with a conversation is a target of its own (#1174).
         # With --project, only that folder and the worktrees of its repository are.
         tops = {project_key(top): top for top in map(shown_project, folders)}

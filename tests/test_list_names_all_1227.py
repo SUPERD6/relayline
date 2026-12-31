@@ -831,13 +831,86 @@ def test_a_task_beside_a_conversation_works_where_it_always_did(tmp_path, picker
         data = ui.collect(picker_hub, project=folders.get(window))
         ids = {ui.project_key(f.resolve()): name for name, f in folders.items()}
         targets = {ids[c["id"]]: c["chat_target"]["id"] for c in data["conversations"]}
+        names = {ids[c["id"]]: c["chat_target"]["name"] for c in data["conversations"]}
         for name, folder in sent.items():
             assert srv.chat_root(targets[name]) == folders[folder].resolve(), (window, name)
+            assert folder in names[name], (window, name)
         if window:
             with pytest.raises(ValueError, match="select a project"):
                 srv.chat_root(ui.project_key(other.resolve()))
     finally:
         srv.httpd.server_close()
+
+
+@pytest.mark.parametrize("known", ["catalog", "old run"])
+def test_the_only_repository_known_can_be_given_a_first_task(tmp_path, picker_hub, known):
+    from ccx import projects
+    from test_ui import linked_worktree, put_run
+    main = tmp_path / "main"
+    linked = linked_worktree(main, "topic")
+    if known == "catalog":
+        projects.save(picker_hub, {"projects": [{"name": n, "path": str(f)} for n, f in (("main", main), ("topic", linked))]})
+    else:
+        put_run(picker_hub.hub, "r-old", linked)
+        long_ago = time.time() - 30 * 86400
+        os.utime(picker_hub.runs / "r-old" / "run.json", (long_ago, long_ago))
+    data = ui.collect(picker_hub)
+    assert data["projects"] == []
+    assert data["start"]["chat"]["id"] == ui.project_key(main.resolve())
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check what the task box offers")
+def test_the_box_offers_the_folder_of_the_page(tmp_path, picker_hub, monkeypatch):
+    """A worktree in a temporary folder counts as a test for the lists; the person who opens it still works in it."""
+    from ccx import board
+    from test_ui import linked_worktree, put_run
+    from test_ui_runs import HeadlessBrowser
+    from test_workbench import _serve
+    p, main = picker_hub, tmp_path / "main"
+    alpha, beta = linked_worktree(main, "alpha"), linked_worktree(main, "beta")
+    for name, folder in (("main", main), ("alpha", alpha), ("beta", beta)):
+        put_run(p.hub, f"r-{name}", folder)
+        board.post(folder, "codex:one", "all", f"question in {name}", "topic")
+    monkeypatch.setattr(ui, "scratch_roots", lambda *_: [beta.resolve()])
+    mid, aid, bid = (ui.project_key(f.resolve()) for f in (main, alpha, beta))
+    browser = None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        box = "[document.querySelector('#chat-project').value, document.querySelector('[data-chat=preview]').disabled]"
+        offered = "[...document.querySelector('#chat-project').options].map(o => o.value)"
+
+        def conversation(pid, name):
+            browser.evaluate(f"location.hash = '#/conv/{pid}'; true")
+            browser.wait_for(f"document.querySelector('#main').textContent.includes('question in {name}')")
+
+        for project in (beta, None):
+            srv = ui.UI(p, project=project, idle_s=60)
+            thread = _serve(srv)
+            try:
+                browser.call("Page.navigate", {"url": srv.url})
+                browser.wait_for("!!document.querySelector('#chat-project')")
+                assert browser.evaluate(box) == [bid if project else mid, False]
+                conversation(bid, "beta")                   # hidden from the lists, reached from the map
+                assert browser.evaluate(box) == [bid, False]
+                if project:
+                    continue
+                conversation(aid, "alpha")
+                browser.evaluate("""const i = document.querySelector('#chat-input'); i.value = 'read notes';
+                    i.dispatchEvent(new Event('input', {bubbles:true})); i.blur(); true""")
+                board.journal(alpha).unlink()               # its worktree is done: the text waits for a choice
+                browser.wait_for("document.querySelector('#chat-project').value === ''")
+                conversation(bid, "beta")
+                assert browser.evaluate(box) == ["", True] and bid in browser.evaluate(offered)
+                browser.evaluate(f"""const s = document.querySelector('#chat-project'); s.value = '{bid}';
+                    s.dispatchEvent(new Event('change', {{bubbles:true}})); true""")
+                assert browser.evaluate(box) == [bid, False]
+                assert browser.evaluate("document.querySelector('#chat-input').value") == "read notes"
+            finally:
+                srv.stop()
+                thread.join(5)
+    finally:
+        if browser:
+            browser.close()
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check dispatch from another folder's board")
@@ -909,8 +982,9 @@ def test_board_reply_and_chat_dispatch_use_their_own_folders(tmp_path, picker_hu
         browser.evaluate("document.querySelector('[data-chat=confirm]').click(); true")
         browser.wait_for("!!document.querySelector('.ui-chat [role=status]')")
         assert dispatched == [(target, job["argv"])]
-        assert [m["text"] for m in board.entries(board_dir)][:2] == ["question", "board reply"]
-        assert [m["text"] for m in board.entries(target)][-1] == "UI run: read notes"      # said where the work is
+        said = ["UI run: read notes"]                # on the board of the folder the work is in
+        assert [m["text"] for m in board.entries(board_dir)] == ["question", "board reply"] + (said if target == board_dir else [])
+        assert [m["text"] for m in board.entries(target)][-1:] == said
         if source in ("worktree", "all"):            # the others have no map to go back to
             browser.evaluate("location.hash = '#/'; true")
             browser.wait_for("!!document.querySelector('#main [data-map-project]')")
