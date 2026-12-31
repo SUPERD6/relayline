@@ -327,13 +327,16 @@ def test_the_programs_a_python_project_offers_are_not_how_it_is_built(tmp_path):
     assert moved(tmp_path, "pip install .", tools__build_DOT_py="1") == ["tools/build.py"]
     assert moved(tmp_path, "pip install .", pyproject_DOT_toml='[tool.hatch.version]\nsource = "code"\npath = "mine/v.py"\n')
     assert moved(tmp_path, "pip install .", mine__v_DOT_py="2") == ["mine/v.py"]          # and now that file is run
+    assert moved(tmp_path, "pip install .", pyproject_DOT_toml='[tool.setuptools.dynamic]\nversion = {attr = "mine.v.V"}\n')
 
 
-def test_a_hook_that_is_started_by_itself_too_counts_as_that(tmp_path):
-    (tmp_path / "package.json").write_text('{"scripts": {"postinstall": "node up.js", "setup": "node up.js"}}', encoding="utf-8")
+@pytest.mark.parametrize("hook, then", [("node up.js", "npm run setup"), ("make setup", "make setup")])
+def test_a_hook_that_is_started_by_itself_too_counts_as_that(tmp_path, hook, then):
+    (tmp_path / "package.json").write_text('{"scripts": {"postinstall": "%s", "setup": "node up.js"}}' % hook, encoding="utf-8")
+    (tmp_path / "Makefile").write_text("setup:\n\tnode up.js\n", encoding="utf-8")
     (tmp_path / "up.js").write_text("1", encoding="utf-8")
     (tmp_path / "get.sh").write_text("1", encoding="utf-8")
-    assert moved(tmp_path, "npm ci && npm run setup", get_DOT_sh="2") == ["get.sh"]
+    assert moved(tmp_path, f"npm ci && {then}", get_DOT_sh="2") == ["get.sh"]
 
 
 def test_husky_does_not_make_every_script_of_the_project_count(tmp_path):

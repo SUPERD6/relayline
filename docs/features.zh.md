@@ -1554,7 +1554,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
     以及怎样按那边的样子同意（`--cwd` 写那个 worktree）；你以前同意过的，在别的分支上照样算数。
   - `npm ci`、`yarn`、`pnpm install`、`uv sync`、`pip install -e .` 这类安装命令，只看它们会启动的项目自己的东西，项目里每个能安装的文件夹
     都算：`postinstall` 这类脚本、`setup.py`、`pyproject.toml` 里怎么构建、`.npmrc` 这类设置，以及这些里面写到的文件。这类脚本启动的
-    工具可能再跑项目里别的脚本时（`turbo run build`），那些脚本也算。不看的：那些文件又加载了什么，锁文件改了以后装的是哪些包。
+    工具可能再跑项目里别的脚本时（`turbo run build`），那些脚本也算。不看的：那些文件又加载了什么，setuptools 从哪个模块取版本号（`attr`），锁文件改了以后装的是哪些包。
   - 在那里会告诉 husky 和 simple-git-hooks 别装 git 钩子（`HUSKY=0`；用真的 npm 和 husky 9 试过）。别的装钩子的工具会让 ccx
     先停住这个仓库，等你看过，和验收命令改了钩子时一样。
   - 给 `[check] baseline` 和 `sensitivity` 用的干净副本里不跑它：检查在那里没过，就写 `unknown`。

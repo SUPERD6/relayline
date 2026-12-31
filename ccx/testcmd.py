@@ -436,7 +436,8 @@ class _Behind:
         if said := {k: v for k, v in said.items() if v}:
             text = json.dumps(said, sort_keys=True, default=str, ensure_ascii=False)
             self.held[f"={self._name(f)} (how it is built)"] = _sum(text)
-            # where the version is read, those files are the program's own: only one that is run for it counts
+            # where the version is read, those files are the program's own: only one that hatch is told to run counts. (setuptools
+            # runs the one of `attr` when it cannot read the value: said in docs/features.md)
             tool = {k: dict(v) if isinstance(v, dict) else v for k, v in said["tool"].items()} if isinstance(said.get("tool"), dict) else {}
             for k, x in (("hatch", "version"), ("setuptools", "dynamic")):
                 if isinstance(tool.get(k), dict) and (k != "hatch" or not isinstance(v := tool[k].get(x), dict) or v.get("source", "regex") == "regex"):
@@ -494,14 +495,16 @@ class _Behind:
         todo = (named[:1] + [t for t in named[1:] if t in targets] if just else named) or [t for t in targets if not t.startswith(".")][:1]
         sure = sure and bool(todo) and all(t in targets for t in named)          # with just, it may be a word for the one before it
         while todo:
-            if (f, t := todo.pop(0)) in self.seen:
+            if (f, t := todo.pop(0), self.hook) in self.seen:
                 continue
-            self.seen.add((f, t))
+            again = (f, t, not self.hook) in self.seen
+            self.seen.add((f, t, self.hook))
             if t not in targets:
                 sure = False
                 continue
             lines, needs, does = targets[t]
-            self.lines.append(lines)
+            if not again:
+                self.lines.append(lines)
             todo += needs
             for x in does:
                 self.follow(x.strip().lstrip("@-+"), here, deep)
