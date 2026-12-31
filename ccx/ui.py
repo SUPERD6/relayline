@@ -1135,12 +1135,16 @@ def _chat_scope(project: Path) -> Path:
 
 def _task_folders(p: Paths, rd: Reader) -> set[Path]:
     """Every folder the server knows a task could go to: the `ccx projects` catalog and the runs, of any age."""
-    folders = set(catalog_of(rd))
+    folders, places = set(catalog_of(rd)), set()
     for f in p.runs.glob("*/run.json"):
         rec = rd.json_file(f)
-        if not isinstance(rec, dict) or rec.get("run_id") != f.parent.name or not _ordinary_run(rec):
+        if isinstance(rec, dict) and rec.get("run_id") == f.parent.name and _ordinary_run(rec) and isinstance(rec.get("cwd"), str):
+            places.add(rec["cwd"])
+    for cwd in places:                               # once per folder, however many runs it had
+        try:
+            root = project_root(cwd)
+        except (OSError, ValueError, RuntimeError):  # one odd or closed folder never takes the page away
             continue
-        root = project_root(rec.get("cwd"))
         if root:
             folders.add(root)
     return folders
@@ -1375,7 +1379,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
                 "test": is_scratch(root, scratch), "scoped": scope is not None}
 
     known = {scope} if scope else {top_of(root) for root in catalog}
-    if not known and not projects:                   # only runs older than the page shows
+    if not known and not any(t["kind"] != "start" and not t["test"] for pr in projects if not pr["test"] for t in pr["tasks"]):
+        # Nothing to pick on the page (only older runs, tests or a start): the one repository known, if it is one.
         known = {top_of(root) for root in _task_folders(p, rd)}
     chat_default = chat_target(*known) if len(known) == 1 else None
 

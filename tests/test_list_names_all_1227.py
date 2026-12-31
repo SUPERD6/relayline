@@ -854,8 +854,18 @@ def test_the_only_repository_known_can_be_given_a_first_task(tmp_path, picker_hu
         put_run(picker_hub.hub, "r-old", linked)
         long_ago = time.time() - 30 * 86400
         os.utime(picker_hub.runs / "r-old" / "run.json", (long_ago, long_ago))
+        for name, cwd in (("r-number", 5), ("r-nul", "a\0b")):      # odd old records are passed over
+            put_run(picker_hub.hub, name, linked)
+            record = picker_hub.runs / name / "run.json"
+            record.write_text(json.dumps({**json.loads(record.read_text(encoding="utf-8")), "cwd": cwd}), encoding="utf-8")
+            os.utime(record, (long_ago, long_ago))
     data = ui.collect(picker_hub)
     assert data["projects"] == []
+    assert data["start"]["chat"]["id"] == ui.project_key(main.resolve())
+    # A task sent there that has no record yet must not take the place away.
+    ledger.note_background(picker_hub.runs / ledger.new_run_id(picker_hub), main, False, None)
+    data = ui.collect(picker_hub)
+    assert [t["kind"] for pr in data["projects"] for t in pr["tasks"]] == ["start"]
     assert data["start"]["chat"]["id"] == ui.project_key(main.resolve())
 
 
@@ -1016,7 +1026,9 @@ def test_start_does_not_reveal_a_hidden_map_or_switch(tmp_path, picker_hub, monk
         browser.call("Page.navigate", {"url": srv.url})
         browser.wait_for(f"document.querySelector('#nav').textContent.includes('{rid}')")
         assert not browser.evaluate("!!document.querySelector('#main .map')")
-        assert browser.evaluate("document.querySelector('[data-chat=preview]').disabled")
+        # The one repository known can be given a task, as on any page; its hidden runs stay hidden.
+        assert browser.evaluate("[document.querySelector('#chat-project').value, document.querySelector('[data-chat=preview]').disabled]") == [
+            pid, False]
         browser.evaluate(f"location.hash = '#/{pid}'; true")
         browser.wait_for(f"document.querySelector('#main').textContent.includes('{rid}')")
         assert not browser.evaluate("!!document.querySelector('#leadpanel,[data-lbtn]')")
