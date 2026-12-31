@@ -957,6 +957,7 @@ def _no_place(a, p, root: Path) -> dict | None:
         if not it.get("resume") and _writer(it) and _own_copy(it, tree):
             try:
                 place_preview(root)
+                prepare.for_new(p, root)
             except diskroom.NotStarted as e:
                 why = str(e)
             except ValueError:                         # that is said, and counted, where it starts

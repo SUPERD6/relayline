@@ -2690,6 +2690,10 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     stays waiting. The new worktree stays there to look at; `ccx project prune` lists it. A yes for this one run is used up by then.
   - The same when it changed files that git does not ignore: they would be taken for the agent's work and committed with it.
     `npm install` may rewrite the lock file, `npm ci` does not.
+  - Not with `worktree.location = "inside"`: `npm ci` and its like look for a project in the folders above too, and from a branch
+    without a `package.json` they would empty the main checkout's `node_modules`. ccx refuses the two together.
+  - Plain `pip install` goes where it goes for you: into the environment that is switched on, not into the worktree. Give it one
+    there, in one line: `python -m venv .venv && .venv/bin/pip install -e .`.
   - When the project makes something else of the command than when you gave it (the script it starts was changed, or this
     branch has another one), it does not run and no agent starts. The message names what differs and how you agree to it as it is
     there (`--cwd` with that worktree); what you agreed to before still holds for the other branches.
@@ -2697,7 +2701,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     counts, in every folder of it that can be installed: scripts such as `postinstall`, `setup.py`, how `pyproject.toml` says it is
     built, settings such as `.npmrc`, and the files that these name. When such a script starts a tool that may run any other
     script of the project (`turbo run build`), those count too. Not looked at: what such a file loads in its turn, the
-    module that setuptools takes the version from (`attr`), and the packages that a changed lock file names.
+    module that setuptools takes the version from (`attr`), and the packages that a changed lock file, list of dependencies or `requirements.txt` names, nor
+    where that says to get them.
   - husky and simple-git-hooks are told to leave git's hooks alone there (`HUSKY=0`; tried with real npm and husky 9). Another tool
     that sets hooks up makes ccx hold the repository until you have looked, as after a check.
   - The clean copies made for `[check] baseline` and `sensitivity` do not get it: a check that fails there says `unknown`.

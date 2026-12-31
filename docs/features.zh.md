@@ -1573,11 +1573,15 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   - 没跑成就不让 AI 开工，不花额度，并说出命令打印了什么。单子里的件留在原位等着。新 worktree 留在那里给你看，
     `ccx project prune` 会列出它。给这一次运行的同意到这时已经用掉了。
   - 命令改了 git 没忽略的文件，也一样不开工：不然会被当成 AI 干的活一起提交。`npm install` 可能改写锁文件，`npm ci` 不会。
+  - 不能和 `worktree.location = "inside"` 一起用：`npm ci` 这类命令也会往上层文件夹找项目，分支里没有 `package.json` 时，
+    会清空主检出的 `node_modules`。两样一起设，ccx 会拒绝。
+  - 直接写 `pip install`，装到哪里和你平时一样：装进当前打开的那个环境，不是装进 worktree。要在 worktree 里单独建一个，
+    写成一行：`python -m venv .venv && .venv/bin/pip install -e .`。
   - 命令背后的东西和你设的时候不一样（它启动的脚本被改过，或这条分支上是另一个），就不跑，AI 也不开工。提示会写明哪里不同，
     以及怎样按那边的样子同意（`--cwd` 写那个 worktree）；你以前同意过的，在别的分支上照样算数。
   - `npm ci`、`yarn`、`pnpm install`、`uv sync`、`pip install -e .` 这类安装命令，只看它们会启动的项目自己的东西，项目里每个能安装的文件夹
     都算：`postinstall` 这类脚本、`setup.py`、`pyproject.toml` 里怎么构建、`.npmrc` 这类设置，以及这些里面写到的文件。这类脚本启动的
-    工具可能再跑项目里别的脚本时（`turbo run build`），那些脚本也算。不看的：那些文件又加载了什么，setuptools 从哪个模块取版本号（`attr`），锁文件改了以后装的是哪些包。
+    工具可能再跑项目里别的脚本时（`turbo run build`），那些脚本也算。不看的：那些文件又加载了什么，setuptools 从哪个模块取版本号（`attr`），锁文件、依赖清单或 `requirements.txt` 改了以后装的是哪些包、从哪里下载。
   - 在那里会告诉 husky 和 simple-git-hooks 别装 git 钩子（`HUSKY=0`；用真的 npm 和 husky 9 试过）。别的装钩子的工具会让 ccx
     先停住这个仓库，等你看过，和验收命令改了钩子时一样。
   - 给 `[check] baseline` 和 `sensitivity` 用的干净副本里不跑它：检查在那里没过，就写 `unknown`。

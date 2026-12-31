@@ -1,8 +1,12 @@
 """One command of the person's gets a new worktree ready before its agent starts (#1600): theirs alone, and no agent starts
 in a folder that is half ready."""
+import errno
+import json
+import os
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -154,6 +158,47 @@ class TestPrepare(AcceptEnv):
         assert [x["status"] for x in self.items().values()] == ["todo"]
         self.j("project", "prepare", self.cmd)                   # what the message says puts it right
         assert self.rec(self.go()["run_id"])["prepared"]
+
+    def test_in_the_folder_that_the_person_named(self):
+        folder = canonical(self.work.parent) / "my trees"
+        folder.mkdir()
+        self.j("config", "set", "worktree.location", str(folder))
+        self.j("project", "prepare", self.cmd)
+        rec = self.rec(self.go()["run_id"])
+        assert Path(rec["cwd"]).is_relative_to(folder) and (Path(rec["cwd"]) / "ready.txt").exists() and rec["prepared"]["seconds"] >= 0
+        jobs = self.work.parent / "jobs.json"
+        jobs.write_text(json.dumps({"tasks": [{"id": n, "to": "codex", "tier": "T1", "mode": "write", "brief": f"edit shared.txt {n}", "worktree": True, "review": "off"}
+                                              for n in "ab"]}), encoding="utf-8")
+        out = self.ccx("batch", str(jobs), "--from", "user")
+        assert len(self.asked()) == 3, out.stdout + out.stderr
+        assert all((Path(x["cwd"]) / "ready.txt").exists() for x in self.asked())
+
+    def test_not_inside_the_project_where_an_install_would_find_the_main_checkout(self):
+        self.j("project", "prepare", self.cmd)
+        self.j("config", "set", "worktree.location", "inside")
+        assert "inside" in self.go(code=3)["error"]
+        self.j("q", "add", "one", "--brief", "edit shared.txt", "--to", "codex", "--mode", "write", "--from-branch", "work")
+        assert "does not go together" in self.ccx("q", "run", "--approved").stdout and [x["status"] for x in self.items().values()] == ["todo"]
+        assert not self.asked() and not (self.work / ".ccx" / "worktrees").exists() and not git(self.work, "branch", "--list", "ccx/*")
+        assert "sibling" in self.j("project", "prepare", self.cmd, code=3)["error"]
+        assert self.j("project", "prepare", "--off")["prepare"] is None and self.go()["run_id"]
+
+    def test_a_drive_that_goes_away_meanwhile_is_no_failure(self):
+        folder = canonical(self.work.parent) / "my trees"
+        folder.mkdir()
+        self.j("config", "set", "worktree.location", str(folder))
+        self.j("project", "prepare", self.cmd)
+        rec = self.rec(self.go()["run_id"])
+        p, run_dir = Paths(self.hub), Path(self.hub) / "ccx" / "runs" / rec["run_id"]
+        gone = lambda *x, **kw: (folder.rename(folder.with_name("away")), {"passed": False, "exit": 1, "seconds": 1, "tail": "it is held"})[1]
+        for at_work in (True, False):                       # while the command runs, and before it does
+            rec["prepared"] = {"cmd": self.cmd}
+            with mock.patch.dict(os.environ, self.env), mock.patch.object(prepare, "run_check", gone), pytest.raises(prepare.NotReady, match="plug in or unlock") as e:
+                prepare.ready(p, rec, run_dir)
+            assert ("it is held" in str(e.value)) == at_work and self.rec(rec["run_id"])["kind"] == "refused"
+        with mock.patch.object(prepare, "_run", side_effect=OSError(errno.ENOSPC, "full")), pytest.raises(OSError) as e:
+            prepare.ready(p, rec, run_dir)
+        assert not isinstance(e.value, prepare.NotReady)    # that has an end of its own
 
     def test_the_dependencies_of_the_main_checkout_are_not_linked_under_it(self):
         there = self.work / "node_modules" / "left-pad"

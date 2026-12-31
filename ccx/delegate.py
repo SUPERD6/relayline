@@ -2013,7 +2013,7 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> t
     if not req.worktree or req.mode != "write" or prev:
         return cwd, {}
     note, info = gitstate.base_note(cwd), {}
-    first = prepare.agreed(p, cwd)
+    first = prepare.for_new(p, cwd)
     wt = make_worktree(cwd, run_id, link=first is None, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
                        branch_preview=req.branch_preview, name_start=req.branch_name)
     if req.from_branch is not None and (left := gitstate.left_behind(cwd, info["base_ref"])):
