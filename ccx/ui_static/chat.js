@@ -493,12 +493,14 @@
   function needsCheck(d) {
     const j = d.job;
     const incomplete = unknownSkip(d) || (d.acceptance_hint != null && d.acceptance_hint !== "ready");
-    // The two other pages go by these two alone. Its button then still says that nobody reviewed it. This page also
-    // lists what earlier rounds were found to have, so one of those that nobody looked at again counts here too.
+    // The two other pages go by these two alone. Its button then still says that nobody reviewed it. This page has the
+    // whole job in one place: what an earlier round was found to have and nobody looked at again counts here too, and so
+    // does a later round that ended with a question.
     const enough = d.acceptance_hint === "ready" && d.review_gap === false;
     return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "own_word", enough && "not_reviewed"].includes(j.proof) ||
       !["passed", "skipped", enough && "missing"].includes(j.review) || ODD.includes(j.state) || (d.findings || []).some(f => f.fixed !== "yes"));
   }
+  const onlyAsks = d => d.job.can.includes("answer") && d.acceptance_hint === "ready" && d.review_gap === false && !(d.findings || []).some(f => f.fixed !== "yes");
   function buttons(j, exception) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
     const waits = data.needs.find(n => n.id === j.need)?.kind === "out_of_quota", seen = {job: id, seen: j.rev}, over = !waits && !["stopped", "interrupted", "not_started"].includes(j.state);
@@ -539,7 +541,7 @@
       job.asked && job.asked !== j.title && h("div.mine", job.asked),
       need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), over || takes(j) ? result(job) : heed(job),
       exception && !form && h("p.proof.warm",
-        t(unknownSkip(job) ? "before_unknown_skip" : job.acceptance_hint === "coverage" ? "before_coverage" : job.acceptance_hint === "edited_tests" ? "before_edited_tests" : "before_override"), " ", t(j.in_folder === "yes" ? "override_here" : "override_files")),
+        onlyAsks(job) ? t("before_question") : [t(unknownSkip(job) ? "before_unknown_skip" : job.acceptance_hint === "coverage" ? "before_coverage" : job.acceptance_hint === "edited_tests" ? "before_edited_tests" : "before_override"), " ", t(j.in_folder === "yes" ? "override_here" : "override_files")]),
       confirm && confirm.job === j.id ? confirmCard(confirm) : !form && acts.length > 0 && h("div.acts", acts)];
   }
   /* A long text of the job as it is, a part at a time; which there are the interface says when asked. */

@@ -969,6 +969,43 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_chat_says_what_is_open_when_only_a_question_is(built, tmp_path):
+    """The change was checked and reviewed, and a later round only asks: nobody is told to add checks to it."""
+    from ccx.commands.ui import _chat
+    from test_ui_runs import HeadlessBrowser
+
+    base, p, _ = built
+    root, now = base / "projects" / demo.SHOP, time.time()
+    passed = {"check": {"cmd": "fixture", "passed": True, "exit": 0}, "review": {"by": "claude:sonnet:medium", "verdict": "pass"}, "review_mode": "auto"}
+    asks = {"ok": False, "result": {"status": "blocked", "summary": "Which zone?", "open_questions": ["Which zone?"], "files_changed": [], "verification": ""}}
+    demo._run(p, "demo-w1", root, "Delivery later", now - 300, **passed)
+    demo._run(p, "demo-w2", root, "And the zone?", now - 200, mode="read", resumed_from="demo-w1", resume_chain=1, **asks)
+    demo._run(p, "demo-w3", root, "Delivery itself", now - 100, **passed, **asks)          # here the change is what is not finished
+    srv = ui.UI(p, chat=True, idle_s=90, api=lambda: _chat(p, False, None, root))
+    thread = threading.Thread(target=srv.serve, daemon=True)
+    thread.start()
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "chat")
+    try:
+        b.call("Page.navigate", {"url": srv.url})
+        for name, only_asks in (("later", True), ("itself", False)):
+            target = f"[...document.querySelectorAll('#jobs .item')].find(n=>n.innerText.includes('Delivery {name}'))"
+            b.wait_for(f"!!{target}")
+            b.evaluate(f"{target}.click()")
+            b.wait_for(f"document.querySelector('#jobTop h2')?.innerText.includes('Delivery {name}')")
+            for lang, override, open_, add in (("en", "Accept anyway", "Nothing is missing for its changes", "Ask for fixes or missing checks"),
+                                               ("zh", "仍要收下（例外）", "改动本身不缺检查和复核", "补齐检查")):
+                b.evaluate(f"document.documentElement.lang.startsWith('{lang}') || document.querySelector('#lang').click()")
+                b.wait_for(f"document.documentElement.lang.startsWith('{lang}')")
+                said = b.evaluate("document.querySelector('#jobTop').innerText")
+                assert (open_ in said, add in said) == (only_asks, not only_asks), (name, lang, said)
+                assert b.evaluate("document.querySelector('#jobTop [data-f=accept]').innerText") == override
+    finally:
+        b.close()
+        srv.stop()
+        thread.join(5)
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.skipif(not HAS_GIT, reason="the file comparison needs git")
 @pytest.mark.parametrize("draft", [False, True, "ime", "ime-poll", "ime-refresh"])
 def test_late_mismatch_retires_an_open_accept_even_with_focus(server, tmp_path, monkeypatch, draft):
