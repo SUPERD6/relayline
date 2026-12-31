@@ -55,8 +55,8 @@ def _claude_file() -> Path:
 
 
 def _agy_file() -> Path:
-    from .now_sessions import _agy_home
-    return _agy_home() / "config" / "mcp_config.json"
+    from .now_sessions import agy_home
+    return agy_home() / "config" / "mcp_config.json"
 
 
 CLAUDE = Client(

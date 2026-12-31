@@ -450,8 +450,8 @@ AGY_GROUP = "ccx-takeover"          # ccx's own group in Antigravity's hooks.jso
 
 
 def _agy_hooks_file() -> Path:
-    from .agents.now_sessions import _agy_home
-    return _agy_home() / "config" / "hooks.json"
+    from .agents.now_sessions import agy_home
+    return agy_home() / "config" / "hooks.json"
 
 
 def drop_antigravity_hook(plan: Plan, why: str) -> None:
@@ -765,7 +765,7 @@ def _keep_apart(s: dict, targets) -> str:
     return ""
 
 
-def _run_mcp(argv: list[str], label: str, cwd: Path | None = None) -> None:
+def run_mcp(argv: list[str], label: str, cwd: Path | None = None) -> None:
     """Run one `mcp add` or `mcp remove` command of a tool; a failure is a one-line error naming the command (cli.py prints a RuntimeError as
     `error`), not a CalledProcessError traceback in the middle of setup."""
     try:
@@ -794,7 +794,7 @@ def _claude_has(name: str) -> bool:
 
 
 def _add_mcp(p: Paths, tool: str, name: str, argv: list[str], label: str) -> None:
-    _run_mcp(argv, label)
+    run_mcp(argv, label)
     if (server := get(tool).mcp_servers().get(name)) is not None:      # as the tool wrote it down
         synced.note(p, "mcp", tool, name, value=synced.mark(server))
 
@@ -971,7 +971,7 @@ def _take_back_mcp(p: Paths, plan: Plan, made: dict) -> None:
     def remove(tool, name, label):
         above = _comments_above(codex_home() / "config.toml", name)
         try:
-            _run_mcp([*bin_argv(tool.name), *tool.mcp_remove, name], label)
+            run_mcp([*bin_argv(tool.name), *tool.mcp_remove, name], label)
             why = "it is still there" if name in tool.mcp_servers() else ""
         except (RuntimeError, OSError) as e:        # OSError: the program is gone, its file is not
             why = str(e)

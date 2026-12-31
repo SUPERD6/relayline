@@ -28,7 +28,7 @@ def test_mcp_add_json_text_reaches_native_exe_unchanged(tmp_path, monkeypatch):
     seen: list = []
     ok = subprocess.CompletedProcess([], 0, stdout="", stderr="")
     with patch("subprocess.run", lambda argv, **kw: seen.append(argv) or ok):
-        sync._run_mcp([*sync.bin_argv("claude"), "mcp", "add-json", "-s", "user", "demo", cfg], "x")
+        sync.run_mcp([*sync.bin_argv("claude"), "mcp", "add-json", "-s", "user", "demo", cfg], "x")
         assert sync._claude_has("demo") is True
     assert Path(seen[0][0]).suffix.lower() == ".exe" and seen[0][-1] == cfg
     assert Path(seen[1][0]).suffix.lower() == ".exe"
@@ -39,7 +39,7 @@ def test_refusal_names_the_exact_env_variable(tmp_path, monkeypatch):
         (tmp_path / f"{name}.cmd").write_text("@echo off", encoding="utf-8")
         monkeypatch.setenv(f"CCX_{name.upper()}_BIN", str(tmp_path / f"{name}.cmd"))
         with pytest.raises(RuntimeError) as e:
-            sync._run_mcp([*sync.bin_argv(name), "mcp", "get", "x"], "lbl")
+            sync.run_mcp([*sync.bin_argv(name), "mcp", "get", "x"], "lbl")
         assert f"CCX_{name.upper()}_BIN" in str(e.value) and "<NAME>" not in str(e.value)
 
 
@@ -50,7 +50,7 @@ def test_mcp_add_with_only_a_cmd_shim_is_a_clear_error_and_runs_nothing(tmp_path
     seen: list = []
     with patch("subprocess.run", lambda argv, **kw: seen.append(argv)):
         with pytest.raises(RuntimeError, match="batch shim"):
-            sync._run_mcp([*sync.bin_argv("claude"), "mcp", "add-json", "-s", "user", "d", '{"a":"%PATH%"}'], "lbl")
+            sync.run_mcp([*sync.bin_argv("claude"), "mcp", "add-json", "-s", "user", "d", '{"a":"%PATH%"}'], "lbl")
         assert sync._claude_has("d") is False
     assert seen == []
 
@@ -62,5 +62,5 @@ def test_codex_mcp_add_never_passes_env_text_to_a_cmd_shim(tmp_path, monkeypatch
     seen: list = []
     with patch("subprocess.run", lambda argv, **kw: seen.append(argv)):
         with pytest.raises(RuntimeError, match="batch shim"):
-            sync._run_mcp([*sync.bin_argv("codex"), "mcp", "add", "d", "--env", "K=a&b", "--", NASTY], "lbl")
+            sync.run_mcp([*sync.bin_argv("codex"), "mcp", "add", "d", "--env", "K=a&b", "--", NASTY], "lbl")
     assert seen == []

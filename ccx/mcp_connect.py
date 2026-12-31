@@ -26,9 +26,9 @@ from .agents.mcp_entries import printed
 from .config import Paths, hub_away, hub_dir, hub_named
 from .handoff_store import Rejected, init, validate_id
 from .mcp_jobs import LONG_WAIT, SHORT_WAIT
-from .plugintag import _in_plugin_cache
+from .plugintag import in_plugin_cache
 from .project import git_dirs
-from .sync import Plan, _run_mcp
+from .sync import Plan, run_mcp
 
 LEVELS = {"look": "see the jobs of this project and leave notes; starts nothing",
           "read": "also start jobs that change no files; each one uses the quota of the AI that does it",
@@ -127,7 +127,7 @@ def passing_copy(pkg: Path | None = None) -> str | None:
     """Why an entry must not name this copy of ccx: it goes away by itself. None for an installed one."""
     pkg = pkg or Path(__file__).resolve().parent
     parts = [x.lower() for x in pkg.parts]
-    if _in_plugin_cache(pkg):
+    if in_plugin_cache(pkg):
         return "this ccx is the copy inside a plugin, which the next plugin update replaces"
     if any(re.fullmatch(r"archive-v\d+", x) for x in parts) or "pipx" in parts and "venvs" not in parts:
         return "this ccx runs from a temporary copy (uvx or `pipx run`), which is deleted later"
@@ -187,7 +187,7 @@ def _off(raw: dict) -> bool:
 
 
 def _run(agent: str, args: list[str], cwd: Path) -> None:
-    _run_mcp([*agents.bin_argv(agent), *args], f"{agents.get(agent).command or agent} {' '.join(args[:2])} ...", cwd)
+    run_mcp([*agents.bin_argv(agent), *args], f"{agents.get(agent).command or agent} {' '.join(args[:2])} ...", cwd)
 
 
 def _known(only: list[str] | None) -> list[str]:
