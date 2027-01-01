@@ -286,7 +286,13 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
         said.update(_together(list((note.get("parts_done") or {}).values())))
         return said, "review_failed" if said["verdict"] == "issues" else None          # its fix round is over
     cfg = joblimits.within(cfg, rec.get("job_limits"))
-    parts, waiting, nobody = _plan(p, cfg, rec)
+    at_once = False
+    try:
+        parts, waiting, nobody = _plan(p, cfg, rec)
+    except NotNow as e:                   # ccx was gone when it ended (delegate.finish_cut_off): reviewed by whom it would have been then
+        if not rec.get("cut_off_after") or owed.on(cfg) and (e.waiting or len({w.vendor for w in implementation_writers(None, dict(rec), cfg)}) > 1):
+            raise
+        parts, waiting, nobody, at_once = None, [], "", True
     snap = run_snapshot(p, rec)
     if not snap or not note.get("tree"):
         raise NotNow("the change was not kept (no git snapshot of it), so it cannot be reviewed later: look at it yourself",
@@ -297,7 +303,7 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
         raise NotHere(str(e)) from None
     with _copy(note, snap) as at:
         if parts is None:
-            whole = _shown(p, rec, note, snap, at, None, note["tree"])
+            whole = {**_shown(p, rec, note, snap, at, None, note["tree"]), "at_once": at_once}
             half = list((note.get("parts_done") or {}).values())      # paid for before a third company was back
             review, kind = _ask(p, cfg, rec, at, whole, cost, half)
             return review if review.get("owed") else {**review, **_together([review, *half])}, kind
@@ -442,7 +448,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict, cost: list[dict]
         names = ", ".join(f"`{file_name(n)}`" for n in hidden[:20]) + (f" and {len(hidden) - 20} more" if len(hidden) > 20 else "")
         said += HIDDEN_NOTE.format(names=names)
     review_run(req, p, cfg, shadow, at.cwd, p.runs / rec["run_id"], run_agent=reviewer,
-               saved=Saved(at.snap, part["change"], said))
+               saved=Saved(at.snap, part["change"], said, bool(part.get("at_once"))))
     review = shadow["review"] if "verdict" in shadow["review"] else {"verdict": "not-run", "error": "no review was made"}
     if review["verdict"] == "not-run" and not review.get("owed"):
         raise RuntimeError("the cost cap of the run is reached" if shadow.get("max_usd") else
@@ -880,6 +886,18 @@ def _change(p: Paths, rid: str, **fields) -> None:
     with ledger.verdict_lock(p, rid):
         rec = {**ledger.load_run(p, rid), **fields}
         ledger.write_record(p.runs / rid, {k: v for k, v in rec.items() if v is not None or k not in fields})
+
+
+def leave(p: Paths, rid: str) -> None:
+    """The review of a run that was cut off could not be made, and without `[review] late` none is made later: it says so, as it
+    would have when the run ended."""
+    with ledger.verdict_lock(p, rid):
+        rec = ledger.load_run(p, rid)
+        if owed.is_owed(rec):
+            rec["review"] = {k: v for k, v in rec["review"].items() if k not in ("owed", "since", "until", "waiting_for", "quota", "by_hand", "not_kept")}
+            rec["review"]["error"] = str(rec["review"].get("error") or "").removeprefix("not reviewed yet: ")
+            ledger.write_record(p.runs / rid, rec)
+            owed.drop(p, rid)
 
 
 def _count(rec: dict, cost: dict) -> None:

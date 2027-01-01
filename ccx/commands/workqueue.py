@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from contextvars import copy_context
 from pathlib import Path
 
@@ -2645,7 +2645,7 @@ def _look_after_all(a, p, root: Path, it: dict, last: dict, cfg: dict) -> None:
 
 def _what_was_missing(a, p, root: Path, it: dict, last: dict, cfg: dict) -> bool:
     """A piece whose AI had ended when ccx was gone: only what was left is done now, its check and its review, and no AI writes it
-    again. True when its run ended by that, or its review is over now (or waits, as any that nobody can make just then)."""
+    again. True when its run ended by that, or its review is over now (with `[review] late` it may wait, as any)."""
     from .. import delegate, endkept, latereview, oslock, owed, repofiles
     try:
         if not _stopped(p, last) and (kept := endkept.of(p.runs / last["run_id"], last)):
@@ -2654,12 +2654,23 @@ def _what_was_missing(a, p, root: Path, it: dict, last: dict, cfg: dict) -> bool
                 _look_after_all(a, p, root, it, last, cfg)
                 repofiles.hold_changed(seen, Path(last["cwd"]), last)
             last = delegate.finish_cut_off(p, cfg, last, kept) or {}
+        elif last.get("cut_off_after") and owed.waits(p, last):
+            delegate.count_reviews(p, last["run_id"])
         if not last.get("cut_off_after"):
             return False
-        asked_to_stop = getattr(a, "stop_request", None)
-        if owed.waits(p, last) and not (asked_to_stop and asked_to_stop.exists()):
-            with suppress(oslock.Busy):                # another ccx makes the reviews that wait: it is among those
+        asked_to_stop, said = getattr(a, "stop_request", None), False
+        while owed.waits(p, ledger.load_run(p, last["run_id"])) and not (asked_to_stop and asked_to_stop.exists()):
+            try:
                 latereview.pay_all(p, cfg, only=last["run_id"])
+            except oslock.Busy:                        # one at a time for all projects: this one's turn comes, or it was among those
+                if not said:
+                    print(f"ccx: {it['id']}: its review waits until the one another ccx is at is over", file=sys.stderr)
+                said = True
+                time.sleep(1)
+                continue
+            if not owed.on(cfg):
+                latereview.leave(p, last["run_id"])
+            break
     except Exception as e:  # noqa: BLE001 — the piece goes on as far as it was written down
         print(f"ccx: {it['id']}: what was left to do of its run {last.get('run_id')} could not be done: {type(e).__name__}: {e}", file=sys.stderr)
     return True

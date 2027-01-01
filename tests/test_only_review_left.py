@@ -9,10 +9,11 @@ import sys
 import time
 from unittest import mock
 
-from ccx import delegate, endkept, ledger, owed, snapshots
+from ccx import delegate, endkept, ledger, oslock, owed, snapshots
 from ccx import queue as wq
 from ccx.commands import workqueue
 from test_late_review import ONE, TWO, Late as _Late
+from test_third_vendor import _path_with_only_python_and_git
 
 CHECK = ("import os, pathlib, time\n"
          "pathlib.Path('ran.txt').open('a').write('x')\n"
@@ -20,6 +21,16 @@ CHECK = ("import os, pathlib, time\n"
          "    pathlib.Path(os.environ['HANG']).write_text(str(os.getpid()))\n"
          "    time.sleep(60)\n"
          "raise SystemExit(0 if 'def two' in pathlib.Path('two.py').read_text() else 1)\n")
+WAITS = ("import glob, json, os, pathlib, time\n"          # one that fails does so once the review beside it is over
+         "end = time.monotonic() + 30\n"
+         "while 'def two' not in pathlib.Path('two.py').read_text() and time.monotonic() < end:\n"
+         "    try:\n"
+         "        if any(r.get('ok') and r['label'].startswith('review:') for r in (\n"
+         "                json.load(open(f, encoding='utf-8')) for f in glob.glob(os.environ['RUNS'] + '/*/run.json'))):\n"
+         "            break\n"
+         "    except (OSError, ValueError, AttributeError):\n"
+         "        pass\n"
+         "    time.sleep(0.1)\n")
 WRITES = {"files": {"one.py": ONE, "two.py": TWO}}
 
 
@@ -131,17 +142,55 @@ class TestTheReview(OnlyReviewLeft):
         self.resume()
         self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews()), self.it()["run"]), ("done", 2, 3, self.runs()[-1]["run_id"]))
 
-    def test_nobody_can_review_it_now(self):
+    def test_with_one_company_here_it_is_reviewed_as_ever(self):
+        del self.env["CCX_CLAUDE_BIN"]
+        self.env["PATH"] = _path_with_only_python_and_git()
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.says("codex", "hang")
+        self.killed_when(lambda: self.reviews() and self.kept().get("checked"))
+        self.resume()
+        review = self.runs()[0]["review"]
+        self.assertEqual((self.it()["status"], self.wrote(), [x["who"] for x in self.reviews()]), ("done", 1, ["codex"] * 2))
+        self.assertEqual((review["verdict"], review["independent"]), ("pass", False), review)
+
+    def test_when_nobody_can_review_it_the_run_says_so(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review(*["quota"] * 9)
+        self.says("codex", *["quota"] * 9)
+        self.resume()
+        review = self.runs()[0]["review"]
+        self.assertEqual((self.it()["status"], self.wrote(), review["verdict"], owed.ids(self.p)), ("done", 1, "not-run", []), review)
+        self.assertFalse(review.get("owed"))
+
+    def test_the_review_of_another_project_is_made_first(self):
         self.steps("codex", WRITES, WRITES)
         self.piece()
         self.cut_in_the_review()
-        self.quota("claude", 1.0)
+        said = self.plan / "stderr.txt"
+        with oslock.hold(self.p.state / owed.FOLDER / "pay.lock", 0, "the test"), said.open("w", encoding="utf-8") as err:
+            run = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "q", "--cwd", str(self.repo), "resume"], env=self.env,
+                                   stdout=subprocess.DEVNULL, stderr=err, cwd=self.repo)
+            end = time.monotonic() + 60
+            while "its review waits" not in said.read_text(encoding="utf-8") and time.monotonic() < end and run.poll() is None:
+                time.sleep(0.05)
+            self.assertIsNone(run.poll(), said.read_text(encoding="utf-8"))
+        run.wait(60)
+        self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews())), ("done", 1, 2), said.read_text(encoding="utf-8"))
+
+    def test_the_review_of_an_earlier_attempt_is_counted_once(self):
+        self.steps("codex", {"files": {"one.py": ONE, "two.py": "x = 1\n"}}, WRITES, WRITES)
+        self.piece()
+        self.says("claude", "pass", "hang")
+        (self.repo / "chk.py").write_text(WAITS + CHECK, encoding="utf-8")
+        self.git("commit", "-q", "-am", "a check that takes its time")
+        self.env["RUNS"] = str(self.p.runs)
+        self.killed_when(lambda: len(self.reviews()) == 2 and self.kept().get("checked"))
         self.resume()
-        rec = self.runs()[0]
-        self.assertEqual((self.it()["status"], self.wrote(), owed.is_owed(rec)), ("unverified", 1, True), rec["review"])
-        self.quota("claude", 0.1)
-        self.assertEqual(self.pay(rec["run_id"]), [{"run_id": rec["run_id"], "review": "pass"}])
-        self.assertEqual(self.it()["status"], "done")
+        self.assertEqual((self.it()["status"], self.wrote(), len(self.runs()[0]["attempts"])), ("done", 2, 2))
+        review, dropped = self.runs()[0]["review"], self.runs()[0]["review_dropped"]
+        self.assertEqual((review["usd"], review["usd_unknown"]), (dropped["usd"], 1))         # one each, and the one that was cut off
 
     def test_cut_off_once_more_while_the_review_is_made_up_for(self):
         self.steps("codex", WRITES, WRITES)
@@ -150,6 +199,7 @@ class TestTheReview(OnlyReviewLeft):
         self.killed_when(lambda: len(self.reviews()) == 2, verb="resume")
         self.resume()
         self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews())), ("done", 1, 3))
+        self.assertEqual(self.runs()[0]["review"]["usd_unknown"], 2)          # what the two that were cut off cost is not known
 
     def test_the_files_changed_since(self):
         for name, text in (("two.py", TWO + "# mine\n"), ("mine.txt", "x")):
@@ -248,6 +298,58 @@ class TestTheCheck(OnlyReviewLeft):
         self.resume()
         self.assertEqual((self.it()["status"], self.runs()[0]["kind"], self.wrote()), ("done", "interrupted", 2))
 
+    def test_an_ai_that_changed_nothing_is_not_taken_as_done(self):
+        """The check leaves a file git knows nothing of: that is not what the AI did."""
+        self.conf(mode="off")
+        for name, text in WRITES["files"].items():
+            (self.repo / name).write_text(text, encoding="utf-8")
+        (self.repo / ".gitignore").write_text("", encoding="utf-8")
+        self.git("add", "one.py", "two.py", ".gitignore")
+        self.git("commit", "-q", "-m", "there already")
+        self.steps("codex", {}, {})
+        self.piece()
+        self.cut_in_the_check()
+        self.assertFalse(self.kept())
+        self.resume()
+        self.assertEqual((self.runs()[0]["kind"], self.wrote()), ("interrupted", 2))
+
+    def test_a_file_that_came_since_is_nobodys_work(self):
+        self.conf(mode="off")
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_check()
+        (self.repo / "mine.txt").write_text("x", encoding="utf-8")
+        self.resume()
+        self.assertEqual((self.runs()[0]["kind"], self.wrote()), ("interrupted", 2))
+
+    def test_a_check_that_leaves_files(self):
+        """What it leaves when it is run now is as in a run that came to its end."""
+        self.conf(mode="off")
+        (self.repo / "chk.py").write_text(CHECK.replace("raise SystemExit", "pathlib.Path('report.txt').write_text('x')\nraise SystemExit"), encoding="utf-8")
+        self.git("commit", "-q", "-am", "a report")
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_check()
+        self.resume()
+        self.assertEqual((self.it()["status"], self.wrote(), (self.repo / "report.txt").exists()), ("done", 1, True))
+
+    def test_a_project_in_a_folder_of_the_repository(self):
+        """The same look at the change as in a run that came to its end (review._decided): its own files outside its folder, too."""
+        self.env["FAKE_FILES_CHANGED"] = "../one.py;../two.py"
+        sub = self.repo / "app"
+        sub.mkdir()
+        (sub / "chk.py").write_text(CHECK.replace("'two.py'", "'../two.py'"), encoding="utf-8")
+        (sub / "x.txt").write_text("x", encoding="utf-8")
+        self.git("add", "app")
+        self.git("commit", "-q", "-m", "app")
+        self.repo = sub
+        self.steps("codex", {"files": {"../one.py": ONE, "../two.py": TWO}}, WRITES)
+        self.piece()
+        self.cut_in_the_check()
+        had = len(self.reviews())
+        self.resume()
+        self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews()) - had), ("done", 1, 1), self.runs()[0].get("review"))
+
 
 class TestLate(OnlyReviewLeft):
     """[review] late is on."""
@@ -259,3 +361,15 @@ class TestLate(OnlyReviewLeft):
         self.cut_in_the_review()
         self.resume()
         self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews()), owed.ids(self.p)), ("done", 1, 2, []))
+
+    def test_nobody_can_review_it_now(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        self.quota("claude", 1.0)
+        self.resume()
+        rec = self.runs()[0]
+        self.assertEqual((self.it()["status"], self.wrote(), owed.is_owed(rec)), ("unverified", 1, True), rec["review"])
+        self.quota("claude", 0.1)
+        self.assertEqual(self.pay(rec["run_id"]), [{"run_id": rec["run_id"], "review": "pass"}])
+        self.assertEqual(self.it()["status"], "done")
