@@ -36,7 +36,7 @@ SAID = {"execution": {"running": "", "finished": "", "unknown": "", "stopped": "
 ENDED = {"no_changes": "it says it is done, but changed nothing", "no_answer": "it gave no answer",
          "check_baseline_failed": "its check fails without its change too", "names": "it uses names that are defined nowhere",
          "gone": "it ended before it wrote anything down", "cut": "its ccx is no longer there: it was cut off",
-         "silent": "it has written nothing for a while: it may be stuck", "lost": "it was started, and no run of it is recorded"}
+         "silent": "it has written nothing for a while: it may be stuck", "lost": "it was started, and no run of it is recorded yet"}
 CODES = {"partial": "", "stopped": "it was stopped", "stale_receipt": ""}
 
 
@@ -143,14 +143,15 @@ def _why(row, item, rec):
     """The reason a person can read: a sentence of ccx or the agent before a word for the kind of end."""
     result, hit, why = as_dict(rec.get("result")), as_dict(item.get("cap_hit")), str(item.get("why") or "")
     kind = str(rec.get("kind") or "")
-    if row["status"] == "stale" and not rec:
+    again = item.get("status") == "doing"
+    if not rec and (again or row["status"] == "stale"):
         kind = "gone" if row["source"] == "run" else "lost"
     elif row["status"] == "stale" and rec.get("state") == "running":
         kind = "cut" if row.get("owner_alive") is False else "silent"
     elif kind in ("", "ok") and as_dict(rec.get("namecheck")).get("hits"):
         kind = "names"
     # The queue keeps the agent's words, or why it did not start; while it is at work again, those of the time before.
-    said, own = result.get("summary"), item.get("summary") if row["status"] != "stale" else None
+    said, own = result.get("summary"), None if again else item.get("summary")
     return (hit.get("said") or (why if why not in CODES else "") or (own if own and _short(own) != _short(said or "") else "")
             or rec.get("error") or (said if result.get("status") != "done" else None) or ENDED.get(kind) or CODES.get(why))
 

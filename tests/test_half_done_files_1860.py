@@ -150,6 +150,11 @@ def test_a_renamed_file_is_told_by_its_new_name(tmp_path, monkeypatch):
     monkeypatch.setattr(unsaid, "_text_now", lambda path: open(tmp_path / "no-such", "rb"))           # a file that cannot be opened
     assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py", "old.py"]
 
+    def slow(*_):
+        raise subprocess.TimeoutExpired("git", 30)
+    monkeypatch.setattr(unsaid, "_texts", slow)
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py", "old.py"]
+
 
 def test_a_folder_moved_whole_is_told_by_its_new_names(tmp_path):
     git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)  # noqa: E731

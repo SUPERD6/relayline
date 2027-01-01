@@ -581,6 +581,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     merged = {"pieces": ids, "first_run": first, "fix_run": fix_id, "fix_runs": fix_runs,
               "spun_off": {pieces[n]["id"]: v["run_id"] for n, v in spun.items()},
               **({"unattributed": unattributed} if unattributed else {}),
+              **({"changed_not_said_more": base["changed_not_said_more"]} if unsaid and base.get("changed_not_said_more") else {}),
               **({"stopped": stop_kind, "stopped_run": stop_run} if stop_kind else {}),
               **({"held": held} if held else {})}
     baseline_held = (not (stop_kind or held) and any(x["state"] == BASELINE_FAILED for x in pieces)
@@ -600,9 +601,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                    files_changed=files if files is not None else changed, status=x["state"])
         if files is not None and unsaid:         # each piece names its own
             out["changed_not_said"] = [unsaid[x] for x in _piece_files(t, list(unsaid), [x for x in tasks if x is not t])]
+            out.pop("changed_not_said_more", None)         # not known whose those are: `merged` has the number
             if not out["changed_not_said"]:
                 del out["changed_not_said"]
-                out.pop("changed_not_said_more", None)
         if files is None:
             out["files_note"] = "this piece declared no paths: these are the whole merged run's files"
         out.pop("check", None)
