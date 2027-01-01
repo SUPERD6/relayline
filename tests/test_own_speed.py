@@ -91,6 +91,13 @@ def test_a_large_config_is_left_to_git(tmp_path, git_calls, monkeypatch):
     assert gitconfig._read(f) == gitconfig._read(f) == {"user.name": ["\na"]} and len(git_calls) == 2
 
 
+def test_a_config_that_says_it_is_empty_is_left_to_git(tmp_path, git_calls, monkeypatch):
+    """Files that the system makes up say so, whatever is in them; one of them never ends."""
+    monkeypatch.setattr(gitconfig, "_bytes", lambda path: pytest.fail("read"))
+    (tmp_path / "config").touch()
+    assert gitconfig._read(tmp_path / "config") == {} and len(git_calls) == 1
+
+
 def test_a_config_git_cannot_read_is_asked_about_again(tmp_path, git_calls):
     f = tmp_path / "config"
     f.write_bytes(b"[user\n")

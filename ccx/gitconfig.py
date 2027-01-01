@@ -477,7 +477,7 @@ def _whole(path: Path) -> bytes | None:
     looks some ten times). None for any other, for a large one, and where ccx and git may not find the same file: git
     runs in another folder, and a link in /proc can lead each program elsewhere. Git reads those itself, every time."""
     try:
-        if path.stat().st_size > HOOK_BYTES or _way(path)[2]:
+        if not 0 < path.stat().st_size <= HOOK_BYTES or _way(path)[2]:             # what the system makes up says 0
             return None
     except OSError:
         return None

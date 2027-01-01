@@ -29,6 +29,7 @@ import time
 import urllib.request
 import uuid
 from collections import Counter
+from contextlib import suppress
 from pathlib import Path
 
 from bench_hook_start import gen, git
@@ -423,7 +424,8 @@ def away(folder):
     if os.name == "nt":
         for at, _, files in os.walk(folder):
             for f in files:
-                os.chmod(os.path.join(at, f), 0o600)
+                with suppress(OSError):                # gone meanwhile
+                    os.chmod(os.path.join(at, f), 0o600)
     shutil.rmtree(folder, ignore_errors=True)
     if os.path.exists(folder):
         print(f"could not delete all of {folder}", file=sys.stderr)
@@ -449,7 +451,7 @@ def main():
     Place.git = a.git and str(Path(a.git).resolve())
     repos = {n: Path(f).resolve() for n, f in (x.split("=", 1) for x in a.checkout)}
     names, sizes, got = list(repos), [int(x) for x in a.history.split(",")], {}
-    commit = {n: subprocess.run(["git", "describe", "--always", "--dirty"], cwd=f, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip() for n, f in repos.items()}
+    commit = {n: subprocess.run(["git", "describe", "--always", "--dirty"], cwd=f, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip() or "unknown" for n, f in repos.items()}
     print(f"# ccx measured: {', '.join(f'{n} = {c}' for n, c in commit.items())}\n\n{time.strftime('%Y-%m-%d %H:%M')}, {sys.platform}, Python {sys.version.split()[0]}, "
           f"{os.cpu_count()} processors, {a.repeat} rounds, fake AIs")
     for size in sizes:
