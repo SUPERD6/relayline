@@ -362,14 +362,14 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
 
 def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float, set] | None:
     """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece
-    without its own cap may, the parts with one of their own); None: that cannot be read. An ended piece too: it can be put back to be done."""
+    without its own cap may, the parts that were given more by one of their own); None: that cannot be read. An ended piece too: it can be put back to be done."""
     try:
         q, usual = q or wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
                 {i: ((wq.shared_cap(q, it, usual) or math.inf) if it.get("part") else
                      usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
                      math.inf if it.get("budget_usd") is None else float(it["budget_usd"]), float(it.get("cost_usd") or 0))
-                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if it.get("cap_own")})
+                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if wq.given_more(it)})
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         return None
 
@@ -1591,8 +1591,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if max_usd is not None:
                 fields["max_usd"] = named
                 if part:
-                    most = wq.may_cost(q, wq.without_own(q, current), _cap_config()[1])      # a lower cap is no money beside that of the others
-                    fields |= {"cap_own": True, "cap_within": bool(named and most and named <= most)}
+                    most = wq.may_cost(q, wq.without_own(current), _cap_config()[1])      # a lower cap is no money beside that of the others
+                    fields |= {"cap_own": True, "cap_within": bool(named and (not most or named <= most))}
                 elif cap_since is not None and (current.get("cap_at") or 0) > cap_since:
                     pass                                    # said again: the amount on the piece stays, and so does whose it is
                 elif (current.get("max_usd") is None or current.get("cap_line")) and only_lowers(q, current):

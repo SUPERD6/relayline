@@ -2046,9 +2046,15 @@ def shared_cap(q: dict, it: dict, usual: float | None, typed: float | None = Non
     return min(filter(None, caps), default=0) if caps else usual
 
 
-def without_own(q: dict, it: dict) -> dict:
-    """This part as if nobody had given it a cap of its own: what it and its parts cost is paid from the cap above."""
-    return {**it, "cap_own": False, "cap_within": False, "max_usd": None, "cost_usd": _cost(q, it)}
+def given_more(it: dict) -> bool:
+    """A person gave this part a cap of its own that is money beside what the parts share (`cap_within`: it is no more than it
+    could have had of that anyway, and it is paid from there)."""
+    return bool(it.get("cap_own") and not it.get("cap_within"))
+
+
+def without_own(it: dict) -> dict:
+    """This part as if nobody had given it a cap of its own."""
+    return {**it, "cap_own": False, "cap_within": False, "max_usd": None}
 
 
 def _paid_with(q: dict, payer: dict):
@@ -2056,7 +2062,7 @@ def _paid_with(q: dict, payer: dict):
     for k in children(q, payer["id"]):
         if k.get("part"):
             yield k
-            if not k.get("cap_own"):
+            if not given_more(k):
                 yield from _paid_with(q, k)
 
 
@@ -2065,23 +2071,29 @@ def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float
     cost is gone, one that is at work keeps what it was started with (not with `held` False), and what is left is divided
     among this one and those that can come to work beside it. One that comes after it, or waits for the same file, gets
     what this one leaves."""
-    whole, who = shared_cap(q, it, usual), payer(q, it)
-    if who.get("cap_within") and (most := may_cost(q, without_own(q, who), usual, held)):       # its own cap gave it nothing more
-        whole = min(whole or most, most)
-    if not whole or who["id"] == it["id"]:
-        return whole
+    at, caps = it, []
+    while True:
+        whole, who = shared_cap(q, at, usual), payer(q, at)
+        caps.append(whole if not whole or who["id"] == it["id"] else _rest(q, it, who, whole, held))
+        if not who.get("cap_within"):
+            return min(filter(None, caps), default=caps[0])
+        at = without_own(who)                                          # its own cap gave it nothing more: the one above holds too
+
+
+def _rest(q: dict, it: dict, who: dict, whole: float, held: bool) -> float:
+    """What of `whole`, the cap of `who`, is there for this part, with what it has cost."""
     parts = list(_paid_with(q, who))
     split, own, others = {k["parent"] for k in parts}, float(it.get("cost_usd") or 0), [k for k in parts if k["id"] != it["id"]]
     ends = [k for k in others if k["id"] not in split]
     left = whole - float(who.get("cost_usd") or 0)
     even = max(0.0, left) / (len(ends) + sum(bool(k.get("cost_unknown")) for k in others if k["id"] in split) + 1)
     for k in others:
-        used = _cost(q, k) if k.get("cap_own") else float(k.get("cost_usd") or 0)
+        used = _cost(q, k) if given_more(k) else float(k.get("cost_usd") or 0)
         if k["status"] == "doing":
             used = max(used, held and k.get("cap_now") or 0)
-        elif _unknown(q, k) if k.get("cap_own") else k.get("cost_unknown"):       # no less than its equal share
+        elif _unknown(q, k) if given_more(k) else k.get("cost_unknown"):       # no less than its equal share
             used = max(used, even)
-        left -= min(used, even) if k.get("cap_own") and not k.get("cap_within") else used       # a person gave it more: not from the others'
+        left -= min(used, even) if given_more(k) else used       # a person gave it more: not from the others'
     beside = [k for k in ends if k["status"] in ("todo", "dep_blocked") and not clash(k, it, q.get("root"))
               and it["id"] not in prerequisites(q, k["id"]) and k["id"] not in prerequisites(q, it["id"])]
     return max(LEAST_CAP, own + max(0.0, left - own) / (len(beside) + 1))
