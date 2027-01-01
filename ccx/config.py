@@ -409,16 +409,16 @@ def _deep_merge(base: dict, over: dict) -> dict:
 
 
 class NoTable(str):
-    """In place of the daily total where a file's [run] is no table: what is wrong, and in which file. It is no number, so
-    nothing billed per token starts by it, and a [run] of a later file does not hide it unless that one names a total."""
+    """In place of the daily total and of the cap of a job where a file's [run] is no table: what is wrong, and in which file.
+    It is no number, so nothing it would hold starts by it, and a [run] of a later file hides it only for what that one names."""
 
 
 def _run_checked(over: dict, f: Path) -> dict:
     """One settings file as read. Its other [run] settings, if it is no table, stay as the files before it have them."""
     if isinstance(over.get("run", {}), dict):
         return over
-    way = "" if f.name == "settings.toml" else ", or `ccx config set run.paid_daily_usd N`"
-    return {**over, "run": {"paid_daily_usd": NoTable(f"[run] in {f.name} must be a table. Repair it there{way}")}}
+    return {**over, "run": {key: NoTable(f"[run] in {f.name} must be a table. Repair it there" + (
+        "" if f.name == "settings.toml" else f", or `ccx config set run.{key} N`")) for key in ("paid_daily_usd", "max_usd")}}
 
 
 _DISPLAY = ContextVar("display_config", default=None)
@@ -692,6 +692,27 @@ def paid_total(cfg: dict) -> float:
     if isinstance(total, NoTable):
         raise LimitWrong(str(total))
     return day_usd("[run] paid_daily_usd", total, number_only=True)
+
+
+def job_cap(key: str, v) -> float | None:
+    """The cap of a job as typed (`--max-usd`, `--max-tokens`) or set (`[run] max_usd`, `max_tokens`): 0 = no limit (None).
+    What is no amount (`"$5"`, `[]`, `true`, a negative or an infinite one) is an error: taken for none it would hold nothing."""
+    if isinstance(v, NoTable):
+        raise LimitWrong(str(v))
+    whole = key == "max_tokens"
+    try:
+        n = float("nan") if isinstance(v, bool) or whole and not isinstance(v, int) else float(v)
+    except (TypeError, ValueError, OverflowError):
+        n = float("nan")
+    if v is not None and not 0 <= n < float("inf"):      # inf is no JSON in the run record either
+        raise LimitWrong(f"[run] {key} / --{key.replace('_', '-')} must be 0 (no limit) or a positive "
+                         f"{'whole number' if whole else 'amount'}, not {str(v)[:30]!r}: write a plain number")
+    return None if v is None else (v if whole else n) or None
+
+
+def usual_cap(cfg: dict, key: str) -> float | None:
+    """`[run] max_usd` or `[run] max_tokens`."""
+    return job_cap(key, (cfg.get("run") or {}).get(key))
 
 
 def day_usd(name: str, value, *, number_only: bool = False) -> float:
