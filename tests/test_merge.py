@@ -355,6 +355,13 @@ class TestBatchMerge(AdapterEnv):
         out, _ = self.batch(tasks, "--merge", code=0)
         self.assertEqual([r.get("changed_not_said") for r in out["results"]], [["pkg/a.txt"], ["pkg/b.txt"]])
         self.assertEqual(out["merged"][0]["unattributed"], ["a.py", "pkg/c.txt"])
+        self.assertNotIn("changed_not_said_more", out["merged"][0])
+        for t in tasks:                                          # more than are named: how many is said of the whole run
+            t["again"] = True
+        self.env["FAKE_WRITE"] = ";".join(f"{x}.txt=newer" for x in ("a", "b", *(f"c{n}" for n in range(35))))
+        out, _ = self.batch(tasks, "--merge", code=0)
+        self.assertEqual([(r.get("changed_not_said"), r.get("changed_not_said_more")) for r in out["results"]], [(["pkg/a.txt"], None), (["pkg/b.txt"], None)])
+        self.assertGreater(out["merged"][0]["changed_not_said_more"], 0)
 
     def test_undo_piece_restores_only_that_pieces_paths(self):
         for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",

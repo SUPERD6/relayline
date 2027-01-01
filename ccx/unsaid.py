@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from collections import Counter
 
 from .folders import LEFT_OUT
@@ -35,7 +36,7 @@ def left_unsaid(p, record: dict, snap: dict | None) -> list[str]:
         gone = [f for f in files if not os.path.lexists(os.path.join(top, f))]
         try:
             moved = _renamed(snap, gone, named) if gone and named else set()
-        except (OSError, ValueError):       # a file that is held: both names then
+        except (OSError, ValueError, subprocess.SubprocessError):       # a file that is held, a git that takes too long: both names then
             moved = set()
         return [f for f in files if f not in moved]
     except Exception:  # noqa: BLE001 — a missing git never fails the run

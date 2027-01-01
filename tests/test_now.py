@@ -107,7 +107,11 @@ def test_a_run_without_a_record_yet_has_nothing_to_say():
     assert card._why(_row("run", "stale"), {}, going).endswith("it may be stuck")
     again = {"status": "doing", "summary": "all done"}                       # the words of the time before
     assert card._why({**_row("queue", "stale"), "owner_alive": False}, again, going).endswith("it was cut off")
-    assert "no run of it" in card._why(_row("queue", "stale"), again, {})
+    for status in ("stale", "conflict"):                                   # a conflict: its run has no record so far
+        assert "no run of it" in card._why(_row("queue", status), again, {})
+    assert card._why(_row("queue", "quota"), again, {"kind": "quota", "error": "the limit is reached"}) == "the limit is reached"
+    idle = {"status": "todo", "summary": "the skill is broken, nothing new was started"}       # why it did not start again
+    assert card._why(_row("queue", "stale"), idle, {"kind": "check_failed", "result": {"status": "done", "summary": "all done"}}) == idle["summary"]
     assert not card._why(_row(), {}, {})
 
 
