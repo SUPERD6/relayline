@@ -114,8 +114,9 @@ def one_line(text, size: int) -> str:
     return s if len(s) <= size else s[:size - 1] + "…"
 
 
-# what colours a terminal's text, and the other codes it takes: as they are, and a colour as JSON or a repr writes it
-CODES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Z]|\\(?:u001b|x1b|033|e)\[[0-9;:]*m", re.I)
+# what colours a terminal's text, and the other codes it takes; the second also as JSON or a repr writes one
+_CODES = r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Z]|\x1b[=>78cDEHMNOZ]|[\x0e\x0f]"
+CODES, CODES_WRITTEN = re.compile(_CODES), re.compile(_CODES + r"|\\+(?:u001b|u009b|x1b|x9b|033|e)(?:(?<=9b)|\[)[0-?]*[ -/]*[@-~]|\\+(?:u001b|x1b|033|e)[()][0-9A-Z]|\\+(?:u000|x0)[ef]", re.I)
 
 
 def spaced(s: str) -> str:

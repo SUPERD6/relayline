@@ -28,7 +28,7 @@ from pathlib import Path
 from .config import loads_deep_safe
 from .logfile import WRONG_FORM, log_lines, read_records, take_each, text_or_none
 from .osproc import git_exe
-from .printed import CODES
+from .printed import CODES_WRITTEN
 from .safely import mtime
 
 
@@ -312,22 +312,31 @@ def _private_keys(text: str):
             yield m.start(), at
 
 
-def _also_without_codes(find: Callable[[str], Iterable[tuple[int, int]]], text: str) -> list[tuple[int, int]]:
-    """What `find` finds in the text as it is, and in it as a terminal shows it, without the codes for colours."""
-    got = list(find(text))
-    if codes := [m.span() for m in CODES.finditer(text)]:
-        parts, starts, shown, at = [], [], 0, 0                # starts: (where a part begins as it is shown, and in the text)
-        for a, b in [*codes, (len(text), 0)]:
+def readings(text: str) -> list[str]:
+    """The ways to look for something in what a program printed: as it is and, when there are codes for a terminal in it, without them (one
+    may stand within a word) and with blanks for them (one may move the cursor, and part two words)."""
+    if not CODES_WRITTEN.search(text):
+        return [text]
+    return [text, CODES_WRITTEN.sub("", text), CODES_WRITTEN.sub(lambda m: " " * len(m[0]), text)]
+
+
+def _in_each_reading(find: Callable[[str], Iterable[tuple[int, int]]], text: str) -> list[tuple[int, int]]:
+    """What `find` finds in any of the `readings`, as places in the text as it is."""
+    first, *others = readings(text)
+    got = list(find(first))
+    if others:
+        starts, shown, at = [], 0, 0                           # (where a part begins without the codes, and in the text)
+        for a, b in [*(m.span() for m in CODES_WRITTEN.finditer(text)), (len(text), 0)]:
             if a > at:
-                parts.append(text[at:a])
                 starts.append((shown, at))
                 shown += a - at
             at = b
 
         def where(i: int) -> int:
-            first, there = starts[bisect_right(starts, i, key=lambda x: x[0]) - 1]
-            return there + i - first
-        got += [(where(a), where(b - 1) + 1) for a, b in find("".join(parts)) if b > a]
+            part, there = starts[bisect_right(starts, i, key=lambda x: x[0]) - 1]
+            return there + i - part
+        got += [(where(a), where(b - 1) + 1) for a, b in find(others[0]) if b > a]
+        got += find(others[1])
     return sorted(got)
 
 
@@ -373,7 +382,7 @@ def redact_agreed(text: str) -> str:
 def without_keys(text: str) -> str:
     """What a program printed, for someone who has to work with it: only what looks like a key is taken out. A commit's
     number stays, and so does what is merely called a token (`assert token == 'abc'`), unlike with `redact`."""
-    return redacted(_without(text, _also_without_codes(_private_keys, text)), *_KEYS_OF_ONE_LINE, _AWS_SECRET)
+    return redacted(_without(text, _in_each_reading(_private_keys, text)), *_KEYS_OF_ONE_LINE, _AWS_SECRET)
 
 
 # a mask that is there already: all of a value but for marks, up to where the next thing begins
@@ -396,7 +405,7 @@ def _found(kind: re.Pattern, text: str):
 def redacted(text: str, *kinds: re.Pattern) -> str:
     """Without what any of them finds. Each looks at the whole text: what one takes away does not hide from another where
     a secret begins. Its own answer given to it again stays as it is."""
-    return _without(text, _also_without_codes(lambda t: [x for k in kinds for x in _found(k, t)], text))
+    return _without(text, _in_each_reading(lambda t: [x for k in kinds for x in _found(k, t)], text))
 
 
 def _user_text(t: str, history: bool = False) -> str | None:

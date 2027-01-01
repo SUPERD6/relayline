@@ -285,14 +285,14 @@ def _below(p: Paths, top: Path, out: list[dict]) -> list[Path]:
 def _has_key(p: Paths, f: Path, name: str) -> bool:
     """Something in it looks like a key or a password. A note or a row is told by the look of the key alone (docs/backup.md
     says so); settings and the MCP registry also by the name before it, a skill's scripts by both."""
-    from .transcript import COMMAND_SECRETS, KEYS
+    from .transcript import COMMAND_SECRETS, KEYS, readings
     if keyfiles.is_key(name):
         return True
     try:
         text = f.read_bytes().decode("utf-8", "replace")
     except OSError:
         return False                                    # `pack` says why it cannot be read
-    if KEYS.search(text):
+    if any(KEYS.search(x) for x in readings(text)):
         return True
     if f in (p.settings, p.user_tiers, p.state / "layout.toml", p.mcp_registry):
         try:
@@ -322,9 +322,9 @@ def _in(x, name: str = "") -> bool:
 def key_in_command(command: str, args: list) -> bool:
     """A key or a password in a command that another tool would be given: by its look, by the name before it, or the
     password of an address. A wrong yes costs a line to the person, not a file, so a short one counts, unlike for a pack."""
-    from .transcript import KEYS
+    from .transcript import KEYS, readings
     line = _COMMIT_URL.sub(r"\1", " ".join(str(x) for x in (command, *args)).replace("\\\"", '"'))
-    if KEYS.search(line) or _LONG_HEX.search(line):
+    if any(KEYS.search(x) for x in readings(line)) or _LONG_HEX.search(line):
         return True
     words = [w.strip("\"'") for w in line.split()]
     named = _GIVEN.findall(line) + [(a, b) for a, b in zip(words, words[1:]) if a[:1] == "-" != b[:1] and "=" not in a]
@@ -358,8 +358,9 @@ def _said_in(text: str) -> bool:
 
 
 def _values(text: str, kinds):
-    for k in kinds:
-        for m in k.finditer(text):
+    from .transcript import readings
+    for k, one in ((k, x) for x in readings(text) for k in kinds):
+        for m in k.finditer(one):
             v = m.group("v") if "v" in k.groupindex else m.group().partition(":")[2]        # name:password@ of an address
             yield v.strip("\\\"'")
 
