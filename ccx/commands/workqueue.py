@@ -1269,7 +1269,7 @@ def _told_split(p, root: Path, it: dict, kids: list, rec: dict, typed: bool) -> 
     return out
 
 
-def _more_of_it(out: dict, p, it: dict, rec: dict, res: dict, fields: dict, *, why, route: dict, unknown: bool, sha, resume: str | None) -> dict:
+def _more_of_it(out: dict, it: dict, rec: dict, res: dict, fields: dict, *, why, route: dict, unknown: bool, sha, resume: str | None) -> dict:
     """What else the lead is told of a piece that ran."""
     if login := (rec.get("check") or {}).get("login_hint"):
         out["login_hint"] = login
@@ -1415,7 +1415,7 @@ def _no_result(p, root: Path, it: dict, live: str, rec: dict) -> dict:
     return _stale(it, rec)
 
 
-def _done_already(p, root: Path, it: dict, m: dict, live: str) -> tuple:
+def _done_already(p, root: Path, it: dict, m: dict) -> tuple:
     """The key of this work, and the run that did the same before, if there was one."""
     from .delegation import done_before
     # its `worktree` is where its last run was, not a wish as in a plan: a later try is the same task
@@ -1553,7 +1553,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
-        name, before = _done_already(p, root, it, m, live)
+        name, before = _done_already(p, root, it, m)
         try:
             held.enter_context(same_task.hold_here(p, name, live))
         except same_task.Going as e:
@@ -1691,7 +1691,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             out["asks"] = decisions.describe(fields["questions"][-1])
         if got is not None:
             got["again"] = again
-        return _more_of_it(out, p, it, rec, res, fields, why=why, route=route, unknown=unknown, sha=sha, resume=resume)
+        return _more_of_it(out, it, rec, res, fields, why=why, route=route, unknown=unknown, sha=sha, resume=resume)
     except wq.StartBlocked as stop:
         if live:
             _dropped_empty_run(p, live)
