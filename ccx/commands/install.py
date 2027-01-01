@@ -147,17 +147,20 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
     return 0
 
 
+def cmd_antigravity_skill(a) -> int:
+    from ..sync import Plan, sync_antigravity_skill
+    p, plan = paths(), Plan(apply=a.apply)
+    if a.apply:
+        keep_hub_words(p)
+    sync_antigravity_skill(p, plan, on=a.switch == "on")
+    return _show_plan(plan)
+
+
 def cmd_skills(a) -> int:
     """Find a skill in the shared library before writing a new one (names + descriptions only: cheap)."""
     p = paths()
     if a.skills_cmd == "install":
         return _skills_install(p, a.replace, a.apply)
-    if a.skills_cmd == "antigravity":
-        from ..sync import Plan, sync_antigravity_skill
-        if a.apply:
-            keep_hub_words(p)
-        sync_antigravity_skill(p, plan := Plan(apply=a.apply), on=a.switch == "on")
-        return _show_plan(plan)
     if a.skills_cmd == "stats":
         from .. import skillstats
         from ..config import claude_home, codex_home
@@ -414,6 +417,7 @@ def register(sub) -> None:
                          "that it gives work out with ccx when you say so there; off takes the link out")
     ska.add_argument("switch", choices=["on", "off"])
     ska.add_argument("--apply", action="store_true", help="make the change (default: dry run)")
+    ska.set_defaults(fn=cmd_antigravity_skill)
     sks_ = sks.add_parser("stats", help="how often each shared skill was loaded in Claude Code and Codex, the ones "
                           "never loaded and the estimated tokens their descriptions take each turn (read only)")
     sks_.add_argument("--days", type=float, default=30)
