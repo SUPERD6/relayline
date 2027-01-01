@@ -20,7 +20,7 @@ from .apijobs import Facts, clean, kept, line, state_word, told, when, worker
 from .apiread import DAMAGED, Caller, Reads, Refused
 from .lang import Keyed, current, say
 from .printed import in_a_window
-from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
+from .mcp_jobs import SAME_ENDED, TASK, WHO, Jobs, Unsure, _held
 from .folders import in_git
 from .gitpaths import worktree_repo
 from .modes import infer_mode
@@ -570,7 +570,7 @@ class Plans:
         except handoff_store.Rejected as exc:
             raise Refused("cannot", told(exc, jobs.p, lang)) from None
         if got.get("same_as"):
-            raise Refused("cannot", say("api_same_now", jobs.p, lang=lang))
+            raise Refused("cannot", say("api_same_ended" if got.get("why") == SAME_ENDED else "api_same_now", jobs.p, lang=lang))
         if got["state"] in ("not started", "needs the person") or not got.get("id"):
             raise Refused("cannot", told(" ".join(filter(None, (got.get("why"), got.get("next")))) or "nothing was started", jobs.p, lang))
         return {"job": got["id"], "again": bool(got.get("repeated"))}
