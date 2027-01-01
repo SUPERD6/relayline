@@ -31,6 +31,7 @@ import threading
 import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
+from typing import NamedTuple
 
 from . import agents, allowlist, alongside, beside, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
 from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, pictures, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
@@ -2357,6 +2358,252 @@ def _fix_round(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     return link_fix(p, record, fix)
 
 
+def _own_agents(perm: list, req: Request, p: Paths, cfg: dict, record: dict, spec: dict, cli: str, to: str, extra: dict | None,
+                chome: Path | None, *, foreign: bool, forking: bool) -> None:
+    """What the command line says about sub-agents of its own: none, or how many at once and which model. Adds to `perm`."""
+    def no_agents(model: str, told: bool) -> list[str]:
+        """#1880: what really leaves a Codex run without agents of its own; run.json subagent_tools says whether
+        it could (`removed`), or the brief's rule and the spend watchdog are all there is (`told only`, when the
+        brief has that rule: `told`), or only the --disable flags were passed (`flags only`: a provider run,
+        whose model is mostly not in Codex's catalog). Only when the child reads the same CODEX_HOME as ccx."""
+        from .agents.codex import no_subagent_catalog
+        child = (extra or {}).get("CODEX_HOME") or os.environ.get("CODEX_HOME")
+        same = (Path(child).expanduser() == codex_home() if child
+                else chome is not None or not os.environ.get("CCX_AGENT_HOME", "").strip())
+        why: list[str] = [] if same else ["the sub-agent reads another CODEX_HOME"]
+        args = no_subagent_catalog(model, p.state / "codex-catalogs", why) if same else []
+        record["subagent_tools"] = "removed" if args else "told only" if told else "flags only"
+        if why:
+            record["subagent_tools_why"] = why[0]      # run.json only: what kept the catalog from being used
+        return args
+
+    if cli == "codex" and foreign:
+        # apps/plugins send every connector's full tool list to the provider's server: ~210k extra input tokens per
+        # request with DeepSeek (codex-cli 0.164, measured 2026-10-24: 219k with them, 10k without)
+        perm += ["--disable", "apps", "--disable", "plugins"]
+        if req.allow_subagents:         # its own sub-agents would ask for OpenAI's models on that server
+            perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]
+            perm += no_agents(spec["model"], told=False)
+    if not req.allow_subagents:
+        # --no-subagents: no agents of their own. The slim Claude start has no Agent tool anyway.
+        if cli == "codex":
+            perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]   # v2 tools stay in 0.164: see mode_text
+            perm += no_agents(spec["model"], told=True)
+        elif forking:
+            # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
+            # lost read-mode deny (git --output) would be silent
+            add_disallowed(perm, ("Agent",))
+    elif cli == "codex" and not foreign:
+        # F10/F13: how many at once and which model stay Codex's own choice; ccx narrows them only when the
+        # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24), and
+        # names the model whenever security.allowed_models limits Codex.
+        # Their tokens are added to this attempt and watched against the cap either way.
+        from .tiermodels import ladder
+        sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg),
+                            allowlist.predicate(cfg) if to in allowlist.limits(cfg) else None)
+        if req.pinned:
+            # its own sub-agents are given the pinned model too, said out loud: without the key Codex picks their
+            # model itself, and ccx would not know which (#917, #1205 review item 1)
+            sp = {**sp, "model": spec["model"]}
+        record.setdefault("subagent_plan", sp)
+        if sp["threads"]:
+            perm += ["-c", f"agents.max_concurrent_threads_per_session={sp['threads']}"]
+        if sp["model"]:
+            perm += ["-c", f'agents.default_subagent_model="{sp["model"]}"']
+
+
+def _claude_read_guards(perm: list, kw: dict, req: Request, cfg: dict, record: dict, run_dir: Path, cwd: Path) -> tuple[bool, bool]:
+    """What keeps a read-only Claude run from writing, added to `perm` and `kw`; (the git environment is guarded, no shell)."""
+    shell_off = False
+    if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
+        deny_write_tools(perm, record)
+        if shell_off := "--bare" in perm:
+            no_shell(perm, run_dir, cwd)
+    else:
+        record["read_deny_write_tools"] = "off: [claude_subagent] read_deny_write_tools = false"
+    readmcp.deny(perm, cfg)            # #778 (experimental): the user's own MCP deny rules; none, no change
+    kw.update(ask_read_guard(cfg, perm, record, run_dir, req.check, shell_off))         # #706
+    # #682 / #747: the repo's own git config can name programs that status/diff/log/blame would run; the same
+    # switch as the hook turns off the environment entries that outrank it (ccx/readguard.py git_guard_env)
+    git_env_on = bool((cfg.get("claude_subagent") or {}).get("read_guard", True))
+    record["read_git_env"] = "on" if git_env_on else "off: [claude_subagent] read_guard = false"
+    repo_state = repo_settings_state(cfg, perm)
+    record["read_repo_settings"] = repo_state
+    if repo_state == "ignored":
+        kw["repo_settings"] = False    # #719: the repo's .claude/settings*.json (hooks, env, allow rules) stay out
+        ok, note = setting_sources_check()
+        record["read_repo_settings_verified"] = ok          # #750: new fields; read_repo_settings keeps its values
+        record["read_repo_settings_verified_note"] = note
+        if not ok and record.get("read_repo_settings_warned") != note:
+            record["read_repo_settings_warned"] = note
+            print(f"ccx: warning: read mode: repo settings ignored (unverified: {note}); the task repo's "
+                  ".claude/settings.json hooks and env and the servers in its .mcp.json may still load in this "
+                  "read-only run; update Claude Code or use a repo you trust (see docs/threat-model.md)",
+                  file=sys.stderr, flush=True)
+    elif (repo_state.startswith("loaded") or "loads the repo's" in repo_state) \
+            and record.get("read_repo_settings_warned") != repo_state:
+        record["read_repo_settings_warned"] = repo_state
+        print(f"ccx: warning: read mode {repo_state}; the task repo's .claude/settings.json hooks and env "
+              "run, and the MCP servers in its .mcp.json start when MCP is on, in this read-only run "
+              "(see docs/threat-model.md)", file=sys.stderr, flush=True)
+    return git_env_on, shell_off
+
+
+def _handed_over(req: Request, p: Paths, cfg: dict, record: dict, vendor: str | None, cwd: Path, side) -> tuple:
+    """(another vendor wrote here before this one, the tree it takes over, what the record says of that border)."""
+    # At hand-off, a tree back at the review base carries no earlier contributions. Otherwise compare
+    # the next attempt with what it actually inherited, including new files. Unknown counts as written.
+    before_handoff, border = None, {}
+    vendor_change = req.mode == "write" and any(
+        w.vendor != vendor for w in implementation_writers(req, record, cfg))
+    if vendor_change and handoff_visible(cwd, HANDOFF_TIMEOUT):
+        if _left_unchanged(p, record, timeout=HANDOFF_TIMEOUT, require_content=True) is True:
+            record.pop("prior_writers", None)
+            record.pop("prior_writer_vendors", None)
+            record.pop("writer_history_incomplete", None)
+            record["writer_base_reset"] = True  # a later fix still uses the original diff and undo base
+            record["writer_base_reset_check"] = BASE_CONTENT_CHECK
+            for attempt in record["attempts"]:
+                if attempt.get("contributed") is not False:  # keep any earlier full-tree check
+                    attempt.update(contributed=False, contribution_check=BASE_CONTENT_CHECK)
+        else:
+            before_handoff = None if side.at else _handoff_state(cwd)       # it says nothing of the second folder: they all count then
+            border = {"handover_tree": before_handoff[1]} if before_handoff else {}
+    elif vendor_change and owed.on(cfg):
+        border = handover_border(cwd, HANDOFF_TIMEOUT)
+    return vendor_change, before_handoff, border
+
+
+class _Started(NamedTuple):
+    """One attempt as it was started: what its usage is read back by."""
+    cli: str
+    to: str
+    foreign: bool              # a provider's model on another vendor's CLI
+    model: str
+    cwd: Path
+    cli_cwd: Path              # where the CLI itself runs
+    t0: float
+    home: Path | None          # where its sessions are kept
+    resume_id: str | None
+    prior_total: dict | None   # what a resumed Claude session had counted before it
+    seen: dict                 # Codex: each session's running total so far
+    kids: dict
+
+
+class _ReadBack(NamedTuple):
+    """What was found of an attempt that ended before its last usage line."""
+    recovered: tuple | None    # (usage, Codex's running total), when something was read back
+    same_total: dict | None
+    partial: bool              # what is known is a lower bound
+    first: tuple | None        # the usage and price of the result it went on from
+    ended_early: bool
+
+
+def _read_back(at: _Started, oc: Outcome, so: str, se: str, session: str | None) -> _ReadBack:
+    """An attempt that was stopped or broke off: what it spent, from its session file. Changes `oc` too."""
+    same_total = None                       # Codex: its session's total, when this attempt added nothing to it
+    recovered, short, partial = None, [], oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
+    oc.usage, partial = metering.as_said(oc, partial)
+    # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
+    # final usage line and no price of its own: read back like a stopped one
+    used = any((oc.usage or {}).values())
+    # #1616, #1734: one that prints a result and goes on for another turn, or for its own sub-agents (Claude), can end
+    # in it: that result's usage is the first turn's.
+    # One that ran out of quota (or lost its login or model, #1755) on the way may have done a lot before it (Codex names no usage
+    # then); refused at once, nothing is found and it stays at nothing
+    refused = oc.kind in ("quota", "capacity", "auth", "model")
+    ended_early = oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or refused
+    later_turn = (used and agents.get(at.cli).turns_after_result and (ended_early or oc.kind == "error")
+                  and not livecap.over(at.cli, so))
+    first = (dict(oc.usage), oc.cost_usd) if later_turn else None
+    lost = oc.kind == "error" and bool(oc.started_at) and (oc.cost_usd is None or later_turn)
+    if (ended_early or lost) and (not used or later_turn):
+        # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
+        sid = oc.session_id or session
+        recovered = recover.partial_usage(at.cli, sid, so, at.cwd, since=at.t0, before=at.seen.get(sid), home=at.home, short=short)
+        oc.usage, partial = recovered[0] or oc.usage, partial or bool(short)
+        if refused and not any(recovered[0].values()):
+            same_total, recovered = recovered[1], None
+            partial = partial or recover.unread(at.cli, sid, at.t0, at.home)       # it did use something: unknown, not nothing
+        # #1214, #818: it reached its session and nothing could be read back: what it spent is unknown, not 0. Not
+        # for a failure the CLI itself explained (an API 400 at once): that one spent nothing, as before. What its
+        # stream surely shows (Claude's input and cache counts, not the placeholder output) is a known lower bound
+        # the caps count; `usage_partial` keeps the attempt's cost unknown (learn.cost_unknown) all the same
+        if sid and not refused and not any((oc.usage or {}).values()) and not (lost and _cli_said_why(oc, se)):
+            oc.usage = recover.stream_floor(at.cli, so)
+            partial = bool(oc.usage)
+        if later_turn:
+            oc.cost_usd = None                  # the first turn's
+            if not (recovered and recovered[0]):        # no transcript to read: what its stream shows is a lower bound
+                oc.usage = livecap.at_least(oc.usage, recover.stream_floor(at.cli, so))
+                recovered, partial = None, True
+    return _ReadBack(recovered, same_total, partial, first, ended_early)
+
+
+def _used_and_price(at: _Started, back: _ReadBack, oc: Outcome, so: str, session: str | None, blind: list, req: Request,
+                    p: Paths) -> tuple:
+    """(ccx's own price, Codex's running total, sub-agents that could not be read, a lower bound?) of this attempt alone;
+    `oc.usage` and `oc.cost_usd` become its own part, with its sub-agents' in it."""
+    cli = at.cli
+    recovered, same_total, partial, first, _ = back
+    codex_total = None
+    if recovered and recovered[0]:
+        blind = []                          # the last look, below, says it: with_children
+    if recovered and cli == "codex":
+        codex_total = recovered[1]          # already this attempt's own usage; remember the running total
+        if codex_total and oc.session_id:
+            at.seen[oc.session_id] = codex_total
+    elif cli == "codex" and (oc.usage or same_total):
+        codex_total = same_total or _codex_total(oc.usage)
+        if at.resume_id and at.resume_id in at.seen and not same_total:
+            oc.usage = _codex_growth(codex_total, at.seen[at.resume_id])
+        if oc.session_id:
+            at.seen[oc.session_id] = codex_total
+            blind = []
+            oc.usage = _add_children(oc.usage, oc.session_id, at.t0, at.kids, blind)
+    partial = partial or bool(blind and oc.usage)       # what is known counts for the caps, the cost is unknown
+    if (at.prior_total and cli == "claude" and oc.usage and oc.cumulative_from and not recovered
+            and oc.session_id == at.resume_id):
+        from .agents.claude import claude_growth
+        grown = claude_growth(oc.usage, oc.cost_usd, at.prior_total, oc.cumulative_from)
+        if grown:                  # #817: this attempt's own part of the session's running totals
+            oc.usage, oc.cost_usd = grown
+    if at.resume_id and oc.own_usage and oc.session_id == at.resume_id and not recovered:
+        # #1691: Antigravity's result counts the conversation from its start. A total with no step that says what
+        # this process used: unknown, not the total
+        partial = partial or any(oc.usage.values()) and not any(oc.own_usage.values())
+        oc.usage = oc.own_usage if any(oc.own_usage.values()) else {}
+    req_usages = None
+    if cli == "claude" and not at.foreign and oc.usage:
+        try:                       # a request over the model's long-prompt threshold is priced higher (#759)
+            from . import reqstats
+            if req.ephemeral and not req.keep_session:       # no transcript is kept: the stream is all there is
+                req_usages = reqstats.claude_request_usages(so.splitlines())
+            else:                  # #811: the transcript's outputs are final, the stream's are placeholders;
+                req_usages = reqstats.priced_requests(so, oc.session_id, at.cli_cwd, at.t0, oc.usage, at.home)     # now: sessions.archive moves the file
+        except Exception:  # noqa: BLE001 — only refines the estimate
+            req_usages = None
+    ae = learn.price_usd(p, at.to, at.model, oc.usage, ts=at.t0, requests=req_usages) if oc.usage else None
+    if ae is not None and oc.cumulative_from and not recovered:      # that usage has its own sub-agents' in it
+        ae = livecap.with_own_prices(cli, oc.usage, session, at.cli_cwd, at.t0, at.home,
+                                     livecap.pricer(p, at.to, at.model, at.t0), req_usages, ae)
+    if recovered and recovered[0]:      # its own sub-agents' too, as a normal end has them (#1734)
+        missed: list = []
+        oc.usage, extra_usd = livecap.with_children(
+            cli, oc.usage, session, at.cwd, at.t0, at.home, at.kids,
+            livecap.pricer(p, at.to, at.model, at.t0), missed)
+        blind, partial = missed, partial or bool(missed)
+        ae = None if ae is None else ae + extra_usd
+        if missed and first and at.resume_id:      # that result has the whole session: this attempt's part (#817)
+            from .agents.claude import claude_growth
+            first = claude_growth(*first, at.prior_total, oc.cumulative_from)
+        if missed and first:            # a lower bound: not below what its first result said, sub-agents in it
+            usd = None if at.foreign else first[1]                   # through a provider: another vendor's prices
+            usd = learn.price_usd(p, at.to, at.model, first[0], ts=at.t0) if usd is None else usd
+            oc.usage, ae = livecap.at_least(oc.usage, first[0]), None if ae is None else max(ae, usd or 0.0)
+    return ae, codex_total, blind, partial
+
+
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
@@ -2833,22 +3080,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record.pop("subagent_tools", None)
         record.pop("subagent_tools_why", None)
 
-        def no_agents(model: str, told: bool) -> list[str]:
-            """#1880: what really leaves a Codex run without agents of its own; run.json subagent_tools says whether
-            it could (`removed`), or the brief's rule and the spend watchdog are all there is (`told only`, when the
-            brief has that rule: `told`), or only the --disable flags were passed (`flags only`: a provider run,
-            whose model is mostly not in Codex's catalog). Only when the child reads the same CODEX_HOME as ccx."""
-            from .agents.codex import no_subagent_catalog
-            child = (extra or {}).get("CODEX_HOME") or os.environ.get("CODEX_HOME")
-            same = (Path(child).expanduser() == codex_home() if child
-                    else chome is not None or not os.environ.get("CCX_AGENT_HOME", "").strip())
-            why: list[str] = [] if same else ["the sub-agent reads another CODEX_HOME"]
-            args = no_subagent_catalog(model, p.state / "codex-catalogs", why) if same else []
-            record["subagent_tools"] = "removed" if args else "told only" if told else "flags only"
-            if why:
-                record["subagent_tools_why"] = why[0]      # run.json only: what kept the catalog from being used
-            return args
-
         cfg_perm = list(cfg["permissions"][cli][req.mode])
         prov_args = [str(x) for x in (provider_of(cfg, to) or {}).get("args") or []]   # e.g. Codex's model provider
         perm = cfg_perm + prov_args
@@ -2927,39 +3158,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                       no_skills=bool(spec["lean"] or clean_claude or foreign or not req.allow_subagents))
         if req.ephemeral and not req.keep_session:
             perm += {"claude": ["--no-session-persistence"], "codex": ["--ephemeral"]}.get(cli, [])
-        if cli == "codex" and foreign:
-            # apps/plugins send every connector's full tool list to the provider's server: ~210k extra input tokens per
-            # request with DeepSeek (codex-cli 0.164, measured 2026-10-24: 219k with them, 10k without)
-            perm += ["--disable", "apps", "--disable", "plugins"]
-            if req.allow_subagents:         # its own sub-agents would ask for OpenAI's models on that server
-                perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]
-                perm += no_agents(spec["model"], told=False)
-        if not req.allow_subagents:
-            # --no-subagents: no agents of their own. The slim Claude start has no Agent tool anyway.
-            if cli == "codex":
-                perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]   # v2 tools stay in 0.164: see mode_text
-                perm += no_agents(spec["model"], told=True)
-            elif forking:
-                # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
-                # lost read-mode deny (git --output) would be silent
-                add_disallowed(perm, ("Agent",))
-        elif cli == "codex" and not foreign:
-            # F10/F13: how many at once and which model stay Codex's own choice; ccx narrows them only when the
-            # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24), and
-            # names the model whenever security.allowed_models limits Codex.
-            # Their tokens are added to this attempt and watched against the cap either way.
-            from .tiermodels import ladder
-            sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg),
-                                allowlist.predicate(cfg) if to in allowlist.limits(cfg) else None)
-            if req.pinned:
-                # its own sub-agents are given the pinned model too, said out loud: without the key Codex picks their
-                # model itself, and ccx would not know which (#917, #1205 review item 1)
-                sp = {**sp, "model": spec["model"]}
-            record.setdefault("subagent_plan", sp)
-            if sp["threads"]:
-                perm += ["-c", f"agents.max_concurrent_threads_per_session={sp['threads']}"]
-            if sp["model"]:
-                perm += ["-c", f'agents.default_subagent_model="{sp["model"]}"']
+        _own_agents(perm, req, p, cfg, record, spec, cli, to, extra, chome, foreign=foreign, forking=forking)
         if cli == "codex" and req.mode != "read":
             perm = _codex_write_args(perm, req.mode, cfg, reach, prov_args, record,
                                      lean=switches["codex_lean_tools"], foreign=foreign, also=side.at,
@@ -2987,37 +3186,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["read_repo_settings"] = "loaded: [codex_subagent] read_ignore_repo_settings = false"
         git_env_on = shell_off = False
         if cli == "claude" and req.mode == "read":
-            if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
-                deny_write_tools(perm, record)
-                if shell_off := "--bare" in perm:
-                    no_shell(perm, run_dir, cwd)
-            else:
-                record["read_deny_write_tools"] = "off: [claude_subagent] read_deny_write_tools = false"
-            readmcp.deny(perm, cfg)            # #778 (experimental): the user's own MCP deny rules; none, no change
-            kw.update(ask_read_guard(cfg, perm, record, run_dir, req.check, shell_off))         # #706
-            # #682 / #747: the repo's own git config can name programs that status/diff/log/blame would run; the same
-            # switch as the hook turns off the environment entries that outrank it (ccx/readguard.py git_guard_env)
-            git_env_on = bool((cfg.get("claude_subagent") or {}).get("read_guard", True))
-            record["read_git_env"] = "on" if git_env_on else "off: [claude_subagent] read_guard = false"
-            repo_state = repo_settings_state(cfg, perm)
-            record["read_repo_settings"] = repo_state
-            if repo_state == "ignored":
-                kw["repo_settings"] = False    # #719: the repo's .claude/settings*.json (hooks, env, allow rules) stay out
-                ok, note = setting_sources_check()
-                record["read_repo_settings_verified"] = ok          # #750: new fields; read_repo_settings keeps its values
-                record["read_repo_settings_verified_note"] = note
-                if not ok and record.get("read_repo_settings_warned") != note:
-                    record["read_repo_settings_warned"] = note
-                    print(f"ccx: warning: read mode: repo settings ignored (unverified: {note}); the task repo's "
-                          ".claude/settings.json hooks and env and the servers in its .mcp.json may still load in this "
-                          "read-only run; update Claude Code or use a repo you trust (see docs/threat-model.md)",
-                          file=sys.stderr, flush=True)
-            elif (repo_state.startswith("loaded") or "loads the repo's" in repo_state) \
-                    and record.get("read_repo_settings_warned") != repo_state:
-                record["read_repo_settings_warned"] = repo_state
-                print(f"ccx: warning: read mode {repo_state}; the task repo's .claude/settings.json hooks and env "
-                      "run, and the MCP servers in its .mcp.json start when MCP is on, in this read-only run "
-                      "(see docs/threat-model.md)", file=sys.stderr, flush=True)
+            git_env_on, shell_off = _claude_read_guards(perm, kw, req, cfg, record, run_dir, cwd)
         kw.update(stayin.begin(record, cfg, to, cli, perm, cwd, [p.memory_index, run_dir / GUIDANCE_FILE, *([ctx] if ctx else [])],
                                lambda own: _loads_repo_settings(cfg, cli, req.mode, own) or not setting_sources_check()[0]))
         side.let_in(cli, perm, kw, record)
@@ -3082,27 +3251,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["dispatch_id"] = f"{run_id}.{len(record['attempts']) + 1}"
             record.pop("receipt", None)  # the previous attempt's missing echo stays on that attempt
         inv.receipt = {"task_id": task_id, "dispatch_id": record["dispatch_id"]}
-        # At hand-off, a tree back at the review base carries no earlier contributions. Otherwise compare
-        # the next attempt with what it actually inherited, including new files. Unknown counts as written.
-        before_handoff, border = None, {}
         vendor = agents.vendor(to, cfg)
-        vendor_change = req.mode == "write" and any(
-            w.vendor != vendor for w in implementation_writers(req, record, cfg))
-        if vendor_change and handoff_visible(cwd, HANDOFF_TIMEOUT):
-            if _left_unchanged(p, record, timeout=HANDOFF_TIMEOUT, require_content=True) is True:
-                record.pop("prior_writers", None)
-                record.pop("prior_writer_vendors", None)
-                record.pop("writer_history_incomplete", None)
-                record["writer_base_reset"] = True  # a later fix still uses the original diff and undo base
-                record["writer_base_reset_check"] = BASE_CONTENT_CHECK
-                for attempt in record["attempts"]:
-                    if attempt.get("contributed") is not False:  # keep any earlier full-tree check
-                        attempt.update(contributed=False, contribution_check=BASE_CONTENT_CHECK)
-            else:
-                before_handoff = None if side.at else _handoff_state(cwd)       # it says nothing of the second folder: they all count then
-                border = {"handover_tree": before_handoff[1]} if before_handoff else {}
-        elif vendor_change and owed.on(cfg):
-            border = handover_border(cwd, HANDOFF_TIMEOUT)
+        vendor_change, before_handoff, border = _handed_over(req, p, cfg, record, vendor, cwd, side)
         t0 = time.time()
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
         beat.before = record["to"], record.get("session_id"), moving, record.get("takeover")
@@ -3198,42 +3348,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             capacity_signal = capacity.signal(cfg, oc, so, se)
         if capacity_signal:
             oc.kind = "capacity"
-        same_total = None                       # Codex: its session's total, when this attempt added nothing to it
-        recovered, short, partial = None, [], oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
-        oc.usage, partial = metering.as_said(oc, partial)
-        # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
-        # final usage line and no price of its own: read back like a stopped one
-        used = any((oc.usage or {}).values())
-        # #1616, #1734: one that prints a result and goes on for another turn, or for its own sub-agents (Claude), can end
-        # in it: that result's usage is the first turn's.
-        # One that ran out of quota (or lost its login or model, #1755) on the way may have done a lot before it (Codex names no usage
-        # then); refused at once, nothing is found and it stays at nothing
-        refused = oc.kind in ("quota", "capacity", "auth", "model")
-        ended_early = oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or refused
-        later_turn = (used and agents.get(cli).turns_after_result and (ended_early or oc.kind == "error")
-                      and not livecap.over(cli, so))
-        first = (dict(oc.usage), oc.cost_usd) if later_turn else None
-        lost = oc.kind == "error" and bool(oc.started_at) and (oc.cost_usd is None or later_turn)
-        if (ended_early or lost) and (not used or later_turn):
-            # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
-            sid = oc.session_id or session
-            recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid), home=own_home, short=short)
-            oc.usage, partial = recovered[0] or oc.usage, partial or bool(short)
-            if refused and not any(recovered[0].values()):
-                same_total, recovered = recovered[1], None
-                partial = partial or recover.unread(cli, sid, t0, own_home)       # it did use something: unknown, not nothing
-            # #1214, #818: it reached its session and nothing could be read back: what it spent is unknown, not 0. Not
-            # for a failure the CLI itself explained (an API 400 at once): that one spent nothing, as before. What its
-            # stream surely shows (Claude's input and cache counts, not the placeholder output) is a known lower bound
-            # the caps count; `usage_partial` keeps the attempt's cost unknown (learn.cost_unknown) all the same
-            if sid and not refused and not any((oc.usage or {}).values()) and not (lost and _cli_said_why(oc, se)):
-                oc.usage = recover.stream_floor(cli, so)
-                partial = bool(oc.usage)
-            if later_turn:
-                oc.cost_usd = None                  # the first turn's
-                if not (recovered and recovered[0]):        # no transcript to read: what its stream shows is a lower bound
-                    oc.usage = livecap.at_least(oc.usage, recover.stream_floor(cli, so))
-                    recovered, partial = None, True
+        at = _Started(cli, to, foreign, spec["model"], cwd, inv.cwd or cwd, t0, own_home, resume_id, prior_total, seen, kids)
+        back = _read_back(at, oc, so, se, session)
         n = len(record["attempts"])
         events.finish(so)
         timeout_detail = None
@@ -3248,62 +3364,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if se:
             diskroom.write_end(run_dir / f"stderr.{n}.log", se)
         session = oc.session_id or session
-        codex_total = None
         blind = getattr(kids_watch, "blind", [])     # its own sub-agents' sessions whose usage cannot be read (#1564)
-        if recovered and recovered[0]:
-            blind = []                          # the last look, below, says it: with_children
-        if recovered and cli == "codex":
-            codex_total = recovered[1]          # already this attempt's own usage; remember the running total
-            if codex_total and oc.session_id:
-                seen[oc.session_id] = codex_total
-        elif cli == "codex" and (oc.usage or same_total):
-            codex_total = same_total or _codex_total(oc.usage)
-            if resume_id and resume_id in seen and not same_total:
-                oc.usage = _codex_growth(codex_total, seen[resume_id])
-            if oc.session_id:
-                seen[oc.session_id] = codex_total
-                blind = []
-                oc.usage = _add_children(oc.usage, oc.session_id, t0, kids, blind)
-        partial = partial or bool(blind and oc.usage)       # what is known counts for the caps, the cost is unknown
-        if (prior_total and cli == "claude" and oc.usage and oc.cumulative_from and not recovered
-                and oc.session_id == resume_id):
-            from .agents.claude import claude_growth
-            grown = claude_growth(oc.usage, oc.cost_usd, prior_total, oc.cumulative_from)
-            if grown:                  # #817: this attempt's own part of the session's running totals
-                oc.usage, oc.cost_usd = grown
-        if resume_id and oc.own_usage and oc.session_id == resume_id and not recovered:
-            # #1691: Antigravity's result counts the conversation from its start. A total with no step that says what
-            # this process used: unknown, not the total
-            partial = partial or any(oc.usage.values()) and not any(oc.own_usage.values())
-            oc.usage = oc.own_usage if any(oc.own_usage.values()) else {}
-        req_usages = None
-        if cli == "claude" and not foreign and oc.usage:
-            try:                       # a request over the model's long-prompt threshold is priced higher (#759)
-                from . import reqstats
-                if req.ephemeral and not req.keep_session:       # no transcript is kept: the stream is all there is
-                    req_usages = reqstats.claude_request_usages(so.splitlines())
-                else:                  # #811: the transcript's outputs are final, the stream's are placeholders;
-                    req_usages = reqstats.priced_requests(so, oc.session_id, inv.cwd or cwd, t0, oc.usage, own_home)     # now: sessions.archive moves the file
-            except Exception:  # noqa: BLE001 — only refines the estimate
-                req_usages = None
-        ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
-        if ae is not None and oc.cumulative_from and not recovered:      # that usage has its own sub-agents' in it
-            ae = livecap.with_own_prices(cli, oc.usage, session, inv.cwd or cwd, t0, own_home,
-                                         livecap.pricer(p, to, spec["model"], t0), req_usages, ae)
-        if recovered and recovered[0]:      # its own sub-agents' too, as a normal end has them (#1734)
-            missed: list = []
-            oc.usage, extra_usd = livecap.with_children(
-                cli, oc.usage, session, cwd, t0, own_home, kids,
-                livecap.pricer(p, to, spec["model"], t0), missed)
-            blind, partial = missed, partial or bool(missed)
-            ae = None if ae is None else ae + extra_usd
-            if missed and first and resume_id:      # that result has the whole session: this attempt's part (#817)
-                from .agents.claude import claude_growth
-                first = claude_growth(*first, prior_total, oc.cumulative_from)
-            if missed and first:            # a lower bound: not below what its first result said, sub-agents in it
-                usd = None if foreign else first[1]                   # through a provider: another vendor's prices
-                usd = learn.price_usd(p, to, spec["model"], first[0], ts=t0) if usd is None else usd
-                oc.usage, ae = livecap.at_least(oc.usage, first[0]), None if ae is None else max(ae, usd or 0.0)
+        ae, codex_total, blind, partial = _used_and_price(at, back, oc, so, session, blind, req, p)
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
             **({"receipt": record["receipt"]} if "receipt" in record else {}),
@@ -3317,7 +3379,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             "cost_usd": None if foreign else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
             "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after, **({"login_refused": time.time()} if takeover.refused_login(oc) else {}),
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
-            **({"recovered": True} if recovered and oc.usage else {}),
+            **({"recovered": True} if back.recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),
             **({"subagents_unread": {"n": len(blind), "note": livecap.blind_note(len(blind))}} if blind else {}),
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
@@ -3406,7 +3468,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 policy_retried = True
                 prompt = POLICY_RETRY.format(run_id=run_id, rejected="\n".join(rejected))
                 continue                          # same rung, same session
-        wanted = readmcp.go_on(record, oc.result, status, ended_early or stop_file.exists(), spec["rung"], _enough(req, record))
+        wanted = readmcp.go_on(record, oc.result, status, back.ended_early or stop_file.exists(), spec["rung"], _enough(req, record))
         if wanted:                            # a server it went without: once a run, the same rung with them on
             _write_record(run_dir, record)
             prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else anew(oc)
