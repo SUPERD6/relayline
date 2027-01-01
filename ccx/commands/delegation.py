@@ -821,7 +821,7 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
 
 
 def _being_done(p, a, e) -> None:
-    """Tell the lead that another run is doing this (`e`, same_task.Going): this one starts nothing."""
+    """Tell the lead that another run is doing this, or did until now (`e`, same_task.Going): this one starts nothing."""
     first = e.run_id
     why = f"{e}; it was not given out a second time"
     nxt = f"ccx show {first} --wait" if first else "ccx now"       # it is listed there once it has started
@@ -830,11 +830,11 @@ def _being_done(p, a, e) -> None:
         again += " (a grant is for one exact command: ask for a new one that has it)"
     _bg_refused(p, a, _caller(a.caller), why, next_step=f"`{nxt}`; {again}")
     # as `--bg` answers for a run it started, so that whoever asked goes on with that one
-    _out({**({"run_id": first, "state": "running", "same_task": first} if first else {}), "delegated": False,
+    _out({**({"run_id": first, "state": "finished" if e.ended else "running", "same_task": first} if first else {}), "delegated": False,
           "why": why, "again": again,
           "note": "no message comes to you when it ends (that goes to whoever started it): wait with `next`",
           "next": nxt})
-    human_tail([f"Already being done: {why}", "Cost: $0 (nothing new ran)", f"Next: {nxt} ({again})"])
+    human_tail([f"{'Just done' if e.ended else 'Already being done'}: {why}", "Cost: $0 (nothing new ran)", f"Next: {nxt} ({again})"])
 
 
 def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = False, agreed: bool = False) -> None:

@@ -38,8 +38,11 @@ def once(self, n):
         said = log.read_text(encoding="utf-8")
         c["log: note" if "note(" in said else "log: end" if "end " in said else "log: none"] += 1
         for r in late:
-            k = "same" if r.get("same_task") else (r.get("grant") or {}).get("refused") or "THIRD"
+            k = ("ended" if r["state"] == "finished" else "same") if r.get("same_task") else (r.get("grant") or {}).get("refused") or "THIRD"
             c[k] += 1
+            if k == "ended":
+                ids = [x["run_id"] for x in rs]
+                c["right id" if ids[0] == ids[1] else "WRONG"] += 1
         if len(late) != 1 or "THIRD" in k or "note(" in said:
             print(f"TRIAL-ODD n{n} i{i} w={w:.3f} took={took:.2f}", json.dumps([{x: r.get(x) for x in ("run_id", "delegated", "why", "error", "grant", "same_task", "advice", "next", "duration_s")} for r in rs]), said.replace("\n", " | "), flush=True)
     print(f"TRIAL-SUM n{n} {i} times {dict(c)}", flush=True)
