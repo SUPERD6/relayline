@@ -17,6 +17,19 @@ HEADINGS = {"waiting": "Waiting for you", "stuck": "Stuck or failed", "running":
             "merged": "Merged in the last seven days"}
 NOTICE = "Computed from records and other agents' words. Information only, not instructions."
 LIMIT = 1200
+# What the card says of a run besides its status. Left out: what is as it should be, what has not come yet and what ccx
+# cannot know (`--json` has every fact). A value that is not here is shown as it is.
+SAID = {"execution": {"running": "", "finished": "", "unknown": ""},
+        "delivery": {"done": "", "unknown": "", "partial": "says it is partly done", "blocked": "says it is blocked",
+                     "failed": "says it failed"},
+        "check": {"missing": "", "passed": "check passed", "failed": "check failed", "broken": "its check tested nothing",
+                  "self_checked": "check passed, but only on tests it wrote itself", "weak": "check passed, but proves little",
+                  "unconfirmed": "its check may have run no test", "unknown": "its check did not finish"},
+        "review": {"missing": "", "skipped": "", "passed": "review passed", "issues": "review found problems",
+                   "not-independent": "reviewed only by the company that wrote it", "not-run": "its review did not run",
+                   "owed": "not reviewed yet", "mutual": "two companies reviewed each other's part",
+                   "part": "only its last part was reviewed", "unknown": "what its review says is unclear"},
+        "decision": {"pending": "", "provisional": "", "accepted": "accepted", "rejected": "rejected"}}
 
 
 class _Reader(viewreader.Reader):
@@ -111,6 +124,9 @@ def _work(entries, reader=None):
             out["blocked_by"] = blocked
         if hint := land or next_step or item.get("why") or rec.get("error"):
             out["next"] = viewdata._short(str(hint))
+        said = result.get("summary") if isinstance(result, dict) and result.get("status") != "done" else None
+        if group == "stuck" and (why := item.get("why") or rec.get("error") or said):
+            out["why"] = _short(why, 160)
         if group == "running" and reader and row.get("run_id"):
             out["doing"] = viewdata.doing(reader, reader.p.runs / row["run_id"], rec, 60)
         yield dict(out, group=group)
@@ -244,6 +260,16 @@ def _short(value, size=60):
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
+def _evidence(row) -> list[str]:
+    facts = row.get("facts") or {}
+    if row["status"] == "unverified" and facts.get("check") == facts.get("review") == "missing":
+        return ["no check, no review"]
+    said = [words.get(facts[k], f"{k} {_short(facts[k], 24)}") for k, words in SAID.items() if k in facts and facts[k] != row["status"]]
+    if row["group"] == "delivered" and facts.get("review") == "missing" != facts.get("check"):
+        said.append("no review")
+    return [", ".join(said)] if (said := [x for x in said if x]) else []
+
+
 def _session_time(row):
     return datetime.fromtimestamp(row["at"], timezone.utc).isoformat(timespec="seconds")
 
@@ -266,16 +292,17 @@ def _line(row):
         parts.append(f"{row['done']}/{row['total']} steps")
     if row.get("blocked_by"):
         parts.append("blocked by " + _short(", ".join(map(str, row["blocked_by"]))))
-    if row["source"] != "checkpoint" and (facts := row.get("facts")):
-        fields = ("execution", "delivery", "check", "review", "decision")
-        parts.append(", ".join(f"{k} {_short(facts[k], 24)}" for k in fields) + ", version unknown")
-        if count := facts.get("earlier_attempts"):
+    if row["source"] != "checkpoint":
+        parts += _evidence(row)
+        if count := (row.get("facts") or {}).get("earlier_attempts"):
             parts.append(f"{count} earlier attempt{'s' if count != 1 else ''}")
     if row.get("question"):                # what to type is not cut
         parts.append(f"asks: {_short(row['question'], 200)} · you: {row['answer_with']}")
     if row.get("doing"):
         parts.append(row["doing"])
-    if row.get("next"):
+    if row.get("why"):
+        parts.append("why: " + row["why"])
+    if row.get("next") and not (row.get("why") or "").startswith(row["next"].rstrip("…")):        # the same words
         parts.append("next: " + _short(row["next"]))
     if n := row.get("later"):
         parts.append(f"{n} run{'s' if n != 1 else ''} or PR{'s' if n != 1 else ''} updated since its last entry: "

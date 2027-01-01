@@ -259,21 +259,48 @@ def not_said(record: dict, snap: dict | None, prev: dict | None = None) -> list[
     goes_on = bool(snap and snap.get("chain_from") and (prev or {}).get("files_by_git"))
     if not snap or record.get("kind") == "timeout" or said is not None and len(tries) < 2 and not goes_on:
         return []
+    try:
+        return _unnamed(snap, str(record.get("cwd") or snap["repo"]), said or [])[0]
+    except Exception:  # noqa: BLE001 — a missing git never fails the run
+        return []
 
+
+def left_unsaid(p, record: dict, snap: dict | None) -> list[str]:
+    """What git sees changed that the agent's own, finished list leaves out, nor do the lists of the runs it goes on from: those
+    changes are in the same diffstat. `not_said` is for a list that cannot be the whole one. Not what a tool makes again by
+    itself (`__pycache__/`). Who wrote such a file is not known: the check, or somebody else in the same folder, can have."""
+    from .folders import LEFT_OUT
+    from .review import _norm, _unclaimed, own_words
+    if not snap or record.get("kind") == "timeout" or record.get("files_by_git"):
+        return []
+    try:
+        said, alone, listed = own_words(p, record)
+        if not (alone and listed):
+            return []
+        files, idle = _unnamed(snap, str(record.get("cwd") or snap["repo"]), sorted(said))
+        files = [f for f in files if not any(f"/{made}" in f"/{f}" for made in LEFT_OUT)]
+        return _unclaimed(files, {_norm(x) for x in idle})     # a name given from another folder
+    except Exception:  # noqa: BLE001 — a missing git never fails the run
+        return []
+
+
+def _unnamed(snap: dict, cwd: str, said: list) -> tuple[list[str], list[str]]:
+    """(the files changed since the snapshot that `said` does not name, the names in `said` that are none of them)."""
     def key(folder: str, name: str) -> str:
         """Only the folder is looked at: a link is a file of its own, and a name from an agent (`//host/x`) is not opened."""
         real = os.path.realpath(folder)
         full, given = (os.path.normcase(os.path.normpath(x)) for x in (os.path.join(real, name), folder))
         return os.path.normcase(real) + full[len(given):] if full.startswith(given + os.sep) else full
-    try:
-        top = str(snap["repo"])
-        names = {key(top, f): f for f in since(snap)}
-        for x in map(str, said or []):                      # as seen from its folder, else from the top
-            here = key(str(record.get("cwd") or top), x)
-            names.pop(here if here in names else key(top, x), None)
-        return list(names.values())
-    except Exception:  # noqa: BLE001 — a missing git never fails the run
-        return []
+    top, idle = str(snap["repo"]), []
+    names, seen = {key(top, f): f for f in since(snap)}, set()
+    for x in map(str, said):                            # as seen from its folder, else from the top
+        here = key(cwd, x)
+        at = here if here in names else key(top, x)
+        if at in names:
+            seen.add(at)
+        else:
+            idle.append(x)
+    return [f for k, f in names.items() if k not in seen], idle
 
 
 def timeout_context(agent: str, stdout: str, snap: dict | None) -> dict:

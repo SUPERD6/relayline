@@ -336,6 +336,10 @@ def _how_it_went(out: dict, record: dict, atts: list, last: dict, agent: str, mo
         out["substituted_for"] = last["substituted_for"]
     if record.get("diffstat"):
         out["diffstat"] = record["diffstat"]          # `git diff --shortstat` since the run's undo snapshot
+    if isinstance(unsaid := record.get("changed_not_said"), dict):     # in the diffstat, and not in the agent's own list
+        out["changed_not_said"] = unsaid.get("files")
+        if unsaid.get("more"):
+            out["changed_not_said_more"] = unsaid["more"]
     if both := beside.told(record):               # a job in two folders: what git saw change in each
         out["folders"] = both
     if record.get("kind") == "timeout" and "timeout_context" in record:

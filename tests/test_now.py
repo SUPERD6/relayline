@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import board, desk_events, jobcost, ledger, memory, needsyou, queue, workbench
+from ccx import assessment, board, desk_events, jobcost, ledger, memory, needsyou, queue, workbench
+from ccx import now as card
 from ccx.config import paths
 from ccx.settings import set_setting
 from test_workbench import _linked, _run
@@ -48,6 +49,45 @@ def task(root, tid, *statuses):
 def snapshot(root):
     return {p.relative_to(root): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
             for p in root.rglob("*")}
+
+
+INSIDE = ("execution ", "delivery ", "missing", "decision ", "version unknown", "unknown")      # for programs: --json has them
+
+
+@pytest.mark.parametrize("group, status, facts, said", [
+    ("running", "running", {"execution": "running"}, []), ("queued", "queued", {"execution": "unknown", "delivery": "unknown"}, []),
+    ("stuck", "blocked", {"delivery": "blocked"}, []), ("waiting", "asks", {"delivery": "blocked"}, ["says it is blocked"]),
+    ("stuck", "rework", {"check": "failed"}, ["check failed"]), ("stuck", "stopped", {"execution": "stopped"}, []),
+    ("stuck", "stuck", {"execution": "stopped", "check": "unknown"}, ["execution stopped, its check did not finish"]),
+    ("delivered", "unverified", {}, ["no check, no review"]), ("delivered", "review", {"check": "passed"}, ["check passed, no review"]),
+    ("delivered", "review", {"check": "weak", "review": "issues"}, ["check passed, but proves little, review found problems"]),
+    ("delivered", "review", {}, []), ("delivered", "review", {"check": "passed", "review": "new word", "decision": "accepted"},
+                                      ["check passed, review new word, accepted"])])
+def test_the_line_says_what_a_person_can_use(group, status, facts, said):
+    usual = {"version": 1, "execution": "finished", "delivery": "done", "check": "missing", "review": "missing", "decision": "pending"}
+    assert card._evidence({"group": group, "status": status, "facts": {**usual, **facts}}) == said
+
+
+def test_every_value_of_an_assessment_has_its_words():
+    """assessment.py lists the values of the check and the review in its first lines."""
+    for kind, after in (("check", "check_status(record)"), ("review", "review_status(record)")):
+        listed = re.findall(r'^    "([a-z_-]+)" ', assessment.__doc__.split(after + " -> str")[1].split(" -> ")[0], re.M)
+        assert "missing" in listed and set(listed) == set(card.SAID[kind]), kind
+
+
+def test_what_did_not_get_done_says_why(project):
+    p = paths()
+    _run(p, project, "no-file", label="Port", result={"status": "blocked", "summary": "heron.cfg is missing,\nso no port"})
+    _run(p, project, "half", label="Tables", result={"status": "partial", "summary": "one of two " + "x" * 200, "next_step": "do the other"})
+    _run(p, project, "fell", label="Crash", ok=False, error="exit 7", kind="error", result=None)
+    _run(p, project, "fine", label="Good", check={"passed": True}, result={"status": "done", "summary": "all of it"})
+    text, rows = now(project, "--all", "--offline"), {r["run_id"]: r for r in now(project, "--json", "--offline")["items"]}
+    lines = {rid: next(x for x in text.splitlines() if f"run {rid} " in x) for rid in rows}
+    assert lines["no-file"].endswith(" · blocked · codex · why: heron.cfg is missing, so no port")
+    assert "why: one of two xxx" in lines["half"] and lines["half"].endswith("… · next: do the other")
+    assert lines["fell"].endswith("why: exit 7") and rows["fell"]["next"] == "exit 7"        # said once; a program still reads `next`
+    assert "why" not in rows["fine"] and "all of it" not in text
+    assert rows["no-file"]["facts"]["check"] == "missing" and rows["no-file"]["facts"]["revision"] == "unknown"
 
 
 def test_card_groups_evidence_and_no_writes(project, tmp_path):
@@ -87,11 +127,8 @@ def test_card_groups_evidence_and_no_writes(project, tmp_path):
     for heading, (_, source, title, facts) in zip(headings, expected):
         line = text.index(title, text.index(heading, pos))
         pos = text.index("\n", line)
-        columns = bool(facts) and source != "checkpoint"   # a checkpoint task has no run columns
-        for key in ("execution", "delivery", "check", "review", "decision"):
-            if columns:
-                assert f"{key} {facts[key]}" in text[line:pos]
-        assert ("version unknown" in text[line:pos]) == columns
+        assert ("check passed, review passed" in text[line:pos]) == (title == "Export")
+    assert not any(word in text for word in INSIDE)
 
 
 def test_linked_once_and_independent_task_with_same_title(project):

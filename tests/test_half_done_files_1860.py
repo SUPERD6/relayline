@@ -1,11 +1,13 @@
-"""Which changed files a receipt adds to the ones the agent named (#1860); the runs themselves: test_carry_on.py."""
+"""Which changed files a receipt adds to the ones the agent named (#1860), and which it says the agent left out; the runs
+themselves: test_carry_on.py, test_leadview.py."""
 import os
 import subprocess
 
 import pytest
 
 from ccx import leadview, receipt
-from ccx.timeouts import FILES, before_takeover, not_said
+from ccx.config import Paths
+from ccx.timeouts import FILES, before_takeover, left_unsaid, not_said
 
 
 @pytest.fixture()
@@ -94,3 +96,30 @@ def test_the_one_line_says_how_many_are_left_out():
     res = {"run_id": "x", "ok": True, "status": "done", "files_changed": ["a"] * FILES, "files_changed_more": 3,
            "check": None}
     assert leadview.line(res)["files_changed_more"] == 3
+
+
+@pytest.mark.parametrize("said, left", [
+    ([], BOTH), (["b.py"], BOTH[1:]), (["./b.py", "{top}/sub/__init__.py"], []), (None, []),
+    (["work/b.py", "sub/__init__.py"], []),                      # a name as seen from another folder
+    (["__init__.py"], ["b.py"]), (["b.py", "b.py"], BOTH[1:])])
+def test_what_the_agent_left_out_of_its_own_list(snap, tmp_path, said, left):
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "b.pyc").write_bytes(b"1")
+    said = [x.replace("{top}", snap["repo"]) for x in said] if said is not None else None
+    rec = {"result": {"files_changed": said}, "attempts": TWO[:1], "cwd": snap["repo"]}
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == left
+    for more in ({"kind": "timeout"}, {"files_by_git": {"files": ["b.py"]}}, {"attempts": TWO}):       # said elsewhere
+        assert left_unsaid(Paths(tmp_path / "hub"), {**rec, **more}, snap) == []
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, None) == [] == left_unsaid(None, rec, {**snap, "repo": snap["repo"] + "/gone"})
+
+
+def test_a_name_that_was_used_does_not_stand_for_another_file(snap, tmp_path):
+    (tmp_path / "sub" / "b.py").write_text("new\n", encoding="utf-8")
+    rec = {"result": {"files_changed": ["b.py", "./b.py", "sub/__init__.py"]}, "attempts": TWO[:1], "cwd": snap["repo"]}
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["sub/b.py"]
+
+
+def test_the_recap_names_five_of_them():
+    res = {"changed_not_said": [f"{n}.py" for n in range(7)], "changed_not_said_more": 2}
+    assert leadview.receipt_notes(res) == ["also changed, not in the agent's list: 0.py, 1.py, 2.py, 3.py, 4.py and 4 more"]
+    assert leadview.receipt_notes({"changed_not_said": ["a\n`b"]}) == ["also changed, not in the agent's list: a 'b"]

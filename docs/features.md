@@ -274,6 +274,9 @@ prints, and left out where that does not show it and while ccx checks or reviews
 "N runs or PRs updated since its last entry: may be out of date" (JSON: `later`). They need not be about the same
 task. Sessions do not count, since the one asking is always newer, and neither does a running checkpoint.
 Nothing is rewritten.
+A line says of a run only what a person can use: `check passed, no review`, `check failed`. What is as it should be, has not
+come yet or is not known is left out; `--json` has every fact (`facts`). One that did not get done ends with `why:`, in the
+words of its AI or of ccx, cut to 160 characters (JSON: `why`).
 
 **Sessions in this folder** covers local main sessions in this directory or its project root whose files
 were written in the last 24 hours. Cloud threads are not visible from this machine.
@@ -581,6 +584,10 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    the commit command in `next`, the first 5 uncommitted files and a count, with "N files uncommitted, see
    commit_state.next" at the end of the recap) instead of the whole result, which it re-reads on every later
    turn; `ccx show <run_id>` gives the whole one, and `ccx config set output.lead full` restores it everywhere.
+   Files that git sees changed since the run (or the job it goes on with) began and that are not in the agent's `files_changed` are
+   in `changed_not_said` (up to 30, then a count in `changed_not_said_more`), and the recap names five: "also changed, not in the
+   agent's list: b.py". In a shared folder somebody else may have written them, or the check; caches such as `__pycache__/` and what git
+   ignores do not count. It changes no `ok` and no label.
    The whole one leaves out what is empty, what only repeats another field and how the model was picked (#1852); a
    failed or missing check, a missing review, something pending in git and every hint stay. `ccx show <run_id> --full`
    prints the record with all of it, and `output.lead full` leaves nothing out either.

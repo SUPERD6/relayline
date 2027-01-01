@@ -1120,8 +1120,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             row["model_mismatch"] = True                  # said, not a reason to stop (#917 §4)
         elif same is None and rec.get("actual_model"):
             row["model_check"] = "cannot be checked: the pinned alias switches model by phase"
-        if res.get("files_changed") and s.mode == "write":
-            row.update({k: res[k] for k in ("files_changed", "files_changed_more") if k in res})
+        if (res.get("files_changed") or res.get("changed_not_said")) and s.mode == "write":
+            row.update({k: res[k] for k in ("files_changed", "files_changed_more", "changed_not_said", "changed_not_said_more") if k in res})
         gitconfig.note(row, rec.get("git_config_changed"), rec.get("git_held"))
         remotemain.note(row, rec)
         own_files.note(row, own_files.of_run(rec))
