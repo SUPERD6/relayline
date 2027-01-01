@@ -466,8 +466,8 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
         return
     piece = None if req.queue_run else _refuse_if_spent(p, prev)       # `ccx q run` has looked, and adds up what its pieces cost
     job, kept, limits, legacy = caps_now(p, prev)
-    if piece and piece[1].get("part") and not _by_hand(kept.get("max_usd")):
-        limits["max_usd"] = _share(p, *piece)                          # as it is now, not what it was then or the cap of the whole
+    if piece and piece[1].get("part"):
+        limits["max_usd"] = now_for(p, piece, kept.get("max_usd"))
     req.legacy_max_usd = None if "max_usd" in req.caps_named else legacy
     # A connection can carry on with its own cap. Its flag alone cannot lift the limit of a job inherited from elsewhere.
     usual = req.usual_cap and of_connection(job, legacy)
@@ -535,9 +535,20 @@ def _refuse_if_spent(p, prev: dict) -> tuple[dict, dict] | None:
     return found
 
 
-def _by_hand(named: dict | None) -> bool:
-    """Was this cap named for the work itself (`ccx resume ... --max-usd N`), not by the list for its pieces?"""
-    return bool(named and "max_usd" in (named.get("caps_named") or ()) and not queue_piece(named))
+def part_of(p, rec: dict) -> tuple[dict, dict] | None:
+    """(the queue, the item) when this run is work on a part of a split piece."""
+    piece = next(pieces_of(p, rec), None)
+    return piece[1:] if piece and piece[2].get("part") else None
+
+
+def now_for(p, part: tuple[dict, dict], named: dict | None) -> float | None:
+    """What may be spent in all on this part now: its share, not what that was once or the cap of the whole. `named`: the run that
+    a cap was last named for. By a person for the work itself (`ccx resume ... --max-usd N`): that one. By a connection: no more
+    than that."""
+    if not named or "max_usd" not in (named.get("caps_named") or ()) or queue_piece(named):
+        return _share(p, *part)
+    theirs = named.get("max_usd_cap")
+    return min(filter(None, (_share(p, *part), theirs)), default=None) if named.get("usual_cap") else theirs
 
 
 def _share(p, q: dict, it: dict) -> float | None:
@@ -589,8 +600,8 @@ def later(p, req, rec: dict, counted: dict) -> None:
     before asking whether a cap is reached. A piece of the queue has the queue's own budget."""
     if queue_piece(rec):
         req.caps_given = tuple(rec.get("caps_given") or ())         # no limit was named, too: `usual` leaves it alone
-        if (piece := next(pieces_of(p, rec), None)) and piece[2].get("part"):      # the others may have used up what it was given then
-            req.max_usd = _share(p, *piece[1:])
+        if part := part_of(p, rec):                                 # the others may have used up what it was given then
+            req.max_usd = _share(p, *part)
         return
     try:
         take_over(p, req, rec)

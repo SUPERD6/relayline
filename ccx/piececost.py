@@ -106,7 +106,7 @@ def why_no_more(record: dict, lost: bool = True) -> str | None:
             return "its list was stopped (`ccx stop`)"
         if gone := money_gone(q, it):
             return f"the budget of its {gone[0]} is used up"
-    if found or not lost or not re.fullmatch(r"q:q\d+", str(record.get("label") or "")):
+    if found or not lost or is_side(record) or not re.fullmatch(r"q:q\d+", str(record.get("label") or "")):
         return None
     return "its list (`ccx q ls`) does not show the piece, so whether it was stopped is not known"
 

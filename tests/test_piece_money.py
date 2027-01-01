@@ -6,8 +6,10 @@ import os
 import time
 from unittest import mock
 
-from ccx import hookbudget, jobcost, ledger, mcp_jobs, owed, piececost, queuecopy, recover
+from ccx import cli, hookbudget, jobcost, ledger, mcp_jobs, owed, piececost, queuecopy, recover
 from ccx import queue as wq
+from ccx.commands import delegation
+from ccx.config import load_config
 from ccx.receipt import _spent
 from ccx.request import Request
 from test_late_review import ONE, TWO, Late as _Late
@@ -298,17 +300,39 @@ class TestAPartOfASplitPiece(_Piece):
         self.assertIsNone(req.max_usd)
         self.resume(rid)
 
-    def test_a_connection_names_no_cap_for_what_the_list_gave(self):
-        """It would be the share of then, and as a named cap it counts as raised when the part has less by now."""
+    def connection(self, rid, own=None):
+        """What an MCP connection whose entry says `own` passes for going on with this run, taken over as that command does."""
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p, jobs._max_usd, jobs._started_here = self.p, own, lambda run: False
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(delegation.lead, "by_connection", return_value=True):
+            args = jobs._limits(self.rec(rid))
+            a = cli.build_parser().parse_args(["resume", rid, "go on", *args])
+            return self.asked(rid, **{k: v for k, v in delegation.caps(a, load_config(self.p)).items() if v is not None})
+
+    def test_a_connection_goes_on_with_what_the_part_may_cost_now(self):
+        """No question of a raised cap: it asks for no more than there is."""
         self.parts(0, "--max-usd", "1")
         rid = self.it(self.a)["run"]
-        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
-        jobs.p, jobs._started_here = self.p, lambda run: False
-        with mock.patch.dict(os.environ, self.env):
-            self.assertIsNone(jobs._outside_cap(self.rec(rid)))
-        out = json.loads(self.resume(rid, "--max-usd", "0.3").stdout)
-        with mock.patch.dict(os.environ, self.env):
-            self.assertEqual(jobs._outside_cap(self.rec(out["run_id"])), 0.3)
+        for own, spent, cap in ((None, 0.3, 0.7), (None, 0.9, 0.1), (5, 0.3, 0.7), (5, 0.9, 0.1), (0.05, 0.3, 0.05)):
+            with self.subTest(own=own, spent=spent):
+                wq.update(self.repo, self.b, cost_usd=spent)
+                got, raised = self.connection(rid, own)
+                self.assertAlmostEqual(got, cap, 6)
+                self.assertEqual(raised, [])
+
+    def test_a_connection_and_the_share_of_the_usual_cap(self):
+        self.parts(8)
+        wq.update(self.repo, self.b, cost_usd=7.0)
+        for own, cap in ((None, 1.0), (2, 1.0), (0.5, 0.5)):
+            got, raised = self.connection(self.it(self.a)["run"], own)
+            self.assertEqual((round(got, 6), raised), (cap, []), own)
+
+    def test_a_connection_keeps_the_cap_typed_for_a_whole_piece(self):
+        self.piece()
+        self.steps("claude", {"files": {"one.py": ONE}})
+        self.q("run", "--max-usd", "1")
+        for own, cap in ((None, 1), (5, 1), (0.5, 0.5)):
+            self.assertEqual(self.connection(self.it()["run"], own), (cap, []), own)
 
     def test_what_a_person_named_for_this_work_goes_with_it(self):
         self.parts(1.0)

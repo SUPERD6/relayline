@@ -1377,7 +1377,7 @@ class TestOneCompanyWroteIt(Late):
                 one, after, it = self.under_a_yes(*self.HALVES, claude=({"files": {"two.py": TWO}},), check=check)
                 change()
                 self.quota("codex", 0.1)
-                self.assertEqual(self.pay_begun()[0]["review"], "reviewed by each other")
+                self.assertEqual((self.pay_begun if name == "stopped" else self.pay)()[0]["review"], "reviewed by each other")
                 self.assertEqual((it(one)["status"], self.accept_all()), ("unverified", []))
                 self.assertIn(assessment.EACH_OTHER, self.line(one))
 

@@ -965,14 +965,18 @@ class Jobs:
                 pass
         brief = folder / f"{uuid.uuid4().hex}.md"
         brief.write_text(task, encoding="utf-8", newline="")
-        # A default is looked up at the other end, including after --bg. Passing its value would name a cap for the job.
+        return [*argv, "--from", "user" if self.program else self.actor, *self._limits(last), "--brief-file", str(brief)]
+
+    def _limits(self, last: dict | None) -> list[str]:
+        """The cap of the job as its command line has it. A default is looked up at the other end, including after --bg, and so is
+        the share of a part of a split piece: passing its value would name a cap for the job."""
+        from . import jobcost
+        part = last and jobcost.part_of(self.p, last)
         if self._max_usd is None:
-            other = self._outside_cap(last)
-            limits = ["--max-usd", str(other)] if other and other < self.max_usd else ["--usual-cap"]
-        else:
-            cap = self._cap_for(last)
-            limits = ["--max-usd", str(cap), *(["--usual-cap"] if cap == self.max_usd else [])]
-        return [*argv, "--from", "user" if self.program else self.actor, *limits, "--brief-file", str(brief)]
+            other = None if part else self._outside_cap(last)
+            return ["--max-usd", str(other)] if other and other < self.max_usd else ["--usual-cap"]
+        cap = self._cap_for(last)
+        return ["--max-usd", str(cap), *(["--usual-cap"] if part or cap == self.max_usd else [])]
 
     @property
     def max_usd(self) -> float:
@@ -989,7 +993,8 @@ class Jobs:
         from . import jobcost
         found = jobcost.runs(self.p, last)[0] if last else {}
         theirs = jobcost.named_last({rid: r for rid, r in found.items() if not self._started_here(rid)}, "max_usd") or {}
-        return None if jobcost.queue_piece(theirs) else theirs.get("max_usd_cap")      # a list's: jobcost.take_over knows what it is now
+        part = last and jobcost.part_of(self.p, last)
+        return jobcost.now_for(self.p, part, theirs) if part else theirs.get("max_usd_cap")
 
     def _place(self) -> list[str]:
         """The bound project: by its catalog entry when it has one, so that the job is told about it."""
