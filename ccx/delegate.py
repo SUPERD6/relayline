@@ -2102,6 +2102,262 @@ def _worded_for(prompt: str, req: Request, cfg: dict, cli: str, *, own_cli: bool
 
 
 @quota.reading_scope()
+def _settings_before(req: Request, p: Paths, cfg: dict, prev: dict, next_leg: bool) -> dict:
+    """What a request that goes on with `prev` takes over from it, where it names nothing else itself. Returns the config to go by."""
+    from . import takeover_run
+    req.cwd = req.cwd if os.path.realpath(req.cwd) == os.path.realpath(prev["cwd"]) else Path(prev["cwd"])     # as written: a link
+    if not next_leg:                         # who does the next leg, how and in which mode was said with it
+        req.to = prev["to"]
+        req.mode = prev["mode"]
+        named_now = bool(req.model) if req.route is None else _model_named(req)      # the queue picks a model by its own route
+        req.route = req.route or prev.get("route") and {k: v for k, v in prev["route"].items()
+                                                        if k not in ("trial", "bucket")}       # no second task of it
+    req.task, req.step = req.task or prev.get("task"), req.step or prev.get("step")
+    if not next_leg:
+        req.provider = req.provider or takeover_run.provider(prev, p, cfg, req.model)
+    if req.user_task is None:
+        req.user_task = prev.get("user_task")
+    # the same task: a lead's `ccx resume` keeps its label (the queue finds a piece's runs by `q:<id>`), its
+    # acceptance command (a fix nobody checks is no evidence) and its risk, as ccx's own review fix round does
+    req.label = req.label or (handover.label(prev) if next_leg else prev.get("label")) or ""
+    # #1092: the lead conversation too, so the by-lead views count this run; one the caller named (a resume made
+    # from another lead conversation) wins. Not for a board message answered in the session: it is no follow-up
+    # of the task, and its row with a lead_session would be picked by find_continuable as the one to continue
+    if not req.side_message:
+        req.lead_session = req.lead_session or prev.get("lead_session")
+    cfg = hold_limits(p, req, prev, cfg)
+    # a check typed for the run before is kept; a plan's is resolved again from its own words, and one from a
+    # record that does not say where it came from runs only when listed (ccx/plan_check.py::from_record)
+    if not req.check and not req.check_not_run:
+        plan_check.take_from_record(req, prev, cfg)
+    req.risk = req.risk or prev.get("risk")
+    req.namecheck = req.namecheck or prev.get("namecheck_mode")
+    # and its review setting: a run started with --review off was resumed with the default auto, so a resume
+    # reviewed what the person had asked not to (found 2026-10-29); an explicit --review on the resume wins
+    if req.review != "off" and not req.side_message:
+        if req.reviewer and req.review is None:
+            req.review = "on"         # named now: it wins over an `off` of the earlier run
+        if not req.reviewer and (named := _named_before(req, prev, cfg, next_leg)):
+            req.reviewer, req.reviewer_kept = named, True
+            if req.review == "auto":
+                req.review = "on"     # as a name always does
+    if req.review is None:
+        req.review = prev.get("review_mode") or "auto"
+    if not next_leg:
+        req.pinned = req.pinned or bool(prev.get("pinned"))
+        req.pipeline = req.pipeline or prev.get("pipeline")
+        if not req.review_round:                   # a fix round is told by the run it belongs to
+            takeover_run.inherit(req, prev)
+        req.model_named = named_now or bool(prev.get("model_named"))
+        last = (prev.get("attempts") or [{}])[-1]
+        if req.pinned and not req.effort:          # `resume --model` on a pinned run keeps its effort
+            # also when it was cut off before its first attempt was recorded: then first_rung has it, as its last part
+            # (a model name may hold ':'), #1205 review item 3
+            first = str(prev.get("first_rung") or "")
+            req.effort = last.get("effort") or (first.rsplit(":", 1)[1] if first.count(":") >= 2 else None)
+        if not req.model and last.get("model"):
+            req.model, req.effort = last["model"], last.get("effort")
+        elif not req.model and prev.get("first_rung"):     # cut off before its first attempt was recorded
+            # a model name may hold ':' (openrouter's ':free'); the effort is the last part
+            _, req.model, req.effort = split_rung(prev["first_rung"])
+        if req.tier == "auto":
+            req.tier = prev.get("tier", "T2")
+    return cfg
+
+
+def _mode_text(req: Request, cfg: dict, side, base_info: dict, reviewer: bool) -> str:
+    """What the sub-agent is told it may do here."""
+    # "read-only" alone made gpt-6-luna/low answer once that it had no tool to read files (E8 run, 2026-10-24)
+    mode_text = (f"{READ_PERMISSION}. If finishing really needs edits, do not make them: stop "
+                 f"with status blocked and start the summary with {NEEDS_WRITE}: what you would change and why"
+                 if req.mode == "read" else "you may edit files in the workspace; keep changes minimal and on-task" + side.told)
+    if reviewer:
+        # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
+        pv = provider_of(cfg, req.provider or req.to)
+        mode_text = review_permission(pv.get("agent", "claude") if pv else req.to)
+    mode_text += worktree_files.for_agent(base_info.get("worktree_files")) + prepare.for_agent(base_info.get("prepared"))
+    # on whenever the config switch `read_guard` is on, on purpose not whether the hook runs: with the hook off for an
+    # old Claude Code, the model writing the options itself is the only protection left. Built once, from the first
+    # target: a fall back from Codex to Claude later does not get it (the hook then refuses once and says why)
+    if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True):
+        _pv = provider_of(cfg, req.provider or req.to)
+        if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
+            mode_text += READ_GIT_NOTE       # #682: how to write the git commands ccx's read-mode check lets through
+    if not req.allow_subagents:
+        # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
+        # --ignore-user-config (checked 2026-10-24), so the rule has to be said.
+        # #1880: where ccx can read Codex's model catalog the tools are removed too (no_agents below); the rule stays
+        mode_text += "; " + _NO_SUBAGENTS
+    return mode_text
+
+
+def _self_check(req: Request, cfg: dict, slim: bool, reviewer: bool) -> tuple[str, str]:
+    """What the sub-agent is told to do before it says done, and the spelling of the check it is shown."""
+    # #834: a Claude write run on Windows is shown the check in the spelling Git Bash can write (same command, slashes);
+    # built once from the first target, like READ_GIT_NOTE. Codex, read mode and every other platform: untouched
+    shown_check, shown_note = plan_check.shown(req), ""
+    if req.check and shown_check == req.check and req.mode != "read" and not reviewer:
+        _pv = provider_of(cfg, req.provider or req.to)
+        if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
+            shown_check = bash_form(req.check)
+            if shown_check != req.check:
+                shown_note = SELFCHECK_BASH_FORM
+    selfcheck = (REVIEW_FINISH if reviewer
+                 else req.finish_note if req.finish_note
+                 else (SELFCHECK_CMD_READ_SLIM if slim else SELFCHECK_CMD_READ).format(check=shown_check)
+                 if req.check and req.mode == "read"            # #735: ccx runs it and decides by it; skipping it is not partial
+                 else (SELFCHECK_PLAN_SLIM if slim else SELFCHECK_PLAN).format(check=shown_check)
+                 if plan_check.described(req)        # a plan's file check: a condition ccx checks, not a command
+                 else (SELFCHECK_CMD_SLIM if slim else SELFCHECK_CMD).format(check=shown_check) + shown_note if req.check
+                 else SELFCHECK_SLIM if slim
+                 else SELFCHECK_WRITE if (req.mode == "write" and req.mode_why == "--mode given"   # the lead said so
+                                          and slim_prompt(cfg))
+                 else SELFCHECK)
+    return selfcheck, shown_check
+
+
+def _as_it_was(req: Request, p: Paths, cfg: dict, record: dict, prev: dict | None, cont: bool, cwd: Path,
+               run_dir: Path, side, beat: _Beat) -> None:
+    """Before a write run starts: how the folder is now (for undo and review), and who changed it before."""
+    snap = _first_snapshot(p, record, cwd, req.resume_run if prev and not cont and not req.side_message else None)
+    if snap:
+        # #774: a run that goes on with other work under a snapshot of its own (a commit in between, a piece on its own)
+        if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
+            # followed back past a run that ended before it had an undo.json
+            snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
+        keep_start(run_dir, snap := rules_from(p, snap, record), cwd)
+        if prev and not cont:
+            _note_the_ones_before(p, record, prev, snap, req.side_message)
+            try:
+                _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
+            except OSError:                         # Windows may refuse one write; a later one has it too
+                pass
+    req.whole_task = req.whole_task or (asked_here(p, record, snap) if prev and not cont else None)
+    side.begin(record, req.also_git, snap)
+    beat.copied = beat.copied or snapshots.start(run_dir, cwd, bool(snap))      # what git's clean-up must not take away (#1872)
+    # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
+    if prev and snap and snap.get("chain_from") and owed.on(cfg):
+        record["began_tree"] = _seen_tree(cwd, timeout=60)   # is it what the one before left? (owed.parts)
+    if prev and (not snap or not (cont or req.side_message)):
+        try:
+            inherit_writers(p, record, prev, snap)
+        except Exception:  # noqa: BLE001 — a damaged record never fails the run; nothing is claimed from it
+            record["writer_history_incomplete"] = True
+
+
+def _say_how_to_go_on(req: Request, p: Paths, cfg: dict, record: dict, oc: Outcome, spec: dict, session: str | None,
+                      spared: tuple, ended: tuple) -> None:
+    """For a run that stopped midway and that nobody went on with: the command that lets another go on."""
+    from . import takeover_run as takeover
+
+    def could() -> str | None:
+        # nothing is started: what the search notes down is not news for the record
+        asked = _copy_request(req, route=copy.deepcopy(req.route), allowlist_note=copy.deepcopy(req.allowlist_note))
+        had = takeover.tried(record)
+        for exclude in ([had + spared] if spared else []) + [had]:
+            if fb := _fallback_plan(asked, p, takeover.everyone(cfg), spec, exclude=exclude, takeover="crash"):
+                return fb["agent"]
+        return None
+    try:
+        record["stopped_midway"] = takeover.by_hand(req, record, oc, session, could, ended)
+    except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
+        print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
+
+
+def _note_step(req: Request, p: Paths, cwd: Path, run_id: str, oc: Outcome, status: str | None, write_on_the_way) -> None:
+    """How it ended, in the task-checkpoint step this run is for."""
+    if oc.kind in ("quota", "capacity", "timeout", "user_stopped"):
+        args = ["fail", req.task, str(req.step), "--reason", "quota" if oc.kind == "quota" else "error",
+                "--note", f"ccx run {run_id}: {oc.kind}; resume with `ccx resume {run_id}`"]
+        if oc.retry_after:
+            args += ["--retry-after", str(oc.retry_after)]
+        write_on_the_way(lambda: learn.checkpoint(p, cwd, *args))
+    elif not oc.ok or status in ("blocked", "failed"):
+        write_on_the_way(lambda: learn.checkpoint(p, cwd, "fail", req.task, str(req.step), "--reason", "blocked" if
+                                                  status == "blocked" else "error", "--note", f"ccx run {run_id}"))
+    else:
+        write_on_the_way(lambda: learn.checkpoint(
+            p, cwd, "note", req.task, f"ccx run {run_id} returned {status}; verify, then `ccx verify {run_id} --ok 1|0`",
+            "--step", str(req.step)))
+
+
+def _learn(p: Paths, record: dict, oc: Outcome, status: str | None, check_passed: bool | None) -> None:
+    """Provisional learning: a definite failure, or a success the sub-agent itself checked."""
+    # `ccx verify` (the lead's verdict) adds or corrects this later.
+    # Review writes the final kind to the record. The earlier worker outcome can still say ok.
+    # Keep learning from a definite check failure, never reward an unresolved review.
+    checked = check_passed is True and not (not_seen_to_run(record["check"]) or misses_the_change(record["check"])) or (not record.get("check") and
+                                        positive_self_report((oc.result or {}).get("verification")))
+    verified = check_passed is False or (checked and not record.get("stop_requested")
+                                         and not record.get("max_usd")
+                                         and review_status(record) in ("passed", "missing", "skipped", "not-independent", "part"))
+    if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
+                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "main_moved") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
+                                                        or (status == "done" and verified)):
+        try:
+            learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
+            record["learned"] = "auto" if (record.get("route") or {}).get("b") is not None else None
+        except learn.Busy:
+            # #1526: nothing learned; `learned` stays unset, so the lead's `ccx verify` learns it. The sweep only judges
+            # runs that ended ok and done: a failed run is learned only when someone gives it a verdict.
+            print(f"ccx: run {record.get('run_id')} written, its outcome not learned (routing state busy); "
+                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
+        except learn.SkillError as e:      # #1565: a bug in the installed skill: the run stands, said
+            print(f"ccx: run {record.get('run_id')} written, its outcome not learned: {e}; "
+                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
+        except Exception:  # noqa: BLE001 — learning is best effort
+            pass
+
+
+def _note_changes(req: Request, p: Paths, cfg: dict, record: dict, prev: dict | None, cwd: Path, run_dir: Path, side,
+                  beat: _Beat, checks: Checks, look_at_repo_settings) -> None:
+    """What a write run changed, and the folder as it left it."""
+    snap = _what_changed(p, record, prev, cwd)
+    look_at_repo_settings()              # once more: the check and what it started may have written there
+    mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
+    side.end(record, snap, bool((cfg.get("snapshots") or {}).get("end")))
+    record["copies"] = folders.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end")), beat.copied)
+    if checks.snapshot is not None:
+        # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
+        record["checked_tree"] = checks.tree if checks.tree and _seen_tree(cwd) == checks.tree else None
+    _tests_touched(record, cwd, snap)
+    if owed.is_owed(record) or owed.on(cfg):
+        owed.keep(p, record, cwd, prev, req)
+
+
+def _fix_round(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, side, walking: _Walking,
+               git_config: dict | None, look_at_git_config) -> dict:
+    """Hand the problems a review found back to the same sub-session once; its fix is reviewed again, against the same task."""
+    from .stop import DispatchStopped, HubUnknown
+    # the reviewer's own text, up to review.ISSUE_FULL_CHARS an item: its fix and test notes reach the fixer
+    # (r5: about 2 in 3 [must] items were cut at 300 characters here); compact / needs_lead keep the short form
+    from .review import fix_rereview
+    if fix_rereview(cfg.get("review") or {}) == "focus":
+        write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
+    try:
+        fix = run(side.again(fix_request(req, record, git_config, walking.setup)), p)
+    except DispatchStopped as e:
+        record |= {"fix_round_not_started": str(e)} if isinstance(e, HubUnknown) else {"stop_requested": True}
+        _write_record(run_dir, record)
+        return record
+    except holds.Held:                 # #1656: nothing started: the review's issues stay the final result
+        look_at_git_config()
+        _write_record(run_dir, record)
+        return record
+    except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models
+        # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
+        _stopped_by_list(record, {"step": FIX_ROUND_STEP, "agent": req.to,
+                                  "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
+        _write_record(run_dir, record)
+        return record
+    except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy, alongside.Refused) as e:
+        # #1687, today's budget, no space (#1876), or its agent itself is still at work: nothing started, the issues go to the lead
+        record["fix_round_not_started"] = str(e)
+        _write_record(run_dir, record)
+        return record
+    return link_fix(p, record, fix)
+
+
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     from .stop import DispatchStopped, HubUnknown, dispatch_guard
@@ -2143,64 +2399,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         prev_for_settings = prev
     if prev_for_settings:
-        req.cwd = req.cwd if os.path.realpath(req.cwd) == os.path.realpath(prev["cwd"]) else Path(prev["cwd"])     # as written: a link
-        if not next_leg:                         # who does the next leg, how and in which mode was said with it
-            req.to = prev["to"]
-            req.mode = prev["mode"]
-            named_now = bool(req.model) if req.route is None else _model_named(req)      # the queue picks a model by its own route
-            req.route = req.route or prev.get("route") and {k: v for k, v in prev["route"].items()
-                                                            if k not in ("trial", "bucket")}       # no second task of it
-        req.task, req.step = req.task or prev.get("task"), req.step or prev.get("step")
-        from . import takeover_run
-        if not next_leg:
-            req.provider = req.provider or takeover_run.provider(prev, p, cfg, req.model)
-        if req.user_task is None:
-            req.user_task = prev.get("user_task")
-        # the same task: a lead's `ccx resume` keeps its label (the queue finds a piece's runs by `q:<id>`), its
-        # acceptance command (a fix nobody checks is no evidence) and its risk, as ccx's own review fix round does
-        req.label = req.label or (handover.label(prev) if next_leg else prev.get("label")) or ""
-        # #1092: the lead conversation too, so the by-lead views count this run; one the caller named (a resume made
-        # from another lead conversation) wins. Not for a board message answered in the session: it is no follow-up
-        # of the task, and its row with a lead_session would be picked by find_continuable as the one to continue
-        if not req.side_message:
-            req.lead_session = req.lead_session or prev.get("lead_session")
-        cfg = hold_limits(p, req, prev, cfg)
-        # a check typed for the run before is kept; a plan's is resolved again from its own words, and one from a
-        # record that does not say where it came from runs only when listed (ccx/plan_check.py::from_record)
-        if not req.check and not req.check_not_run:
-            plan_check.take_from_record(req, prev, cfg)
-        req.risk = req.risk or prev.get("risk")
-        req.namecheck = req.namecheck or prev.get("namecheck_mode")
-        # and its review setting: a run started with --review off was resumed with the default auto, so a resume
-        # reviewed what the person had asked not to (found 2026-10-29); an explicit --review on the resume wins
-        if req.review != "off" and not req.side_message:
-            if req.reviewer and req.review is None:
-                req.review = "on"         # named now: it wins over an `off` of the earlier run
-            if not req.reviewer and (named := _named_before(req, prev, cfg, next_leg)):
-                req.reviewer, req.reviewer_kept = named, True
-                if req.review == "auto":
-                    req.review = "on"     # as a name always does
-        if req.review is None:
-            req.review = prev.get("review_mode") or "auto"
-    if prev_for_settings and not next_leg:
-        req.pinned = req.pinned or bool(prev.get("pinned"))
-        req.pipeline = req.pipeline or prev.get("pipeline")
-        if not req.review_round:                   # a fix round is told by the run it belongs to
-            takeover_run.inherit(req, prev)
-        req.model_named = named_now or bool(prev.get("model_named"))
-        last = (prev.get("attempts") or [{}])[-1]
-        if req.pinned and not req.effort:          # `resume --model` on a pinned run keeps its effort
-            # also when it was cut off before its first attempt was recorded: then first_rung has it, as its last part
-            # (a model name may hold ':'), #1205 review item 3
-            first = str(prev.get("first_rung") or "")
-            req.effort = last.get("effort") or (first.rsplit(":", 1)[1] if first.count(":") >= 2 else None)
-        if not req.model and last.get("model"):
-            req.model, req.effort = last["model"], last.get("effort")
-        elif not req.model and prev.get("first_rung"):     # cut off before its first attempt was recorded
-            # a model name may hold ':' (openrouter's ':free'); the effort is the last part
-            _, req.model, req.effort = split_rung(prev["first_rung"])
-        if req.tier == "auto":
-            req.tier = prev.get("tier", "T2")
+        cfg = _settings_before(req, p, cfg, prev, next_leg)
 
     carried, cfg = (None, cfg) if prev else begun_at_page(p, req, *carried_on(p, req, cfg))
     req.pictures = pictures.gathered(p, req, None if cont else prev or carried or _begun_before(p, req))
@@ -2253,29 +2452,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     asked_by = _asked_by()
     private = (bool(asked_by) or req.private or os.environ.get("CCX_NO_NOTES") == "1"
                or (prev or {}).get("shared_notes") == "left out")                 # going on from such a job keeps it
-    # "read-only" alone made gpt-6-luna/low answer once that it had no tool to read files (E8 run, 2026-10-24)
-    mode_text = (f"{READ_PERMISSION}. If finishing really needs edits, do not make them: stop "
-                 f"with status blocked and start the summary with {NEEDS_WRITE}: what you would change and why"
-                 if req.mode == "read" else "you may edit files in the workspace; keep changes minimal and on-task" + side.told)
     reviewer = req.caller == REVIEW_CALLER and req.mode == "read"   # ccx's reviewer: reads, runs no tests
     read_watch = readwatch.Watch(cwd, run_dir) if req.mode == "read" and not reviewer else None        # #1228
-    if reviewer:
-        # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
-        pv = provider_of(cfg, req.provider or req.to)
-        mode_text = review_permission(pv.get("agent", "claude") if pv else req.to)
-    mode_text += worktree_files.for_agent(base_info.get("worktree_files")) + prepare.for_agent(base_info.get("prepared"))
-    # on whenever the config switch `read_guard` is on, on purpose not whether the hook runs: with the hook off for an
-    # old Claude Code, the model writing the options itself is the only protection left. Built once, from the first
-    # target: a fall back from Codex to Claude later does not get it (the hook then refuses once and says why)
-    if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True):
-        _pv = provider_of(cfg, req.provider or req.to)
-        if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
-            mode_text += READ_GIT_NOTE       # #682: how to write the git commands ccx's read-mode check lets through
-    if not req.allow_subagents:
-        # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
-        # --ignore-user-config (checked 2026-10-24), so the rule has to be said.
-        # #1880: where ccx can read Codex's model catalog the tools are removed too (no_agents below); the rule stays
-        mode_text += "; " + _NO_SUBAGENTS
+    mode_text = _mode_text(req, cfg, side, base_info, reviewer)
     # [brief] slim (#428, experimental, default off): see prompts.PROMPT_SLIM. ccx's own reviewer has no builder advice to
     # move out, so for it nothing changes. If guidance.md cannot be written, the run gets the full text as before.
     slim_cfg = slim_brief(cfg)
@@ -2287,26 +2466,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             guidance_path.write_text(guidance_text(), encoding="utf-8")
         except OSError as x:
             slim, guidance_path, guidance_err = False, None, str(x)
-    # #834: a Claude write run on Windows is shown the check in the spelling Git Bash can write (same command, slashes);
-    # built once from the first target, like READ_GIT_NOTE. Codex, read mode and every other platform: untouched
-    shown_check, shown_note = plan_check.shown(req), ""
-    if req.check and shown_check == req.check and req.mode != "read" and not reviewer:
-        _pv = provider_of(cfg, req.provider or req.to)
-        if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
-            shown_check = bash_form(req.check)
-            if shown_check != req.check:
-                shown_note = SELFCHECK_BASH_FORM
-    selfcheck = (REVIEW_FINISH if reviewer
-                 else req.finish_note if req.finish_note
-                 else (SELFCHECK_CMD_READ_SLIM if slim else SELFCHECK_CMD_READ).format(check=shown_check)
-                 if req.check and req.mode == "read"            # #735: ccx runs it and decides by it; skipping it is not partial
-                 else (SELFCHECK_PLAN_SLIM if slim else SELFCHECK_PLAN).format(check=shown_check)
-                 if plan_check.described(req)        # a plan's file check: a condition ccx checks, not a command
-                 else (SELFCHECK_CMD_SLIM if slim else SELFCHECK_CMD).format(check=shown_check) + shown_note if req.check
-                 else SELFCHECK_SLIM if slim
-                 else SELFCHECK_WRITE if (req.mode == "write" and req.mode_why == "--mode given"   # the lead said so
-                                          and slim_prompt(cfg))
-                 else SELFCHECK)
+    selfcheck, shown_check = _self_check(req, cfg, slim, reviewer)
     switches = subagent_switches(cfg)
     # a fork run keeps the lead's own start on every Claude attempt (the forked session is resumed with the same
     # flags and prompt; its cache is the point): clean's Claude side and its prompt line stay out of it
@@ -2508,30 +2668,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # e.g. the hub cannot be written: never the end of a finished run, but no next attempt starts
             record["repo_settings_not_compared"] = f"{type(e).__name__}: {e}"[:300]
     if req.mode == "write":
-        snap = _first_snapshot(p, record, cwd, req.resume_run if prev and not cont and not req.side_message else None)
-        if snap:
-            # #774: a run that goes on with other work under a snapshot of its own (a commit in between, a piece on its own)
-            if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
-                # followed back past a run that ended before it had an undo.json
-                snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
-            keep_start(run_dir, snap := rules_from(p, snap, record), cwd)
-            if prev and not cont:
-                _note_the_ones_before(p, record, prev, snap, req.side_message)
-                try:
-                    _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
-                except OSError:                         # Windows may refuse one write; a later one has it too
-                    pass
-        req.whole_task = req.whole_task or (asked_here(p, record, snap) if prev and not cont else None)
-        side.begin(record, req.also_git, snap)
-        beat.copied = beat.copied or snapshots.start(run_dir, cwd, bool(snap))      # what git's clean-up must not take away (#1872)
-        # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
-        if prev and snap and snap.get("chain_from") and owed.on(cfg):
-            record["began_tree"] = _seen_tree(cwd, timeout=60)   # is it what the one before left? (owed.parts)
-        if prev and (not snap or not (cont or req.side_message)):
-            try:
-                inherit_writers(p, record, prev, snap)
-            except Exception:  # noqa: BLE001 — a damaged record never fails the run; nothing is claimed from it
-                record["writer_history_incomplete"] = True
+        _as_it_was(req, p, cfg, record, prev, cont, cwd, run_dir, side, beat)
     if req.task and req.step:
         learn.checkpoint(p, cwd, "start", req.task, str(req.step), "--agent", plan[0]["agent"])
 
@@ -3554,18 +3691,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     if (takeover.stopped_midway(oc) and not moving and not req.ephemeral and not stop_file.exists() and not record.get("git_held")
             and not (run_dir / "final.lock").exists()):
-        def could() -> str | None:
-            # nothing is started: what the search notes down is not news for the record
-            asked = _copy_request(req, route=copy.deepcopy(req.route), allowlist_note=copy.deepcopy(req.allowlist_note))
-            had = takeover.tried(record)
-            for exclude in ([had + spared] if spared else []) + [had]:
-                if fb := _fallback_plan(asked, p, takeover.everyone(cfg), spec, exclude=exclude, takeover="crash"):
-                    return fb["agent"]
-            return None
-        try:
-            record["stopped_midway"] = takeover.by_hand(req, record, oc, session, could, ended)
-        except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
-            print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
+        _say_how_to_go_on(req, p, cfg, record, oc, spec, session, spared, ended)
     agent_over = False  # an incomplete look can also leave agent_running empty
     if oc and record["attempts"] and not itself:     # for who goes on with the job in another run: they look again, so no wait here
         agent_over = takeover.itself_at_work(record, ended, ran, wait=0, closing=True) is None and ended[0] is not None
@@ -3687,58 +3813,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if (run_dir / "final.lock").exists():     # a review can outlive abandonment too
         return _closed_by_another(p, run_id, run_dir)
     if req.task and req.step and oc.kind != "stale_receipt":
-        if oc.kind in ("quota", "capacity", "timeout", "user_stopped"):
-            args = ["fail", req.task, str(req.step), "--reason", "quota" if oc.kind == "quota" else "error",
-                    "--note", f"ccx run {run_id}: {oc.kind}; resume with `ccx resume {run_id}`"]
-            if oc.retry_after:
-                args += ["--retry-after", str(oc.retry_after)]
-            write_on_the_way(lambda: learn.checkpoint(p, cwd, *args))
-        elif not oc.ok or status in ("blocked", "failed"):
-            write_on_the_way(lambda: learn.checkpoint(p, cwd, "fail", req.task, str(req.step), "--reason", "blocked" if
-                                                      status == "blocked" else "error", "--note", f"ccx run {run_id}"))
-        else:
-            write_on_the_way(lambda: learn.checkpoint(
-                p, cwd, "note", req.task, f"ccx run {run_id} returned {status}; verify, then `ccx verify {run_id} --ok 1|0`",
-                "--step", str(req.step)))
-    # provisional learning: a definite failure, or a success the sub-agent itself checked.
-    # `ccx verify` (the lead's verdict) adds or corrects this later.
-    # Review writes the final kind to the record. The earlier worker outcome can still say ok.
-    # Keep learning from a definite check failure, never reward an unresolved review.
-    checked = check_passed is True and not (not_seen_to_run(record["check"]) or misses_the_change(record["check"])) or (not record.get("check") and
-                                        positive_self_report((oc.result or {}).get("verification")))
-    verified = check_passed is False or (checked and not record.get("stop_requested")
-                                         and not record.get("max_usd")
-                                         and review_status(record) in ("passed", "missing", "skipped", "not-independent", "part"))
-    if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
-                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "main_moved") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
-                                                        or (status == "done" and verified)):
-        try:
-            learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
-            record["learned"] = "auto" if (record.get("route") or {}).get("b") is not None else None
-        except learn.Busy:
-            # #1526: nothing learned; `learned` stays unset, so the lead's `ccx verify` learns it. The sweep only judges
-            # runs that ended ok and done: a failed run is learned only when someone gives it a verdict.
-            print(f"ccx: run {record.get('run_id')} written, its outcome not learned (routing state busy); "
-                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
-        except learn.SkillError as e:      # #1565: a bug in the installed skill: the run stands, said
-            print(f"ccx: run {record.get('run_id')} written, its outcome not learned: {e}; "
-                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
-        except Exception:  # noqa: BLE001 — learning is best effort
-            pass
+        _note_step(req, p, cwd, run_id, oc, status, write_on_the_way)
+    _learn(p, record, oc, status, check_passed)
     if look_at_git_config() and oc.ok:             # during the review, or by something the sub-agent left running
         oc = _git_stop(oc, record)
     if req.mode == "write":
-        snap = _what_changed(p, record, prev, cwd)
-        look_at_repo_settings()              # once more: the check and what it started may have written there
-        mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
-        side.end(record, snap, bool((cfg.get("snapshots") or {}).get("end")))
-        record["copies"] = folders.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end")), beat.copied)
-        if checks.snapshot is not None:
-            # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
-            record["checked_tree"] = checks.tree if checks.tree and _seen_tree(cwd) == checks.tree else None
-        _tests_touched(record, cwd, snap)
-        if owed.is_owed(record) or owed.on(cfg):
-            owed.keep(p, record, cwd, prev, req)
+        _note_changes(req, p, cfg, record, prev, cwd, run_dir, side, beat, checks, look_at_repo_settings)
     record.pop("current", None)
     beat.decided = True
     if not ledger.claim_final(run_dir, "run"):
@@ -3775,34 +3855,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if record.get("repo_settings_not_compared"):
         return record                      # a fix round would take what this run changed as given
     if record.get("kind") == "review_issues" and record.get("session_id"):
-        # hand the problems back to the same sub-session once; its fix is reviewed again, against the same task
-        # the reviewer's own text, up to review.ISSUE_FULL_CHARS an item: its fix and test notes reach the fixer
-        # (r5: about 2 in 3 [must] items were cut at 300 characters here); compact / needs_lead keep the short form
-        from .review import fix_rereview
-        if fix_rereview(cfg.get("review") or {}) == "focus":
-            write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
-        try:
-            fix = run(side.again(fix_request(req, record, git_config, walking.setup)), p)
-        except DispatchStopped as e:
-            record |= {"fix_round_not_started": str(e)} if isinstance(e, HubUnknown) else {"stop_requested": True}
-            _write_record(run_dir, record)
-            return record
-        except holds.Held:                 # #1656: nothing started: the review's issues stay the final result
-            look_at_git_config()
-            _write_record(run_dir, record)
-            return record
-        except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models
-            # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
-            _stopped_by_list(record, {"step": FIX_ROUND_STEP, "agent": req.to,
-                                      "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
-            _write_record(run_dir, record)
-            return record
-        except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy, alongside.Refused) as e:
-            # #1687, today's budget, no space (#1876), or its agent itself is still at work: nothing started, the issues go to the lead
-            record["fix_round_not_started"] = str(e)
-            _write_record(run_dir, record)
-            return record
-        return link_fix(p, record, fix)
+        return _fix_round(req, p, cfg, record, cwd, run_dir, side, walking, git_config, look_at_git_config)
     return record
 
 
