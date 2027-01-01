@@ -13,6 +13,7 @@ import pytest
 from ccx import chatdesk, chatdesk_files, chatdesk_sample
 from ccx.api import Api, Caller
 from ccx.chatdesk_files import Files, Trouble
+from test_api_starts import recorded
 from test_api_writes import Writes, writes
 from test_chat_page import KEY, served  # noqa: F401 - a fixture
 from test_ui_runs import HeadlessBrowser
@@ -261,7 +262,7 @@ class TestTheAIs(Writes):
         self.enterContext(mock.patch.dict(os.environ, {"FAKE_LOG": str(self.log)}))
 
     def go(self, name, **asked):
-        out = self.page.call(name, {"trial": True, "lang": "en", **asked})
+        out = recorded(lambda: self.page.call(name, {"trial": True, "lang": "en", **asked}))
         self.assertTrue(out["ok"], out)
         return out["data"]
 

@@ -16,7 +16,7 @@ from unittest import mock
 
 from ccx import api, apispec, ui, viewdata
 from ccx.config import Paths
-from test_api_starts import Calls
+from test_api_starts import Calls, recorded
 from test_api_writes import writes
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,10 +26,14 @@ TERMINAL = {"CCX_LEAD": "user"}
 
 class TestTheCommandLine(Calls):
     def line(self, name, args="{}", *, stdin=None, code=0, trial=True, **env):
-        r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "api", "v1", name, *([args] if args is not None else []), *["--trial"] * trial],
-                           cwd=self.work, env={**self.env, **TERMINAL, **env}, capture_output=True, input=stdin if stdin is None else stdin.encode("utf-8", "surrogatepass"))
+        def once():
+            nonlocal r
+            r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "api", "v1", name, *([args] if args is not None else []), *["--trial"] * trial],
+                               cwd=self.work, env={**self.env, **TERMINAL, **env}, capture_output=True, input=stdin if stdin is None else stdin.encode("utf-8", "surrogatepass"))
+            return json.loads(r.stdout.decode("utf-8") or "{}")
+        r = None
+        out = recorded(once)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
-        out = json.loads(r.stdout.decode("utf-8"))
         if name in SPEC["calls"]:
             self.assertEqual(apispec.answer_faults(SPEC, name, out), [])
         return out.get("data") or out["error"]
@@ -112,7 +116,7 @@ class TestTheWebPage(Calls):
         self.assertEqual((apispec.answer_faults(SPEC, "look", out), out["ok"], out["stage"]), ([], True, "trial"))
         plan = self.post("plan", {"wish": {"task": "add x " + "长" * 20000, "to": {"agent": "codex"}, "mode": "write"}, "project": self.pid})["data"]["plan"]
         with writes("a.py=x = 1"):
-            jid = self.post("start", {"plan": plan["id"], "request_id": "1"})["data"]["done"]["job"]["id"]
+            jid = recorded(lambda: self.post("start", {"plan": plan["id"], "request_id": "1"}))["data"]["done"]["job"]["id"]
         row = self.ended(jid)
         self.assertEqual(self.post("accept", {"job": jid, "seen": row["rev"], "ok": True, "request_id": "2"})["data"]["done"]["job"]["taken"], "yes")
         self.assertEqual(self.post("nothing", {})["error"]["code"], "bad_request")

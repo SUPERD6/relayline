@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import time
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -11,12 +12,31 @@ from ccx import apiread, apispec, apistart, config, folders, ledger, modules, pr
 from ccx.api import Caller
 from ccx.commands.ui import _opened_in
 from ccx.config import Paths
+from ccx.lang import table
 from test_adapters import FAKES, AdapterEnv
 from test_api_reads import Api
 from test_modules import on, plugin, put
 
 SPEC = apispec.load()
 ME, LINE = Caller("person"), Caller("line")
+
+
+NO_RECORD = tuple(words["api_no_record_yet"].replace("{job}", "") for words in table().values())
+AWAITED = tuple(viewdata.BackgroundStart(None, 0, False).title(lang) for lang in table())
+
+
+def recorded(call, seconds=60):
+    """The answer of `call`, asked again with the same request while a job that it started has no record yet, as that answer says to
+    (a busy machine may take longer than the call waits). Every other answer is given back at once."""
+    until, began = time.monotonic() + seconds, False
+    while True:
+        answer = call()
+        error = answer.get("error") or {}
+        code, said = error.get("code"), error.get("say", "")
+        began = code == "unsure" and said.endswith(NO_RECORD) or began and code == "unreadable" and said in AWAITED
+        if not began or time.monotonic() > until:
+            return answer
+        time.sleep(0.2)
 
 
 class Calls(AdapterEnv):
@@ -41,7 +61,7 @@ class Calls(AdapterEnv):
         return viewdata.project_key(viewdata.shown_project(Path(folder)))
 
     def ask(self, name, caller=ME, **args):
-        answer = self.api.call(name, args, caller)
+        answer = recorded(lambda: self.api.call(name, args, caller))
         self.assertEqual(apispec.answer_faults(SPEC, name, answer), [])
         self.assertTrue(answer["ok"], answer)
         return answer["data"]
@@ -64,6 +84,26 @@ class Calls(AdapterEnv):
 
     def runs(self):
         return sorted(f.parent.name for f in ledger.record_files(self.p))
+
+
+class TestRecorded(unittest.TestCase):
+    def asked(self, *answers, **how):
+        """(the answer, how often it was asked)."""
+        call = mock.Mock(side_effect=answers)
+        return recorded(call, **how), call.call_count
+
+    def test_only_a_job_without_a_record_yet_is_asked_for_again(self):
+        ok = {"ok": True, "data": {}}
+        for late, awaited in zip(NO_RECORD, AWAITED):
+            late, awaited = ({"ok": False, "error": {"code": c, "say": s}} for c, s in (("unsure", "r1" + late), ("unreadable", awaited)))
+            with self.subTest(late["error"]["say"]), mock.patch("time.sleep"):
+                self.assertEqual(self.asked(late, awaited, awaited, ok), (ok, 4))
+                self.assertEqual(self.asked(awaited, ok), (awaited, 1))             # nothing was started just now
+                for code, say in (("unsure", "the store is in use"), ("cannot", late["error"]["say"]), ("unreadable", "a damaged record")):
+                    other = {"ok": False, "error": {"code": code, "say": say}}
+                    self.assertEqual(self.asked(other, ok), (other, 1))
+                    self.assertEqual(self.asked(late, other, ok), (other, 2))
+                self.assertEqual(self.asked(late, seconds=-1), (late, 1))           # not for ever
 
 
 class TestPlan(Calls):
