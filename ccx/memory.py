@@ -193,15 +193,16 @@ def _shown(e: dict) -> dict:
     return out
 
 
-def readable(es: list[dict]) -> list[dict]:
-    """Notes as `ccx mem show` prints them (`_shown`): one without words is left out, with one stderr line."""
+def readable(es: list[dict], shown=None, what: str = "memory note") -> list[dict]:
+    """Notes as `ccx mem show` prints them (`_shown`; a board message as `shown` makes it): one without words is left
+    out, with one stderr line."""
     out, bad = [], []
     for e in es:
         try:
-            out.append(_shown(e))
+            out.append((shown or _shown)(e))
         except (KeyError, TypeError) as err:
             bad.append(type(err).__name__)
-    say_skipped("memory note", bad)
+    say_skipped(what, bad)
     return out
 
 

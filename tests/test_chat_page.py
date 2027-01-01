@@ -16,6 +16,7 @@ import pytest
 
 from ccx import apispec, chatdesk, chatdesk_sample, cli, ui
 from ccx.config import Paths
+from _api_answers import answer_faults
 from test_ui_conv import get, post
 from test_ui_runs import HeadlessBrowser
 
@@ -117,7 +118,7 @@ class Demo:
 
     def call(self, name, asked):
         out = self.sample.call(name, asked)
-        assert apispec.answer_faults(SPEC, name, out) == []
+        assert answer_faults(SPEC, name, out) == []
         return out
 
     def __call__(self, name, **asked):

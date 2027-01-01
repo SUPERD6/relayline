@@ -18,6 +18,8 @@ import os
 import time
 from pathlib import Path
 
+from .safely import dict_in
+
 SEEN_MAX = 2000                     # conversation ids kept
 SEEN_DAYS = 60
 
@@ -27,11 +29,7 @@ def _seen_file(p) -> Path:
 
 
 def _seen(p) -> dict:
-    try:
-        d = json.loads(_seen_file(p).read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return dict_in(_seen_file(p))
 
 
 def has_run(p, me: str) -> bool:
