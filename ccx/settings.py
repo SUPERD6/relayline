@@ -13,8 +13,8 @@ from pathlib import Path
 
 from . import modules, overflow
 from .agents import NAMES, acp
-from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, LimitWrong, Paths, check_names, day_usd, keep_hub_words, load_config,
-                     modules_agreed, modules_on, read_modules, worktree_fetch_timeout)
+from .config import (WORKTREE_BASES, WRITE_REACHES, LimitWrong, Paths, check_names, day_usd, keep_hub_words, load_config,
+                     modules_agreed, modules_on, read_modules, worktree_fetch_timeout, worktree_location)
 from .jsonfile import atomic_json
 from .rungs import parse_list
 
@@ -89,6 +89,16 @@ def _takeover(raw: str) -> bool | list[str]:
 _takeover.__name__ = "true | false | list of agent names"
 
 
+def _go_on(raw: str) -> bool | str:
+    try:
+        return raw if raw == "lists" else _bool(raw)
+    except ValueError:
+        raise ValueError(f"{raw!r} is not true, lists or false") from None
+
+
+_go_on.__name__ = "true | lists | false"
+
+
 def _paid_overflow(raw: str) -> list[str]:
     """`ccx config set` value for quota.paid_overflow: agent=what the person says of it, separated by ';'."""
     items = [x.replace(" ", "") for x in path_list(raw)]
@@ -158,6 +168,12 @@ def _not_negative(number, rule: str, key: str, raw: str) -> str:
 def _day_usd(key: str, raw: str) -> str:
     day_usd(key, _not_negative(float, "0 (no total) or a positive amount", key, raw))          # the rule a run reads it with
     return raw
+
+
+def _location(key: str, val: str) -> None:
+    worktree_location({"worktree": {"location": val}})
+    if Path(val).is_absolute() and not os.path.isdir(val):
+        raise ValueError(f"{key}: there is no folder {val}. Make it first")
 
 
 def _tradeoff(key: str, raw: str) -> str:
@@ -343,9 +359,10 @@ SETTINGS = {
     "snapshots.no_git": (_bool, "true | false: in a folder that is not in git, copy it before a write run, so that `ccx undo` "
                                 "works there too; without the copy the run does not start (`--no-copy` starts it; default "
                                 "false: such a run cannot be undone)"),
-    "worktree.location": Setting(str, "sibling | inside: new git worktrees beside the repository (default) or in "
-                                      "<repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore)",
-                                 choices=WORKTREE_LOCATIONS),
+    "worktree.location": Setting(str, "sibling | inside | the full path of a folder: new git worktrees beside the repository "
+                                      "(default), in <repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore), or (experimental) "
+                                      "in <folder>/.ccx-worktrees/<repo>-<8 characters>/<run_id>",
+                                 after=_location),
     "worktree.fetch": (_bool, "true | false: fetch the current upstream before a new worktree (default true; "
                               "warn only, never pull or change the local base)"),
     "worktree.fetch_timeout": Setting(int, "positive seconds to wait for the upstream fetch (default 15)",
@@ -383,9 +400,11 @@ SETTINGS = {
                                 "the same way (default true)"),
     "run.min_free_mb": (float, "experimental: start no run while fewer MB than this are free on the disk of ccx's folder, "
                                "the project or the temp folder (default 100; 0 = do not look)"),
-    "run.go_on": (_bool, "true | false: experimental, Windows only: work that a usage limit stopped goes on by itself when the "
-                         "limit is back, and work that a restart or a power cut ended goes on when you sign in; plugged in, "
-                         "ccx has Windows wake the computer for it. false removes ccx's alarm at once (default false)"),
+    "run.go_on": (_go_on, "true | lists | false: experimental: work that a usage limit stopped goes on by itself when the "
+                          "limit is back, and work that a restart or a power cut ended goes on when you sign in to Windows; "
+                          "plugged in, ccx has Windows wake the computer for it. lists: only a queue whose whole list you said yes "
+                          "to (`ccx q nod`), also when a conversation begins or ccx's page is open (all systems). false removes "
+                          "ccx's alarm at once (default false)"),
     "run.keep_awake": (_bool, "true | false: experimental: while a run is at work and the computer is plugged in, it does not "
                               "go to sleep by itself (Windows, macOS; default false)"),
     "run.max_usd": Setting(float, "default --max-usd of every job, whichever command starts it: stop the job (its attempts, review and fix "

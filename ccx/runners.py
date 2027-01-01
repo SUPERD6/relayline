@@ -1487,28 +1487,29 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                     except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
                         pass
         rc = proc.wait()
-        if fired or stopped or stop_file and stop_file.exists():
+        if ended := bool(fired or stopped or stop_file and stop_file.exists()):
             left = _stop_after_wait()
+        done_ev.set()
+        timed_out = bool(fired)
+        t_err.join(timeout=5)
+        so, se = "".join(out_lines), "".join(err_chunks)
+        # An answer printed before the child received the task cannot turn a refused launch into a success.
+        oc = (Outcome(ok=False) if refused else
+              read_back(PARSERS[agent], so, se, rc or (-15 if cut else 0), inv.last_message_file, seen or None))
+        if inv.receipt and oc.result is not None:
+            # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
+            reported = oc.result if isinstance(oc.result, dict) else {}
+            oc.receipt = {key: reported.get(key) for key in inv.receipt}
+        if not stopped and stop_file and stop_file.exists() and not oc.ok:
+            stopped.append(("user_stopped", "stopped by `ccx stop`"))
+            if not ended and not group_ended:       # a request first seen while reading the result
+                left = _stop_after_wait()
     except BaseException:
         _stop()                 # Ctrl+C or a crash in ccx: its own process group no longer gets the signal
         raise
     finally:
         done_ev.set()
-        job.close()
-    timed_out = bool(fired)
-    t_err.join(timeout=5)
-    so, se = "".join(out_lines), "".join(err_chunks)
-    # An answer printed before the child received the task cannot turn a refused launch into a success.
-    oc = (Outcome(ok=False) if refused else
-          read_back(PARSERS[agent], so, se, rc or (-15 if cut else 0), inv.last_message_file, seen or None))
-    if inv.receipt and oc.result is not None:
-        # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
-        reported = oc.result if isinstance(oc.result, dict) else {}
-        oc.receipt = {key: reported.get(key) for key in inv.receipt}
-    if not stopped and stop_file and stop_file.exists() and not oc.ok:
-        stopped.append(("user_stopped", "stopped by `ccx stop`"))
-        if os.name != "nt" and not group_ended:     # a request first seen while reading the result
-            left = _stop_after_wait()
+        job.close()             # only now: a stop seen while the result is read also ends what it left (#2330)
     oc.started_at, oc.exit_code, oc.tree_job, oc.slept_s = started_at, rc, job.why, awake.slept()
     oc.left_running, oc.was_under = left, every
     if first_event:

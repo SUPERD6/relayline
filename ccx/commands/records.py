@@ -5,18 +5,17 @@ import os
 import time
 from pathlib import Path
 
-from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, whochanged,
-                wholejob, workspace)
+from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, undoboth, whochanged,
+                wholejob)
 from ..config import LimitWrong, daily_cap, load_config, paid_total, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
-from ..landed import undo
-from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, fix_round, fix_round_due, fix_round_finishing,
+from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, fix_may_start, fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
 from .common import _out, answer_out, lead_out, lead_session_id
 from ..receipt import compact, recap
-from ..usage import unread_fields, unread_note
+from ..usage import unread_fields, unread_said
 
 
 def cmd_report(a) -> int:
@@ -55,11 +54,11 @@ def cmd_config(a) -> int:
                 out["next"] = ("a Codex job still running can bring entries back, `failed` was not changed and `not_there` "
                                "may be on a drive that is away: run the same command again then. A pattern with `*` "
                                "that stands for no file is listed there too, which is fine (docs/credential-guard.md)")
-        elif out == {"run.go_on": False}:
+        elif out.get("run.go_on") in (False, "lists"):
             from .. import oslock, waitlist
             try:
-                waitlist.clear(p, why="it was switched off")
-                why = "Windows did not delete ccx's alarm" if waitlist.left(p) else ""
+                waitlist.clear(p, why="it was switched off", runs_only=bool(out["run.go_on"]))
+                why = "Windows did not delete ccx's alarm" if waitlist.left(p) and not out["run.go_on"] else ""
             except (oslock.Busy, OSError) as e:         # it is off all the same: when the alarm rings, nothing starts
                 why = str(e)
             if why:
@@ -107,12 +106,12 @@ def cmd_undo(a) -> int:
     if a.grant is not None:
         from ..grant_actions import run_action
         return run_action(paths(), a)
-    out = undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None))
+    out = undoboth.undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None), only=getattr(a, "only", None))
     _out(out)
     if a.apply and a.wrong:                 # recorded also when no file was touched
         from ..ability import after_verdict
         after_verdict(paths())
-    return workspace.undo_exit(out) if a.apply else 0
+    return undoboth.undo_exit(out) if a.apply else 0
 
 
 class RunWaiter:
@@ -140,7 +139,7 @@ class RunWaiter:
             if nxt:
                 self.rid, self.ended_at = nxt["run_id"], None
                 continue
-            fix_due = _fix_may_start(rec)                                    # one is about to start
+            fix_due = fix_may_start(rec)                                    # one is about to start
             tag_due = self.rid != self.run_id and not rec.get("review_of")   # its parent writes review_of right after
             if not (fix_due or tag_due):
                 return rec
@@ -358,9 +357,7 @@ def cmd_stats(a) -> int:
                   "quota": s["quota"]}
         if "billing" in s:
             result["billing"] = s["billing"]
-        counts = {k: s[k] for k in ("codex_compressed_unread", "codex_format_unread") if k in s}
-        if counts:
-            result |= {**counts, "codex_unread_note": unread_note(sum(counts.values()))}
+        result |= unread_said(s)
         if n := s.get("ledger_rows_left_out", 0) + s.get("ledger_lines_damaged", 0):
             result |= {"ledger_lines_left_out": n, "ledger_note": ledger.left_out_note(p, n)}
         _out(result)
@@ -446,8 +443,7 @@ def cmd_lead(a) -> int:
     for r in rows:
         r["advice"] = context.advice(r, a.threshold) or None
     _out({"sessions": rows[: a.limit], "threshold_tokens": a.threshold,
-          **({**unread_fields(unread), "codex_unread_note": unread_note(len(unread))}
-             if unread else {}),
+          **unread_said(unread_fields(unread)),
           "note": "each turn re-reads the whole conversation; a shorter lead conversation is the biggest saving"})
     return 0
 
@@ -627,6 +623,8 @@ def register(sub) -> None:
                     "routing). Without it undoing records no verdict")
     ud.add_argument("--piece", metavar="ID", help="a `ccx batch --merge` run: put back only the paths this piece "
                     "declared (its `paths` in the plan); no verdict is recorded for a piece")
+    ud.add_argument("--only", metavar="FOLDER", help="a job that changed two folders (`ccx run --also`): this one alone; "
+                    "without it both are put back, or neither when one of them cannot be")
     ud.set_defaults(fn=cmd_undo)
     sh = sub.add_parser("show", help="show a run (compact by default); --wait blocks until it is finished; "
                                      "several ids with --any: every one that has finished; a file instead of an id: "

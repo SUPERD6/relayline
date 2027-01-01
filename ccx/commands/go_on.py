@@ -51,7 +51,7 @@ def _start_list(p, one: dict):
     return list_on.start(p, one["root"], *got) if (got := listwake.starts(p, one)) else None
 
 
-def _not_now(p, cfg: dict, tool: str, cwd: Path) -> str | None:
+def _not_now(p, cfg: dict, tool: str, cwd: Path, second: str | None = None) -> str | None:
     """Why it waits a little longer. The network, which may take minutes, comes first: the rest holds right before it starts.
     `tool`: whose service is looked for; for one that is not named, or a module that is off now, another's."""
     from ccx import awake, backup, diskroom, folderhold, netlook
@@ -72,16 +72,17 @@ def _not_now(p, cfg: dict, tool: str, cwd: Path) -> str | None:
         return "too little room on a disk"
     return ("on battery" if not awake.on_mains() else f"there is no {cwd.anchor}" if not cwd.exists() else
             "ccx's data is being put back" if backup.under_way(p) else
-            "somebody is at work there" if folderhold.at_work(p, cwd) else None)
+            "somebody is at work there" if folderhold.at_work(p, cwd) or second and folderhold.at_work(p, Path(second)) else None)
 
 
 def _never(p, cfg: dict, rec: dict) -> str | None:
     from ccx.autonomy import plain_l0
-    return "its project asks before each piece of work (level L0)" if plain_l0(p, cfg, rec["cwd"]) else None
+    from ccx.beside import second
+    return "its project asks before each piece of work (level L0)" if any(plain_l0(p, cfg, x) for x in (rec["cwd"], second(rec)) if x) else None
 
 
 def go(p) -> None:
-    from ccx import folderhold, ledger, listwake, snapshots, standby, waitlist
+    from ccx import beside, folderhold, ledger, listwake, snapshots, standby, waitlist
     from ccx.available import why_not_paid
     from ccx.commands.list_on import left_alone
     from ccx.config import load_config
@@ -98,6 +99,7 @@ def go(p) -> None:
             broke.append(rid)
     snapshots.sweep(p)
     waits: set[str] = set()                  # runs not to be started again now
+    seconds: dict = {}                       # run id -> the working tree of its second folder
     works, later, looked = {}, [], 0.0       # run id or queue folder -> (its working tree, the id of the run that goes on
                                              # with it or the log, process)
     while True:
@@ -124,6 +126,8 @@ def go(p) -> None:
             if not standby.on(p, cfg) or dispatch_mark(p).exists():
                 waitlist.clear(p, why="it was switched off")
                 return
+            if not standby.runs_on(p, cfg):
+                waitlist.clear(p, why="it was switched off", runs_only=True)
             go_now, never = standby.due(p, cfg, failed)
             lists = listwake.due(p, cfg, failed, works, time.time() + AGAIN_S, left_alone)
             later = []
@@ -134,15 +138,16 @@ def go(p) -> None:
                 with failed(rid):
                     cwd = Path(rec["cwd"]) if rec else one["root"]
                     here = folderhold.tree(cwd)
+                    both = [here, *([folderhold.tree(Path(two))] if (two := beside.second(rec)) else [])]
                     if rec and (no := _never(p, cfg, rec)):
                         never[rid] = no
                     elif (len(works) >= int(cfg["defaults"].get("max_parallel", 3))
-                          or any(folderhold.shared(here, tree) for tree, *_ in works.values())
-                          or _not_now(p, cfg, rec.get("agent") or rec["to"] if rec else one["to"], cwd)
+                          or any(folderhold.shared(x, y) for x in both for k, (tree, *_) in works.items() for y in (tree, *seconds.get(k, ())))
+                          or _not_now(p, cfg, rec.get("agent") or rec["to"] if rec else one["to"], cwd, beside.second(rec))
                           or rid in waits or rec and why_not_paid(p, cfg, rec.get("agent") or rec["to"], rec.get("model"))):
                         later.append(one)
                     elif started := _start(p, one) if rec else _start_list(p, one):
-                        works[rid] = here, *started
+                        works[rid], seconds[rid] = (here, *started), both[1:]
                     else:
                         looked = 0.0                        # `due` says why not
             if broke:

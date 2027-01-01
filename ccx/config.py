@@ -426,7 +426,8 @@ _DISPLAY = ContextVar("display_config", default=None)
 
 @contextmanager
 def display_snapshot(p: Paths, cfg: dict):
-    """Nested reads of the same hub see this page's snapshot. Never set for command or write handlers."""
+    """Nested reads of the same hub see this page's snapshot. Never set for command or write handlers. `ccx doctor` sets
+    it while a settings file cannot be read: the settings without that file, for its rows alone."""
     token = _DISPLAY.set((p, cfg))
     try:
         yield
@@ -543,10 +544,11 @@ WORKTREE_LOCATIONS = ("sibling", "inside")
 
 
 def worktree_location(cfg: dict) -> str:
-    """Where new worktrees go; reject typos before creating a directory or a branch."""
+    """Where new worktrees go: beside the project, inside it, or in the folder the person named (its full path). Rejects
+    typos before a directory or a branch is made."""
     location = (cfg.get("worktree") or {}).get("location", "sibling")
-    if location not in WORKTREE_LOCATIONS:
-        raise ValueError("worktree.location must be sibling or inside")
+    if location not in WORKTREE_LOCATIONS and not (isinstance(location, str) and Path(location).is_absolute()):
+        raise ValueError("worktree.location must be sibling or inside, or the full path of a folder")
     return location
 
 

@@ -322,7 +322,19 @@ def _folder(name: str) -> Path:
     return Path(name)
 
 
-def main():
+def entry_args(args):
+    """What a client starts this file with: `serve` and the options of `args`. `parser()` reads them back."""
+    argv = ["-I", "-S", "-B", str(Path(__file__).resolve()), "serve", "--state", str(args.state.resolve()),
+            "--room", args.room, "--actor", args.actor] + (["--write"] if args.write else [])
+    if args.jobs:
+        argv += ["--jobs", args.jobs, *([] if args.max_usd is None else ["--max-usd", str(args.max_usd)]), "--wait-limit", str(args.wait_limit),
+                 *(x for name, command in args.check for x in ("--check", f"{name}={command}")),
+                 *(["--rules-ok"] if args.rules_ok else [])]
+    return argv
+
+
+def parser():
+    """The options of this file; `ccx mcp` reads the entries it wrote with it."""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for verb in ("init", "config", "serve"):
@@ -355,7 +367,12 @@ def main():
     sub.add_argument("--ask", action="store_true", help="Jobs that change files first answer \"needs the person\"")
     sub.add_argument("--agree", action="store_true", help="Be the person who agrees to them, then end")
     sub.add_argument("--wait-limit", type=int, default=50, help="Seconds one ccx_show may wait (50)")
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    options = parser()
+    args = options.parse_args()
     if args.command == "practice":
         from ccx import practice
         try:
@@ -370,7 +387,7 @@ def main():
         vars(args).update(room=practice.ROOM, write=False, jobs="write", check=list(checks.items()), max_usd=2.0, rules_ok=False)
     if args.command == "init":
         if len(set(args.project)) > 1:
-            parser.error("--project is given twice, with two folders: name one; nothing was done")
+            options.error("--project is given twice, with two folders: name one; nothing was done")
         init(args.state, args.room, args.project[0], args.members)
         return
     box = Mailbox(args.state, args.room, args.actor, args.write)
@@ -389,13 +406,7 @@ def main():
             jobs = Jobs(args.state, args.room, args.actor, args.jobs, checks=dict(args.check), max_usd=args.max_usd,
                         wait_limit=args.wait_limit, rules_ok=args.rules_ok)
         if args.command == "config":
-            argv = ["-I", "-S", "-B", str(Path(__file__).resolve()), "serve", "--state", str(args.state.resolve()),
-                    "--room", args.room, "--actor", args.actor] + (["--write"] if args.write else [])
-            if args.jobs:
-                argv += ["--jobs", args.jobs, *([] if args.max_usd is None else ["--max-usd", str(args.max_usd)]), "--wait-limit", str(args.wait_limit),
-                         *(x for name, command in args.check for x in ("--check", f"{name}={command}")),
-                         *(["--rules-ok"] if args.rules_ok else [])]
-            entry = {"command": sys.executable, "args": argv} | (args.jobs and entry or {})
+            entry = {"command": sys.executable, "args": entry_args(args)} | (args.jobs and entry or {})
             if args.jobs and hub_named():     # Codex passes on only what the entry names
                 entry["env"] = {"CCX_HUB": os.environ["CCX_HUB"]}
             print(encode({"mcpServers": {"ccx" if args.jobs else "ccx-handoff": entry}}))

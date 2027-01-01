@@ -1,5 +1,6 @@
 """L0 ("propose only") also holds for a plain `ccx run` and `ccx q run`: no --project, no --autonomy. At L1 and L2
 a plain run goes on as before. Real CLI in a subprocess, fake agents."""
+import json
 import os
 import subprocess
 import sys
@@ -33,6 +34,15 @@ def queue_one(env, d):
     code, out = run_ccx(env, "q", "add", "rename foo", "--brief", "rename foo to bar in a.py", "--to", "codex",
                         "--mode", "read", "--minutes", "5", "--cwd", str(d))
     assert code == 0, out
+
+
+def batch(env, tmp_path, *more, **tasks):
+    """`ccx batch` of these tasks, {id: folder}: a medium one that is named and only reads, unless `tasks` says otherwise."""
+    f = tmp_path / "plan.json"
+    f.write_text(json.dumps({"tasks": [
+        {"id": i, "to": "codex", "tier": "T1", "mode": "read", "review": "off", "brief": f"explain a.py for {i}",
+         **(t if isinstance(t, dict) else {"cwd": str(t)})} for i, t in tasks.items()]}), encoding="utf-8")
+    return run_ccx(env, "batch", str(f), "--from", "claude", *more)
 
 
 def level(tmp_path, value):
@@ -81,6 +91,55 @@ def test_l0_q_run_goes_with_approved(tmp_path):
     assert code == 0 and out.get("delegated") is not False and len(calls(tmp_path)) == 1, out
 
 
+def test_l0_batch_starts_nothing_and_says_what_waits(tmp_path):
+    level(tmp_path, "L0")
+    env, d = run_env(tmp_path), work(tmp_path)
+    code, out = batch(env, tmp_path, a=d, b={"cwd": str(d), "mode": "write"})
+    assert code == 0 and out["delegated"] is False and "L0" in out["why"] and "--approved" in out["next"], out
+    assert out["autonomy"]["level"] == "L0" and [(t["id"], t["mode"]) for t in out["plan"]["tasks"]] == [("a", "read"), ("b", "write")]
+    assert "of its" not in out["why"] and not calls(tmp_path)
+    for more in (["--force"], ["--merge"], ["--lanes", "2"]):               # past the size of a task, not past the level
+        code, out = batch(env, tmp_path, *more, a=d)
+        assert code == 0 and out["delegated"] is False and not calls(tmp_path), out
+
+
+def test_l0_batch_goes_with_approved_and_the_yes_is_written_down_once(tmp_path):
+    level(tmp_path, "L0")
+    env, d = run_env(tmp_path), work(tmp_path)
+    code, out = batch(env, tmp_path, "--approved", a=d, b=d)
+    assert code == 0 and [r["ok"] for r in out["results"]] == [True, True] and len(calls(tmp_path)) == 2, out
+    said = (paths().state / "grants.jsonl").read_text(encoding="utf-8")
+    assert said.count("flag:--approved") == 1 and "plan_sha256" in said
+    code, out = batch(env, tmp_path, "--approved", "--lanes", "2", "--merge", a=d)     # refused before a yes is used
+    assert code == 2 and (paths().state / "grants.jsonl").read_text(encoding="utf-8") == said, out
+
+
+def test_a_batch_waits_whole_when_one_of_its_folders_is_l0(tmp_path):
+    level(tmp_path, "L2")
+    env, d, other = run_env(tmp_path), work(tmp_path), tmp_path / "other"
+    (other / ".ccx").mkdir(parents=True)
+    (other / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+    code, out = batch(env, tmp_path, a=d, b=other)
+    assert code == 0 and out["delegated"] is False and "1 of its 2 tasks" in out["why"], out
+    assert [t["id"] for t in out["plan"]["tasks"]] == ["b"] and not calls(tmp_path)
+    code, out = batch(env, tmp_path, a=d)
+    assert code == 0 and "autonomy" not in out and len(calls(tmp_path)) == 1, out
+
+
+def test_a_batch_of_which_nothing_would_start_asks_for_no_yes(tmp_path):
+    level(tmp_path, "L0")
+    env, d = run_env(tmp_path), work(tmp_path)
+    code, out = batch(env, tmp_path, a={"to": "auto", "tier": "T0", "cwd": str(d), "brief": "fix a typo"})
+    assert code == 0 and [t["id"] for t in out["do_yourself"]] == ["a"] and out["results"] == [], out
+
+
+def test_at_l1_a_batch_goes_as_before_also_to_change_files(tmp_path):
+    env, d = run_env(tmp_path), work(tmp_path)
+    env["FAKE_TOUCH"] = "1"
+    code, out = batch(env, tmp_path, a={"cwd": str(d), "mode": "write"})
+    assert code == 0 and "autonomy" not in out and len(calls(tmp_path)) == 1, out
+
+
 def test_default_l1_plain_write_run_still_goes(tmp_path):
     env, d = run_env(tmp_path), work(tmp_path)
     env["FAKE_TOUCH"] = "1"
@@ -113,6 +172,8 @@ def repo(tmp_path):
 def both_stop(tmp_path, cwd, source):
     env = run_env(tmp_path)
     code, out = run_ccx(env, *RUN, "--mode", "read", "--cwd", str(cwd), "explain a.py")
+    assert code == 0 and out["delegated"] is False and out["autonomy"]["source"] == source, out
+    code, out = batch(env, tmp_path, a=cwd)
     assert code == 0 and out["delegated"] is False and out["autonomy"]["source"] == source, out
     queue_one(env, cwd)
     code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--cwd", str(cwd))

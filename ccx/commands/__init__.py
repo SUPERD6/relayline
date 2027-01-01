@@ -29,6 +29,7 @@ BY_MODULE = {
     "api": ("api",),
     "owed": ("owed",),
     "walk": ("walk",),
+    "mcp": ("mcp",),
 }
 NAMES = tuple(BY_MODULE)
 COMMANDS = {cmd: mod for mod, cmds in BY_MODULE.items() for cmd in cmds}

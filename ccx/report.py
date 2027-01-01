@@ -491,7 +491,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                               for d, v in sorted(quota_by_day.items())],
         "runs": sorted(run_rows, key=lambda r: r["run_id"], reverse=True),
         **({"relay": relay_summary(data)} if data.get("relay_usage") else {}),
-        **{k: data[k] for k in ("codex_compressed_unread", "codex_format_unread", "ledger_rows_left_out",
+        **{k: data[k] for k in ("codex_compressed_unread", "codex_format_unread", "claude_format_unread", "ledger_rows_left_out",
                               "ledger_lines_damaged") if data.get(k)},
         **({"lead_not_read": data["lead_not_read"]} if data.get("lead_not_read") else {}),
         "ab": ab, "trial": tr, "quota": list(quota.values()), "compare": compare,
@@ -862,6 +862,8 @@ def render_html(s: dict) -> str:
     if n := s.get("codex_format_unread"):
         lead_note += (f'<p class="note">{n:,} Codex session file(s) in this window record {UNKNOWN_FORM} (a newer Codex?): '
                       "lead and built-in sub-agent usage is missing here.</p>")
+    if n := s.get("claude_format_unread"):
+        lead_note += f'<p class="note">{_esc(usage.claude_note(n))}.</p>'
     if n := s.get("ledger_rows_left_out"):
         lead_note += (f'<p class="note">{n:,} run(s) in the ledger lack something every run has (its agent, tokens, id or date): '
                       "they are not counted here, so runs and spend may be higher.</p>")
@@ -916,6 +918,7 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
     for key in ("relay",         # #524: only when a relay was launched in the window
                 "codex_compressed_unread",           # #904: only when there are such files
                 "codex_format_unread",               # #1564: the same
+                "claude_format_unread",               # #1026: the same
                 "ledger_rows_left_out",              # #1895: only when a run's row lacks something
                 "ledger_lines_damaged",              # the same: only when a line of the ledger cannot be read
                 "lead_not_read"):                    # #1199: only when a tool's reader failed

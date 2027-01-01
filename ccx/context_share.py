@@ -34,7 +34,8 @@ from pathlib import Path
 from .jsonfile import atomic_json
 from . import tailread, zstdlines
 from .agents.dsh import _dsh_sessions, elsewhere
-from .memory import log_lines
+from .config import loads_deep_safe
+from .logfile import log_lines, read_log, read_records, take_each, text_or_none
 from .transcript import _EDIT_TOOLS, _plan_update, _user_text, redact_words
 
 MAX_CHARS = 5000                 # ~1.2k tokens in English; 5000 Chinese chars ~2.2-3k tokens
@@ -106,11 +107,13 @@ def drop_lead_only(evs: list[dict], dropped: list[str] | None = None) -> list[di
 def _iso(ts: str | None) -> float:
     try:
         return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError, OSError):       # OSError: a year Windows cannot count from
         return 0.0
 
 
 def _ev(ts: float, who: str, kind: str, text: str) -> dict:
+    if (text := text_or_none(text)) is None:     # a name of a file that is a list or a number: what shows it would fail
+        raise TypeError("no text")
     return {"ts": ts, "who": who, "kind": kind, "text": text}
 
 
@@ -133,43 +136,53 @@ def events_claude(path: Path) -> list[dict]:
     return events_claude_text(path.read_text(encoding="utf-8", errors="replace"))
 
 
+class Counted(list):
+    """A list that also says what of the file it was read from could not be. `unreadable_frames` (#994, dsh): `dsh_lines` gives the
+    lines of the frames that did decode, and this number for the stretches that did not. A stretch is one or more
+    frames in a row that could not be read, or a cut-off tail, counted once: the number is not a count of frames.
+    `unreadable_lines` (#1026): lines that are damaged or of a form ccx does not know (logfile.read_records)."""
+    unreadable_frames = 0
+    unreadable_lines = 0
+
+
+def _plan(items: list, name: str) -> str:
+    return json.dumps([{"step": text_or_none(t.get(name)), "status": text_or_none(t.get("status"))} for t in items])
+
+
 def events_claude_text(text: str) -> list[dict]:
-    out: list[dict] = []
+    out = Counted()
     plan: list[dict] = []
-    for line in log_lines(text):   # cut at \n only: U+2028 etc. inside a text stay in it (#1016)
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(e, dict):         # valid JSON but not an event: skipped like a damaged line (#1019)
-            continue
+
+    def take(e: dict) -> None:
         if e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
-            continue
+            return
         ts = _iso(e.get("timestamp"))
         content = (e.get("message") or {}).get("content")
-        if e.get("type") == "user":
-            texts = [content] if isinstance(content, str) else \
-                [c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
-            for t in texts:
-                t = _user_text(t)
+
+        def asked(c: dict) -> None:
+            if c.get("type") == "text":
+                t = _user_text(text_or_none(c.get("text")))
                 if t and not t.startswith(_INJECTED_PREFIX):
                     _said(ts, "person", t, out)
+
+        def answered(c: dict) -> None:
+            if c.get("type") == "text" and (c.get("text") or "").strip():
+                _said(ts, "claude", c["text"], out)
+            elif c.get("type") == "tool_use":
+                name, inp = c.get("name") or "", c.get("input") or {}
+                if name in _EDIT_TOOLS and inp.get("file_path"):
+                    out.append(_ev(ts, "claude", "file", inp["file_path"]))
+                elif name == "TodoWrite" and isinstance(inp.get("todos"), list):
+                    out.append(_ev(ts, "claude", "plan", _plan(inp["todos"], "content")))
+                    plan[:] = json.loads(out[-1]["text"])
+                elif name.endswith("update_plan"):
+                    _plan_update(plan, inp)
+                    out.append(_ev(ts, "claude", "plan", json.dumps(plan)))
+        if e.get("type") == "user":
+            take_each([{"type": "text", "text": content}] if isinstance(content, str) else content or [], asked)
         elif e.get("type") == "assistant":
-            for c in content or []:
-                if not isinstance(c, dict):
-                    continue
-                if c.get("type") == "text" and c.get("text", "").strip():
-                    _said(ts, "claude", c["text"], out)
-                elif c.get("type") == "tool_use":
-                    name, inp = c.get("name") or "", c.get("input") or {}
-                    if name in _EDIT_TOOLS and inp.get("file_path"):
-                        out.append(_ev(ts, "claude", "file", inp["file_path"]))
-                    elif name == "TodoWrite" and isinstance(inp.get("todos"), list):
-                        plan[:] = [{"step": t.get("content"), "status": t.get("status")} for t in inp["todos"]]
-                        out.append(_ev(ts, "claude", "plan", json.dumps(plan)))
-                    elif name.endswith("update_plan"):
-                        _plan_update(plan, inp)
-                        out.append(_ev(ts, "claude", "plan", json.dumps(plan)))
+            take_each(content or [], answered)
+    out.unreadable_lines = read_log(text, take)
     return out
 
 
@@ -178,69 +191,74 @@ def events_codex(path: Path) -> list[dict]:
 
 
 def events_codex_text(text: str) -> list[dict]:
-    out: list[dict] = []
-    for line in log_lines(text):   # cut at \n only: U+2028 etc. inside a text stay in it (#1016)
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(e, dict):         # (#1019)
-            continue
+    out = Counted()
+
+    def joined(it: dict) -> str:
+        return "".join(text_or_none(c.get("text")) or "" for c in it.get("content") or [])
+
+    def take(e: dict) -> None:
         ts = _iso(e.get("timestamp"))
         pl = e.get("payload") or {}
         typ, it = pl.get("type"), pl.get("item") or {}
         if typ == "item_completed" and it.get("type") == "UserMessage":
-            t = _user_text("".join(c.get("text", "") for c in it.get("content") or []))
+            t = _user_text(joined(it))
             if t and not t.startswith(_INJECTED_PREFIX):
                 _said(ts, "person", t, out)
         elif typ == "item_completed" and it.get("type") == "AgentMessage":
-            _said(ts, "codex", "".join(c.get("text", "") for c in it.get("content") or []), out)
+            _said(ts, "codex", joined(it), out)
         elif typ == "item_completed" and it.get("type") == "FileChange":
-            out += [_ev(ts, "codex", "file", f) for f in (it.get("changes") or {})]
+            take_each(it.get("changes") or {}, lambda f: out.append(_ev(ts, "codex", "file", f)))
         elif e.get("type") == "response_item" and typ in ("function_call", "custom_tool_call"):
             raw = pl.get("arguments") if typ == "function_call" else pl.get("input")
             try:
-                args = json.loads(raw or "{}") if typ == "function_call" else {"input": raw}
+                args = loads_deep_safe(raw or "{}") if typ == "function_call" else {"input": raw}
             except ValueError:
                 args = {"input": raw}
             if pl.get("name") == "update_plan" and isinstance(args.get("plan"), list):
-                out.append(_ev(ts, "codex", "plan", json.dumps([{"step": s.get("step"), "status": s.get("status")}
-                                                                for s in args["plan"]])))
+                out.append(_ev(ts, "codex", "plan", _plan(args["plan"], "step")))
             elif pl.get("name") == "apply_patch":
-                out += [_ev(ts, "codex", "file", f) for f in
-                        re.findall(r"\*\*\* (?:Update|Add|Delete) File: (.+)", str(args.get("input") or args))]
+                out.extend(_ev(ts, "codex", "file", f) for f in
+                           re.findall(r"\*\*\* (?:Update|Add|Delete) File: (.+)", str(args.get("input") or args)))
+    out.unreadable_lines = read_log(text, take)
     return out
 
 
+def _millis(ms) -> float:
+    """dsh's `time` (ms) in seconds; TypeError or ValueError for one that is no time a clock here can show."""
+    ts = (ms or 0) / 1000
+    if not 0 <= ts < 1e11:                 # NaN too: `_when` could not show it
+        raise ValueError("not a time")
+    return ts
+
+
 def events_dsh(lines: list[str]) -> list[dict]:
-    out: list[dict] = []
-    for line in lines:
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(e, dict):         # (#1019)
-            continue
-        ts, d = (e.get("time") or 0) / 1000, e.get("data") or {}
+    out = Counted()
+
+    def take(e: dict) -> None:
+        ts, d = _millis(e.get("time")), e.get("data") or {}
+
+        def asked(c: dict) -> None:
+            t = _user_text(text_or_none(c.get("text"))) if c.get("type") == "text" else None
+            if t and not t.startswith(_INJECTED_PREFIX) and not t.startswith("Current runtime context"):
+                _said(ts, "person", t, out)
+
+        def answered(c: dict) -> None:
+            if c.get("type") == "text" and (c.get("text") or "").strip():
+                _said(ts, "deepseek", c["text"], out)
         if e.get("type") == "user/message":
-            for c in d.get("content") or []:
-                t = _user_text(c.get("text", "")) if isinstance(c, dict) and c.get("type") == "text" else None
-                if t and not t.startswith(_INJECTED_PREFIX) and not t.startswith("Current runtime context"):
-                    _said(ts, "person", t, out)
+            take_each(d.get("content") or [], asked)
         elif e.get("type") == "assistant/message":
-            for c in (d.get("message") or {}).get("content") or []:
-                if isinstance(c, dict) and c.get("type") == "text" and c.get("text", "").strip():
-                    _said(ts, "deepseek", c["text"], out)
+            take_each((d.get("message") or {}).get("content") or [], answered)
         elif e.get("type") == "tool/call":
             try:
-                args = json.loads(d.get("arguments") or "{}")
+                args = loads_deep_safe(d.get("arguments") or "{}")
             except ValueError:
                 args = {}
             if d.get("name") in _EDIT_TOOLS and args.get("file_path"):
                 out.append(_ev(ts, "deepseek", "file", args["file_path"]))
             elif d.get("name") == "todo_write" and isinstance(args.get("todos"), list):
-                out.append(_ev(ts, "deepseek", "plan", json.dumps(
-                    [{"step": t.get("content"), "status": t.get("status")} for t in args["todos"]])))
+                out.append(_ev(ts, "deepseek", "plan", _plan(args["todos"], "content")))
+    out.unreadable_lines = read_records(lines, take)
     return out
 
 
@@ -298,13 +316,6 @@ while(p<b.length){
 process.stdout.write(Buffer.concat(o));
 if(bad>0)process.stderr.write('ccx-bad-frames '+bad+'\n')
 """.splitlines() if x.strip())
-
-
-class Counted(list):
-    """A list that also says how many damaged stretches the file it was read from had (#994): `dsh_lines` gives the
-    lines of the frames that did decode, and this number for the stretches that did not. A stretch is one or more
-    frames in a row that could not be read, or a cut-off tail, counted once: the number is not a count of frames."""
-    unreadable_frames = 0
 
 
 def dsh_lines(path: Path) -> list[str] | None:
@@ -370,7 +381,7 @@ def _dsh_here(f: Path, root: Path, places: dict) -> bool:
     key, at = str(f), f.stat().st_mtime
     if not isinstance(places.get(key), bool) and places.get(key) != at:
         try:
-            cwd = json.loads(next(iter(dsh_lines(f) or []), "{}")).get("cwd")
+            cwd = loads_deep_safe(next(iter(dsh_lines(f) or []), "{}")).get("cwd")
         except (ValueError, AttributeError):
             cwd = None
         places[key] = not elsewhere(cwd, root) if isinstance(cwd, str) else at
@@ -397,7 +408,7 @@ def _events_dsh_file(f: Path, skip_sub: bool = True) -> list[dict] | None:
         return None
     if skip_sub and any('"[ccx sub-task' in ln[:400] for ln in lines[:12]):     # a ccx headless run, not a person's
         return []
-    evs = Counted(events_dsh(lines))
+    evs = events_dsh(lines)
     evs.unreadable_frames = getattr(lines, "unreadable_frames", 0)
     return evs
 
@@ -464,7 +475,10 @@ def _sub_sessions(p) -> set[str]:
 def _when(ts: float) -> str:
     if not ts:
         return "?"
-    lt = time.localtime(ts)
+    try:
+        lt = time.localtime(ts)
+    except (OverflowError, OSError, ValueError):       # a year no clock here can show
+        return "?"
     return time.strftime("%H:%M" if time.strftime("%Y%m%d", lt) == time.strftime("%Y%m%d") else "%m-%d %H:%M", lt)
 
 
@@ -570,6 +584,11 @@ def wanted(choice: str | None, cfg: dict, mode: str) -> bool:
     return c == "on" or (c == "auto" and mode == "write")
 
 
+def _unread(evs) -> dict:
+    """What could not be read of the file these events are from, only what there is (`evs` may be empty or None)."""
+    return {k: n for k in ("unreadable_frames", "unreadable_lines") if (n := getattr(evs, k, 0))}
+
+
 def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> tuple[str, dict]:
     """(text for the sub-agent's prompt, what was attached) — '' when the lead's session is not found."""
     from .board import vendor_of
@@ -582,14 +601,12 @@ def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> t
         return "", {"source": None, "why": "the lead's session file was not found"}
     dropped: list[str] = []
     raw_evs = read_events(caller, f)
-    unreadable = getattr(raw_evs, "unreadable_frames", 0)         # before `or []`: an empty Counted is falsy
+    unread = _unread(raw_evs)
     evs = drop_lead_only(raw_evs or [], dropped)
     dropped = list(dict.fromkeys(dropped))              # an ask's sentence also comes back as its decision event
     if not evs:
         meta0 = {"source": str(f), "why": "nothing readable in the lead's session", "lead_only_dropped": dropped}
-        if unreadable:
-            meta0["unreadable_frames"] = unreadable
-        return "", meta0
+        return "", {**meta0, **unread}
     sid = lead_session or reader.session_id(f)
     dedupe = setting(cfg, "dedupe", False) is True
     stats: dict = {}
@@ -606,9 +623,7 @@ def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> t
         meta["deduped_chars"] = stats.get("deduped_chars", 0)
     if dropped:
         meta["lead_only_dropped"] = [_short(d, 200) for d in dropped[:20]]
-    if unreadable:                     # #994: some compressed blocks of the lead's session file did not decode
-        meta["unreadable_frames"] = unreadable
-    return text, meta
+    return text, {**meta, **unread}
 
 
 def peek(p, agent: str, root: Path, session: str | None = None, turns: int = 3,
@@ -633,10 +648,11 @@ def peek(p, agent: str, root: Path, session: str | None = None, turns: int = 3,
     text = summary(evs, agent, sid, root, f"a read-only look at {agent}'s session (last written "
                    f"{int(age // 60)} min ago)", max_chars, asks=turns, said=turns)
     out = {"ok": True, "agent": agent, "session": sid, "file": str(f), "text": text or "(nothing readable yet)"}
-    bad = getattr(evs, "unreadable_frames", 0)
-    if bad:                                    # #994: say so, with a number and no content
-        out["unreadable_frames"] = bad
+    out |= _unread(evs)
+    if bad := out.get("unreadable_frames"):    # #994: say so, with a number and no content
         out["text"] += f"\n\n(ccx could not read {bad} damaged stretch(es) of this session file, one or more compressed blocks each; what is above is the rest.)"
+    if bad := out.get("unreadable_lines"):     # #1026: the same
+        out["text"] += f"\n\n(ccx could not read {bad} line(s) of this session file: damaged, or in a form this ccx does not know. What is above is the rest.)"
     return out
 
 
@@ -747,11 +763,11 @@ def _save_cursor(cf: Path, obj: dict, must: bool = False) -> None:
         tailread.write_json(cf, obj)
 
 
-def turn_delta(p, root: Path, reader: str, others=None, later: list | None = None) -> str:
+def turn_delta(p, root: Path, reader: str, others=None, later: list | None = None, said=None) -> str:
     """One line per other tool (`others`; None: every tool with a reader, `shared`) that did something since this
     reader last looked; '' when nothing (the hook is free then). The reader's own vendor is skipped. Cursors live in .ccx/seen/ (out of git).
     With `later` (the per-turn hook) the step that marks what is said here as seen is added to it, to run once the text is
-    in the hook's saved output (#2018)."""
+    in the hook's saved output (#2018). `said`: {tool: files} this turn has told of already (ccx/went_on.py): only what is not in it is said."""
     from .board import vendor_of
     me = vendor_of(reader)
     cf = root / ".ccx" / "seen" / f"others.{reader.replace(':', '_')}.json"
@@ -804,6 +820,10 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
         if dec:
             bits.append(f"settled \"{_short(dec[-1]['text'], 120)}\"")
         files = [f for f in dict.fromkeys(_rel(e["text"], root) for e in new if e["kind"] == "file") if f]
+        if said and agent in said:
+            named, files = files, [f for f in files if os.path.normcase(os.path.join(os.path.realpath(root), f)) not in said[agent]]
+            if named and not files and not dec:
+                continue
         if files:
             bits.append("changed " + ", ".join(files[:4]) + (f" +{len(files) - 4}" if len(files) > 4 else ""))
         if bits:

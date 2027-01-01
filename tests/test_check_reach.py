@@ -5,7 +5,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import assessment, automerge, check_baseline, check_reach, workspace
+from ccx import assessment, automerge, check_baseline, check_reach, workspace, worktree_files
 from ccx.config import Paths
 from test_adapters import AdapterEnv
 from test_check_baseline import git
@@ -115,7 +115,7 @@ def test_the_program_the_command_runs_was_changed_too(repo):
     assert check["reached"] == "unknown" and "names other.py" in check["reached_why"] and not check.get("weak")
 
 
-@pytest.mark.parametrize("name", ["CMakeLists.txt", "go.mod", "web/package-lock.json", "All.sln", "Cargo.lock", "app/build.gradle.kts",
+@pytest.mark.parametrize("name", ["CMakeLists.txt", "go.mod", "justfile", "Taskfile.yml", "web/package-lock.json", "All.sln", "Cargo.lock", "app/build.gradle.kts",
                                   "requirements-dev.txt"])
 def test_a_build_file_or_dependencies_leave_it_open(repo, name):
     """Put back, new tests are not built; kept, the code may not be: neither copy tells."""
@@ -391,3 +391,80 @@ class TestRun(AdapterEnv):
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+def test_the_copy_has_the_dependencies_the_project_names(repo):
+    """Else no check of such a project could say anything: it fails in the copy, with the change too."""
+    write(repo, {".gitignore": "__pycache__/\nnode_modules/\n.env\n"})
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "ignore")
+    dep = {"node_modules/dep/dep.py": "OK = 1\n", ".env": "KEY=1\n"}
+    test = {"tests/test_new.py": "import sys\nsys.path.insert(0, 'node_modules/dep')\nimport dep\n" + TEST.format(3, 5)}
+    check, _ = looked(repo, {"calc.py": FIXED, **test}, before=dep)
+    assert (check["passed"], check["reached"]) == (True, "unknown")
+    check, _ = looked(repo, {"calc.py": FIXED + "# again\n", **test}, before={"calc.py": CALC, ".worktreeinclude": "node_modules/\n.env\n"})
+    if os.name == "nt" and check["reached"] == "unknown" and not os.environ.get("CI"):
+        pytest.skip("this account cannot make symbolic links")
+    assert (check["reached"], check.get("weak")) == ("yes", None), check["reached_why"]
+    check, _ = looked(repo, {"other.py": "A = 2\n"}, before={"calc.py": FIXED})
+    assert check["reached"] == "no", check["reached_why"]           # from the folder itself came only what is installed
+    assert (repo / "node_modules/dep/dep.py").is_file()             # the copy is gone, and nothing else
+
+
+def test_a_failure_before_the_work_says_nothing_when_the_copy_lacks_a_file(repo):
+    write(repo, {".gitignore": "__pycache__/\n.env\n", ".worktreeinclude": ".env\n"})
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "ignore")
+    write(repo, {".env": "KEY=1\n"})
+    start = check_baseline.capture(repo)
+    (repo.parent / "run").mkdir()
+    out = check_baseline.run_baseline(start, f"{PY} -c \"open('.env')\"", repo.parent / "run", 60, workspace.run_check)
+    assert (out["status"], out["reason"]) == ("Unknown", "named in .worktreeinclude but not in the worktree: .env: may hold keys")
+
+
+def test_it_says_nothing_either_when_only_the_first_checkout_has_that_file(repo):
+    """`ccx run --worktree`: the key stayed behind there, so it is not in the folder the copy is made from."""
+    test_a_failure_before_the_work_says_nothing_when_the_copy_lacks_a_file(repo)
+    wt = repo.parent / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "w", str(wt))
+    record = {"worktree_files": worktree_files.bring(repo, wt)}
+    (repo.parent / "run2").mkdir()
+    checks = check_baseline.Checks({"defaults": {}, "check": {"baseline": "on_fail"}}, wt, repo.parent / "run2", record,
+                                   workspace.run_check, enabled=True)
+    checks(f"{PY} -c \"open('.env')\"")
+    assert record["check_baseline"]["status"] == "Unknown" and ".env: may hold keys" in record["check_baseline"]["reason"]
+
+
+def test_the_list_is_the_one_from_before_the_work(repo):
+    """A run that takes a line out of it does not make the copy fail for want of what the line named."""
+    write(repo, {".gitignore": "__pycache__/\n*.local\n", ".worktreeinclude": "a.local\n"})
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "ignore")
+    write(repo, {"a.local": "1\n"})
+    (repo.parent / "run").mkdir()
+    checks = check_baseline.Checks({"defaults": {}, "check": {"baseline": "on_fail"}}, repo, repo.parent / "run", record := {},
+                                   workspace.run_check, enabled=True)
+    write(repo, {".worktreeinclude": "*.txt\n", "new.txt": "of the work\n"})
+    checks(f"{PY} -c \"open('a.local'); assert not __import__('os').path.exists('new.txt')\"")
+    assert record["check_baseline"]["status"] == "Pass"
+    git(repo, "rm", "-qf", "--cached", ".worktreeinclude")
+    git(repo, "commit", "-qm", "no list")
+    (repo / ".worktreeinclude").unlink()
+    (repo / "new.txt").unlink()
+    (repo.parent / "run2").mkdir()
+    checks = check_baseline.Checks({"defaults": {}, "check": {"baseline": "on_fail"}}, repo, repo.parent / "run2", record := {},
+                                   workspace.run_check, enabled=True)
+    write(repo, {".worktreeinclude": "a.local\n"})                    # one that the run wrote
+    checks(f"{PY} -c \"assert not __import__('os').path.exists('a.local')\"")
+    assert record["check_baseline"]["status"] == "Pass"
+
+
+def test_a_new_file_of_the_work_that_the_list_names_is_not_missing(repo):
+    write(repo, {".gitignore": "__pycache__/\n*.local\n", ".worktreeinclude": "conf/\n"})
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "ignore")
+    start = check_baseline.capture(repo)
+    write(repo, {"conf/new.json": "{}\n"})
+    (repo.parent / "run").mkdir()
+    out = check_baseline.run_baseline(start, f"{PY} -c \"import json; assert 0\"", repo.parent / "run", 60, workspace.run_check)
+    assert out["status"] == "Fail"

@@ -25,6 +25,7 @@ from collections.abc import Callable
 from functools import cached_property
 from pathlib import Path
 from .config import loads_deep_safe
+from .logfile import WRONG_FORM, log_lines, read_records, take_each, text_or_none
 from .osproc import git_exe
 
 
@@ -419,40 +420,48 @@ def _append_user(d: dict, raw: str, delegated: bool = False, history: bool = Fal
 _PATCHED = re.compile(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)", re.M)
 
 
+def _joined(blocks) -> str:
+    """The texts of a message's blocks in one piece."""
+    return "".join(text_or_none(c.get("text")) or "" for c in blocks or [])
+
+
+def _steps(items: list, name: str) -> list[dict]:
+    return [{"step": text_or_none(t.get(name)), "status": text_or_none(t.get("status"))} for t in items]
+
+
 def read_codex(path: Path) -> dict:
+    """What the conversation says, for `build`. `lines_not_read`: how many of its lines could not be read (#1026); 0 is not said."""
     d = {"agent": "codex", "users": [], "final": "", "plan": [], "files": [], "failed": [], "texts": [],
          "session": None, "preference_users": []}
     delegated = False
     lines, why = _codex_lines(path)
     if why:
         d["not_read_in_full"] = why
-    for line in lines:
-        try:
-            e = loads_deep_safe(line)
-        except ValueError:
-            continue
+
+    def take(e: dict) -> None:
+        nonlocal delegated
         pl = e.get("payload") or {}
         typ = pl.get("type")
         it = pl.get("item") or {}
         if e.get("type") == "session_meta" and not d["session"]:
             from .usage import codex_headless, codex_spawned
-            d["session"] = pl.get("id") or pl.get("session_id")
-            d["cwd"] = pl.get("cwd")
+            d["session"] = text_or_none(pl.get("id") or pl.get("session_id"))
+            d["cwd"] = text_or_none(pl.get("cwd"))
             # These are the existing ccx session-discovery/usage signals for a
             # headless run or native spawned helper, not a guessed author field.
             delegated = codex_headless(pl) or codex_spawned(pl)
         if typ == "item_completed" and it.get("type") == "AgentMessage":
-            d["texts"].append("".join(c.get("text") or "" for c in it.get("content") or []))
+            d["texts"].append(_joined(it.get("content")))
         elif typ == "agent_message" and pl.get("message"):
-            d["texts"].append(pl["message"])
+            d["texts"].append(text_or_none(pl["message"]))
         elif e.get("type") == "response_item" and typ == "message" and pl.get("role") == "assistant":
-            d["texts"].append("".join(c.get("text") or "" for c in pl.get("content") or []))
+            d["texts"].append(_joined(pl.get("content")))
         if typ == "item_completed" and it.get("type") == "UserMessage":
-            delegated = _append_user(d, "".join(c.get("text") or "" for c in it.get("content") or []), delegated)
+            delegated = _append_user(d, _joined(it.get("content")), delegated)
         elif typ == "item_completed" and it.get("type") == "AgentMessage" and it.get("phase") == "final_answer":
-            d["final"] = "".join(c.get("text") or "" for c in it.get("content") or [])
+            d["final"] = _joined(it.get("content"))
         elif typ == "item_completed" and it.get("type") == "FileChange":
-            d["files"] += list((it.get("changes") or {}).keys())
+            d["files"] += [text_or_none(f) for f in (it.get("changes") or {}).keys()]
         elif typ == "item_completed" and it.get("type") == "CommandExecution" and it.get("exit_code") not in (0, None):
             cmd = it.get("command") or []
             if isinstance(cmd, list) and cmd:            # what a shell was given, else all the words: the last may be a password
@@ -460,11 +469,11 @@ def read_codex(path: Path) -> dict:
             d["failed"].append({"cmd": str(cmd),
                                 "exit": it.get("exit_code"), "out": redact_words(it.get("aggregated_output") or "")[-300:]})
         elif typ == "task_complete" and pl.get("last_agent_message"):
-            d["final"] = pl["last_agent_message"]
+            d["final"] = text_or_none(pl["last_agent_message"])
         elif typ == "user_message":
-            delegated = _append_user(d, pl.get("message") or "", delegated)
+            delegated = _append_user(d, text_or_none(pl.get("message")) or "", delegated)
         elif typ == "agent_message" and pl.get("message"):
-            d["final"] = pl["message"]
+            d["final"] = text_or_none(pl["message"])
         elif e.get("type") == "response_item" and typ == "custom_tool_call" and pl.get("name") == "apply_patch":
             d["files"] += _PATCHED.findall(str(pl.get("input") or ""))
         elif e.get("type") == "response_item" and typ == "function_call":
@@ -473,83 +482,102 @@ def read_codex(path: Path) -> dict:
             except ValueError:
                 args = {}
             if pl.get("name") == "update_plan" and isinstance(args.get("plan"), list):
-                d["plan"] = [{"step": s.get("step"), "status": s.get("status")} for s in args["plan"]]
+                d["plan"] = _steps(args["plan"], "step")
             elif pl.get("name") == "apply_patch":
-                d["files"] += _PATCHED.findall(str(args.get("input") or args.get("patch") or ""))
+                d["files"] += _PATCHED.findall(text_or_none(str(args.get("input") or args.get("patch") or "")))
+
+    def take_user(e: dict) -> None:
+        nonlocal delegated
+        pl = e.get("payload") or {}
+        if pl.get("type") == "message" and pl.get("role") == "user":
+            delegated = _append_user(d, _joined(pl.get("content")), delegated, history=True)
+
+    bad = read_records(lines, take, odd := set())
     if not d["users"]:                        # very old format: user turns only as response_item messages
-        for line in lines:
-            try:
-                pl = (loads_deep_safe(line).get("payload") or {})
-            except ValueError:
-                continue
-            if pl.get("type") == "message" and pl.get("role") == "user":
-                delegated = _append_user(d, "".join(c.get("text") or "" for c in pl.get("content") or []), delegated, history=True)
+        bad = read_records(lines, take_user, odd)
+    if bad:
+        d["lines_not_read"] = bad
     return d
 
 
 def read_claude(path: Path) -> dict:
+    """What the conversation says, for `build`. `lines_not_read`: how many of its lines could not be read (#1026); 0 is not said."""
     d = {"agent": "claude", "users": [], "final": "", "plan": [], "files": [], "failed": [], "texts": [],
          "session": path.stem, "preference_users": []}
     bash: dict[str, str] = {}
     delegated = False
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            e = loads_deep_safe(line)
-        except ValueError:
-            continue
-        if e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
-            continue
-        msg = e.get("message") or {}
-        content = msg.get("content")
-        if e.get("type") == "user":
-            # One user turn may contain several text blocks. Classify the whole
-            # brief so a second block cannot turn its instructions into preferences.
-            raw = content if isinstance(content, str) else "\n".join(
-                c.get("text") or "" for c in content or [] if c.get("type") == "text")
-            text = _user_text(raw)
-            if not d["users"] and text and _TASK_BRIEF.search(text):
-                # A task brief as the first real user turn identifies an agent-
-                # started session. Later user-role turns may also be from its
-                # lead, so exclude preferences for the whole session.
-                delegated = True
-            human = _preference_text(raw)
-            if human and not delegated:
-                d["preference_users"].append(human)
-            if isinstance(content, str):
-                t = _user_text(content)
+
+    def from_user(content) -> None:
+        nonlocal delegated
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+        # One user turn may contain several text blocks. Classify the whole
+        # brief so a second block cannot turn its instructions into preferences.
+        raw = "\n".join(c.get("text") or "" for c in blocks if isinstance(c, dict) and c.get("type") == "text"
+                        and isinstance(c.get("text"), (str, type(None))))
+        text = _user_text(raw)
+        if not d["users"] and text and _TASK_BRIEF.search(text):
+            # A task brief as the first real user turn identifies an agent-
+            # started session. Later user-role turns may also be from its
+            # lead, so exclude preferences for the whole session.
+            delegated = True
+        human = _preference_text(raw)
+        if human and not delegated:
+            d["preference_users"].append(human)
+
+        def take_block(c: dict) -> None:
+            if c.get("type") == "text":
+                t = _user_text(text_or_none(c.get("text")))
                 if t:
                     d["users"].append(t)
-            for c in content if isinstance(content, list) else []:
-                if c.get("type") == "text":
-                    t = _user_text(c.get("text", ""))
-                    if t:
-                        d["users"].append(t)
-                elif c.get("type") == "tool_result" and c.get("is_error") and c.get("tool_use_id") in bash:
-                    out = c.get("content")
-                    out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
-                    d["failed"].append({"cmd": bash[c["tool_use_id"]], "exit": "error", "out": redact_words(out)[-300:]})
+            elif c.get("type") == "tool_result" and c.get("is_error") and c.get("tool_use_id") in bash:
+                out = c.get("content")
+                out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+                d["failed"].append({"cmd": bash[c["tool_use_id"]], "exit": "error", "out": redact_words(out)[-300:]})
+        take_each(blocks, take_block)
+
+    def tool(c: dict) -> None:
+        if c.get("type") != "tool_use":
+            return
+        d["cut_by"] = ""                        # it went on
+        name, inp = c.get("name") or "", c.get("input") or {}
+        if name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and inp.get("file_path"):
+            d["files"].append(text_or_none(inp["file_path"]))
+        elif name == "TodoWrite" and isinstance(inp.get("todos"), list):
+            d["plan"] = _steps(inp["todos"], "content")
+        elif name.endswith("update_plan"):
+            _plan_update(d["plan"], inp)
+        elif name == "Bash":
+            bash[c.get("id")] = text_or_none(inp.get("command")) or ""
+
+    def take(e: dict) -> None:
+        if e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
+            return
+        content = (e.get("message") or {}).get("content")
+        if e.get("type") == "user":
+            from_user(content)
         elif e.get("type") == "assistant":
-            texts = [c.get("text") or "" for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
-            if e.get("isApiErrorMessage") and d["final"]:
-                d["cut_by"] = " ".join(t for t in texts if t.strip())
-            elif any(t.strip() for t in texts):
-                d["cut_by"] = ""
-                # #1809: "You've hit your limit" is the tool's notice; what the model said before it stays
-                d["final"] = "\n".join(t for t in texts if t.strip())
-                d["texts"].append(d["final"])
-            for c in content or []:
-                if not isinstance(c, dict) or c.get("type") != "tool_use":
-                    continue
-                d["cut_by"] = ""                        # it went on
-                name, inp = c.get("name") or "", c.get("input") or {}
-                if name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and inp.get("file_path"):
-                    d["files"].append(inp["file_path"])
-                elif name == "TodoWrite" and isinstance(inp.get("todos"), list):
-                    d["plan"] = [{"step": t.get("content"), "status": t.get("status")} for t in inp["todos"]]
-                elif name.endswith("update_plan"):
-                    _plan_update(d["plan"], inp)
-                elif name == "Bash":
-                    bash[c.get("id")] = inp.get("command") or ""
+            texts: list[str] = []
+
+            def take_text(c: dict) -> None:
+                if c.get("type") == "text":
+                    texts.append(text_or_none(c.get("text")) or "")
+
+            def take_answer(blocks) -> None:
+                try:
+                    take_each(blocks, take_text)
+                finally:                         # what could be read of it is said all the same
+                    if e.get("isApiErrorMessage") and d["final"]:
+                        d["cut_by"] = " ".join(t for t in texts if t.strip())
+                    elif any(t.strip() for t in texts):
+                        d["cut_by"] = ""
+                        # #1809: "You've hit your limit" is the tool's notice; what the model said before it stays
+                        d["final"] = "\n".join(t for t in texts if t.strip())
+                        d["texts"].append(d["final"])
+            take_each((take_answer, lambda blocks: take_each(blocks, tool)), lambda part: part(content or []))
+
+    bad = read_records(log_lines(path.read_text(encoding="utf-8", errors="replace")), take)
+    if bad:
+        d["lines_not_read"] = bad
     return d
 
 
@@ -557,7 +585,7 @@ def _plan_update(plan: list[dict], inp: dict) -> None:
     """The desktop app's plan tool: a whole list (`items`), or a change to the last one: `advance` (finish the
     step in progress, start the next pending one), `done` (1-based steps finished), `start` (step now in progress)."""
     if isinstance(inp.get("items"), list):
-        plan[:] = [{"step": t.get("content"), "status": t.get("status")} for t in inp["items"]]
+        plan[:] = _steps(inp["items"], "content")
         return
     if inp.get("advance"):
         cur = next((s for s in plan if s["status"] == "in_progress"), None)
@@ -628,9 +656,10 @@ def _first(lines: list[str]) -> dict:
     """The session_meta payload of a Codex session's lines, {} without one."""
     try:
         e = loads_deep_safe(lines[0]) if lines else {}
-    except ValueError:
+        pl = (e.get("payload") or {}) if e.get("type") == "session_meta" else {}
+    except (ValueError, AttributeError):
         return {}
-    return (e.get("payload") or {}) if e.get("type") == "session_meta" else {}
+    return pl if isinstance(pl, dict) else {}
 
 
 def decoded_already(path: Path) -> bool:
@@ -644,7 +673,7 @@ def decoded_already(path: Path) -> bool:
 def _codex_lines(path: Path) -> tuple[list[str], str]:
     """(the JSON lines, "" or why not all of them) of a plain or compressed (#904) Codex session file."""
     if not path.name.endswith(".zst"):
-        return path.read_text(encoding="utf-8", errors="replace").splitlines(), ""
+        return log_lines(path.read_text(encoding="utf-8", errors="replace")), ""
     key = _key(path)
     if key in _lines:
         return _lines[key]
@@ -789,8 +818,11 @@ def find_codex_session(root: Path, exclude: set[str], session: str | None = None
     here = str(root.resolve()).lower().rstrip("\\/")
 
     def mine(meta: dict) -> bool:
-        return (_resolved(meta.get("cwd")) == here and not codex_headless(meta)
-                and not codex_spawned(meta) and (meta.get("id") or meta.get("session_id")) not in exclude)
+        try:
+            return (_resolved(meta.get("cwd")) == here and not codex_headless(meta)
+                    and not codex_spawned(meta) and (meta.get("id") or meta.get("session_id")) not in exclude)
+        except WRONG_FORM:                         # a header of a form this ccx does not know is nobody's (#1026)
+            return False
 
     home, packed = home or xh(), []
 
@@ -1000,6 +1032,9 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         parts.append("## Unfinished tasks\n" + unfinished)
     parts.append(f"## Full transcript\n`{path}` — open it for details; it is not copied here.")
     # near the top, where the one-page cut below never reaches (#904)
+    if n := d.get("lines_not_read"):
+        parts.insert(1, f"## {n} line(s) not read\n{n} line(s) of the session file are damaged, not written to their end or in a form this ccx does not know: "
+                        "what they say is missing below. The rest was read.")
     if d.get("not_read_in_full"):
         parts.insert(1, f"## Not read in full\nThe session file could not be read in full ({d['not_read_in_full']}): "
                         "what is below may leave out parts of it.")

@@ -11,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12"]
+        python: ["3.11", "3.13"]
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,19 +21,6 @@ jobs:
       - run: python -m pip install pytest pytest-xdist
       - shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/out"
-          export TRIAL_OUT="$RUNNER_TEMP/out" TRIAL_N=3000 TRIAL_UNTIL=$(( $(date +%s) + 1500 ))
-          python -m pytest -q -n 10 tests/test_trial_pid.py -p no:cacheprovider | tail -3
-          cat "$RUNNER_TEMP/out"/*.jsonl > all.jsonl
-          python - <<'PY'
-          import json
-          rows = [json.loads(x) for x in open("all.jsonl", encoding="utf-8")]
-          ok = [r for r in rows if "pid" in r]
-          print("runs", len(ok), "broke", len(rows) - len(ok), "said stopped", sum(r["stopped"] for r in ok))
-          print("number alive right after", sum(r["now"] for r in ok))
-          print("SAME process alive", sum(r["same"] > 0 for r in ok), "OTHER process alive", sum(r["other"] > 0 for r in ok))
-          for r in [r for r in ok if r["now"] or r["same"] or r["other"]][:60]:
-              print(json.dumps(r))
-          for r in [r for r in rows if "broke" in r][:5]:
-              print(r["broke"])
-          PY
+          python -m pytest -q -n 4 -rP tests/test_trial_grant.py -p no:cacheprovider > out.txt 2>&1 || true
+          grep -a TRIAL- out.txt | sort | uniq | cut -c1-3000
+          tail -5 out.txt

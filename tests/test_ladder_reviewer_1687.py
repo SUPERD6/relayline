@@ -117,9 +117,9 @@ class TestFixRound(AdapterEnv):
         self.assertEqual((rec["kind"], rec["review"]["verdict"]), ("review_issues", "issues"), out)
         self.assertIn("budget is used up", out["fix_round_not_started"])
         self.assertIn("left out of the plan (claude reviewed this job)", out["fix_round_not_started"])
-        from ccx.commands.records import _fix_may_start
-        self.assertTrue(_fix_may_start({**rec, "fix_round_not_started": None}))
-        self.assertFalse(_fix_may_start(rec))                       # `ccx show --wait` and the MCP job end at once
+        from ccx.commands.records import fix_may_start
+        self.assertTrue(fix_may_start({**rec, "fix_round_not_started": None}))
+        self.assertFalse(fix_may_start(rec))                       # `ccx show --wait` and the MCP job end at once
         shown = self.ccx("show", rec["run_id"])
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertIn("fix_round_not_started", json.loads(shown.stdout))

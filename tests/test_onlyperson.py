@@ -30,14 +30,15 @@ MAY = {
         improve list | doctor | sum | agents | lead | show | stats | config get | config list
         q hold | q ls | q tree | ab done | notify | now | demo | peek | turn | say | reply
         board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
-        ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
+        mcp status | ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
     "refused in its own code (_confirm), and what it is about is on the person's list by itself (waiting._queues)": "q confirm",
     "shows; refused in its own code when it is to start the reviews (owed.cmd_owed)": "owed",
     "a message, as `ccx say --now`: it reaches a session, which goes by its own rights": "send",
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
-        "task resume | batch | route | bench | stop",
+        "task resume | route | bench | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "walk",
+    "prints; refused in its own code, for a sub-agent (mcp_connect._fit)": "mcp config",
     "goes by who asks, call by call: a sub-agent sees and stops its own jobs, and starts, takes back and answers none (apidoes.py)": "api",
     "gives back what was put away, and `ccx project close` puts it away again": "project reopen",
     "wires ccx into the tools or says who is good at what: none lands, opens nor deletes anything":
@@ -108,7 +109,8 @@ BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.
        ("delete", "project prune --apply"), ("delete", "project close --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
        ("delete", "uninstall --apply"), ("delete", "undo r1 --apply"), ("settings", "init --force"),
        ("settings", "init --external-sync x"), ("settings", "ui --chat --icon"), ("settings", "ui --icon"),
-       ("settings", "skills install --apply"), ("cap", "config set policy.picked best"),
+       ("settings", "skills install --apply"), ("settings", "mcp add --apply"), ("settings", "mcp remove --all --apply"),
+       ("write", "mcp add --jobs read --apply"), ("cap", "mcp add --max-usd 9 --apply"), ("cap", "config set policy.picked best"),
        ("settings", "roles set review claude:auto"), ("settings", "roles unset review"),
        ("settings", "models use gpt-6.9-nova --for gpt-6-astra"), ("settings", "models back")]
 
@@ -128,13 +130,22 @@ def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside
     (x,), bad = waiting.asks(paths())
     assert (x["kind"], x["need"], x["who"], bad) == ("big", f"big_{what}", "codex", 0)
     has_cwd = hasattr(real(line.split()), "cwd")
-    assert x["cmd"] == f"ccx {line}" + (f' --cwd "{repo}"' if has_cwd else "")
+    where = "--cwd" if has_cwd else "--project" if line.startswith("mcp add") else ""
+    assert x["cmd"] == f"ccx {line}" + (f' {where} "{repo}"' if where else "")
     assert waitcount.waiting_count(paths())[0] == before + 1           # the kept count notices it too
+
+
+def test_to_connect_two_projects_is_two_requests(repo, inside, tmp_path, capsys):
+    other = tmp_path / "other"
+    other.mkdir()
+    for folder in (repo, other, repo):
+        ask(capsys, "mcp", "add", "--jobs", "write", "--apply", "--project", str(folder))
+    assert {str(repo), str(other)} == {x["cmd"].split('"')[1] if '"' in x["cmd"] else x["cmd"].split()[-1] for x in waiting.asks(paths())[0]}
 
 
 @pytest.mark.parametrize("line", ["autonomy", "autonomy merge r1", "q accept q1 --dry-run", "q budget 1 --lower-only",
                                   "config get run.max_usd", "archive r1", "project prune", "project close", "project reopen",
-                                  "repair", "uninstall",
+                                  "repair", "uninstall", "mcp add", "mcp remove", "mcp status",
                                   "init", "undo r1", "skills install", "ui", "ui --chat", "ui --overview", "q run", "q resume", "resume r1 more",
                                   "resume r1 more --max-usd 1", "run --after r1 --max-usd 1 more"])        # refused where the work starts
 def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):

@@ -345,11 +345,14 @@ class TestJobs(JobsEnv):
         self.assertIn("may only read", read.call("run", True, task="fix the bug in half.py")["error"])
         self.assertIn("mode", read.call("run", True, task="look", mode="write")["error"])
         self.assertEqual(self.runs(), [])
-        small = read.call("run", task="review half.py", to="codex")            # ccx: cheaper to do it yourself
+        small = read.call("run", task="review half.py")                        # ccx: cheaper to do it yourself
         self.assertEqual(small["state"], "not started", small)
         self.assertIn("costs more than the task", small["why"])
-        self.assertEqual(small.get("next", "do it yourself"), "do it yourself")          # and not: add --force
+        self.assertIn("send it again with `to`", small["next"])                # and not: add --force
         self.assertNotIn("id", small)
+        named = read.call("run", task="review half.py", to="codex")            # so it goes to who is named
+        self.assertEqual((named["state"], named["by"].split(":")[0]), ("running", "codex"), named)
+        self.assertEqual(self.done(read, named["id"])["state"], "done")
         got = read.call("run", task="Compare how the three parsers treat broken input and list each difference", to="codex")
         self.assertEqual(got["state"], "running", got)
         self.assertEqual((got["mode"], self.done(read, got["id"])["state"]), ("read", "done"))
@@ -897,11 +900,11 @@ class TestJobs(JobsEnv):
         began = time.time()
         self.assertEqual(jobs.call("ccx_show", {"id": rid, "wait": 600})["state"], "interrupted")
         self.assertLess(time.time() - began, 15)                            # not only at the next sweep, 20 seconds later
-        with mock.patch.object(jobs, "_waits", return_value={"run_id": "x"}), mock.patch.object(mcp_jobs, "SHORT_WAIT", 1), \
+        with mock.patch.object(jobs, "_waits", return_value={"run_id": "x"}), \
                 mock.patch.object(jobs, "_still_waiting", return_value={"id": "x", "state": "needs the person"}):
             began = time.time()
             self.assertEqual(jobs.call("ccx_show", {"id": rid, "wait": 600})["state"], "needs the person")
-            self.assertLess(time.time() - began, 10)
+            self.assertLess(time.time() - began, 1.5)                        # the person is told now, not in 50 seconds
 
     def test_the_entry_for_a_client_says_how_long_it_may_wait(self):
         for actor, args, wait, more in (("claude", (), "600", {}), ("codex", (), "600", {"tool_timeout_sec": 660}),
@@ -1137,9 +1140,8 @@ class TestJobs(JobsEnv):
         self.assertIn("another call", c.call("run", True, task="other", request_id="r")["error"])
         self.assertIn("has not started", c.call("decide", True, id=rid, decision="accept")["error"])
         self.assertIn("has not started", c.call("run", True, task="go on", after=rid)["error"])
-        waiting = c.begin("show", id=rid, wait=40)
         self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
-        free = c.end(waiting)                                              # the wait ends when the person has agreed
+        free = c.call("show", id=rid, wait=40)                             # the person has agreed
         self.assertEqual((free["id"], free["state"], free["next"]), (rid, "not started", "send the same call again"))
         got = c.call("run", **ask)
         self.assertEqual((got["id"], got["state"]), (rid, "running"), got)
@@ -2176,6 +2178,63 @@ class TestJobs(JobsEnv):
                 mock.patch.object(jobs, "_ccx", side_effect=lambda cmd, rid, *args: stop.stop_for_cli(jobs.p, rid, wait=0)):
             out = jobs.call("ccx_decide", {"id": work, "decision": "stop"})
         self.assertEqual((out["state"], out["stop"], out["next"]), ("running", "not stopped yet", "stop it again in a moment"))
+
+    def test_a_late_review_that_ended_before_the_stop_reached_it(self):
+        """#2343: `ccx stop` says that nothing ran; that is no doubt about its end."""
+        from ccx import owed, stop
+
+        jobs = self._jobs()
+        work = self._record_of(state="finished", ok=True, kind="ok", review=owed.mark("on", "later", []))
+        self._job_row(jobs, work)
+
+        def ask(command, rid, *args):
+            owed.write(jobs.p, work, {"run_id": work})                       # done just before
+            out = stop.stop_for_cli(jobs.p, rid, wait=0)
+            self.assertEqual(out["why"], stop.NOT_RUNNING)
+            return out
+        with mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", side_effect=ask), \
+                mock.patch.object(runners, "ccx_alive", return_value=True), owed.making(jobs.p, work, {"ccx_pid": 42}, {}):
+            self.assertEqual(jobs.call("ccx_decide", {"id": work, "decision": "stop"})["stop"], "its late review had already ended")
+
+    def test_a_fix_let_through_just_before_the_stop_may_still_start(self):
+        """#2343: it asks for the last time before it starts, and its first record comes later than `ccx stop` waits."""
+        from ccx import owed, stop
+
+        jobs = self._jobs()
+        for more, said, then in (({}, "its late review found problems, and a fix may still start", "stop it again in a moment"),
+                                 ({"fix_round_not_started": "it was stopped (`ccx stop`)"}, "its late review was told to stop", None)):
+            work = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s",
+                                   review={"verdict": "issues", "late": True, "issues": ["x"]}, **more)
+            self._job_row(jobs, work, request=work)
+            got = []
+            with self.subTest(more), mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), \
+                    mock.patch.object(jobs, "_ccx", side_effect=lambda cmd, rid, *a: got.append(stop.stop_for_cli(jobs.p, rid, wait=0)) or got[0]), \
+                    mock.patch.object(runners, "ccx_alive", return_value=True), owed.making(jobs.p, work, {"ccx_pid": 42}, {}):
+                out = jobs.decide({"id": work, "decision": "stop"}, None)
+                self.assertTrue(owed.asked_to_stop(jobs.p, work))
+            self.assertEqual((out["stop"], out.get("next")), (said, then), out)
+            self.assertEqual((got[0]["stopped"], bool(got[0].get("requested")), "stop again in a moment" in got[0]["why"]),
+                             (False, not then, bool(then)), got)
+
+    def test_a_stop_by_an_answer_says_that_it_reached_no_fix_on_another_computer(self):
+        """#2343: only the job itself is told to stop from here, and the reply just said `running`."""
+        jobs = self._jobs()
+        for sender, then in ((jobs.actor, "decision stop with id {}"), ("codex", "whoever started that, or the person, can stop it")):
+            work = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s",
+                                   review={"verdict": "issues", "late": True, "issues": ["x"]})
+            question = self._record_of(state="finished", ok=True, kind="ok", mode="read", resumed_from=work, review_round=0)
+            self._job_row(jobs, question, request=question)
+            self._job_row(jobs, work, request=work, sender=sender)
+            self._record_of(state="running", review_round=1, resumed_from=work, host="elsewhere")
+            with self.subTest(sender), mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), \
+                    mock.patch.object(jobs, "_ccx") as sent:
+                out = jobs.decide({"id": question, "decision": "stop"}, None)
+                sent.assert_not_called()
+                self.assertNotIn("stop", out)
+                self.assertEqual(out["state"] == "running", sender == jobs.actor, out)          # else the answer's own, as in ccx_show
+                self.assertTrue(out["why"].startswith(f"no stop was sent: what still runs is the work it names, {work}"), out)
+                self.assertTrue(out["why"].endswith("on another computer"), out)
+                self.assertIn(then.format(work), out["next"])
 
     def test_the_fix_is_already_active_when_stopping_the_original_job(self):
         self._stop_by_original_job(fix_due=True, active=True)

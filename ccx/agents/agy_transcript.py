@@ -53,7 +53,7 @@ def request(content) -> str:
 
 
 def _log(store: str, cid: str) -> Path:
-    return ns._agy_home() / store / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+    return ns.agy_home() / store / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
 
 
 def conversations(folders, since: float) -> list[tuple[float, int, Path, str, Path]]:
@@ -63,7 +63,7 @@ def conversations(folders, since: float) -> list[tuple[float, int, Path, str, Pa
     here = {Path(x).resolve(): x for x in folders}
     out = []
     for store in ns.AGY_STORES:
-        db = ns._agy_home() / store / "conversation_summaries.db"
+        db = ns.agy_home() / store / "conversation_summaries.db"
         if not db.is_file():
             continue
         try:
@@ -133,12 +133,12 @@ def _started_by_ccx(f: Path, deadline: float = float("inf")) -> bool:
     return False
 
 
-def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every=False):
-    since, rows, seen = time.time() - tk.MAX_AGE_S, [], set()
+def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every=False, since=None):
+    since, rows, seen = time.time() - tk.MAX_AGE_S if since is None else since, [], set()
     for group in (folders, above):                      # apart: a busy folder further up does not crowd this one out
         new = [x for x in conversations(group, since) if x[3] not in seen] if group else []
         seen.update(x[3] for x in new)                  # opened in both: this workspace's own
-        rows += new[:None if every else MAX_ROWS]
+        rows += new[:None if every or since is not None else MAX_ROWS]
     for mtime, size, f, cid, opened in sorted(rows, key=lambda x: x[0], reverse=True):
         tk.check(deadline)
         if cid not in skip and not _started_by_ccx(f, deadline):

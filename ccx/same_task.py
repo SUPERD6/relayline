@@ -16,8 +16,14 @@ from . import oslock, pictures
 # what makes it the same task; `--bg`, `--wait` or a budget do not make it another one
 NAMED = ("to", "provider", "model", "effort", "tier", "mode", "role", "seat", "label", "check", "worktree",
          "user_words_file", "user_task_file", "after", "task", "step")
-WAIT_S = 1.0                    # outlasts the short look of a `--bg` call, not a run
+WAIT_S = float(os.environ.get('TMPW') or 1.0)                    # outlasts the short look of a `--bg` call, not a run
 NAME_S = 3.0                    # a holder names its run right after it took the lock: wait for that, the caller needs it
+
+
+def _trial(what):
+    if f := os.environ.get("TRIAL_LOG"):
+        with open(f, "a", encoding="utf-8") as h:
+            h.write(f"{time.time():.3f} {os.getpid()} {what}\n")
 
 
 class Going(Exception):
@@ -30,9 +36,12 @@ class Going(Exception):
 
 def key(a, text: str) -> str:
     what = {k: v if (v := getattr(a, k, None)) != "auto" and v else None for k in NAMED}
+    what |= {k: v for k in ("from_branch", "branch") if (v := getattr(a, k, None)) is not None}
     if os.environ.get("CCX_COPY_ADDED"):    # `--worktree` came from the MCP job tools (another job writes there), not from
         what["worktree"] = None             # whoever asked: it is the same task as without
     what |= {"cwd": os.path.normcase(os.path.realpath(a.cwd or os.getcwd())), "text": text.strip()}
+    if also := getattr(a, "also", None):    # in another second folder it is another task
+        what["also"] = os.path.normcase(os.path.realpath(also))
     if getattr(a, "image", None):           # the same question about another picture is another task, also when its file is called the same
         what["image"] = [x["sha256"] for x in pictures.agreed(pictures.named(a))]
     return hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode("utf-8", "replace")).hexdigest()[:24]
@@ -41,7 +50,7 @@ def key(a, text: str) -> str:
 def key_of(t: dict, cwd) -> str:
     """The same for a task of a plan or a list, as if `ccx run` had been given it. Its id there does not make it another one."""
     mode = t.get("mode") if t.get("mode_source") in (None, "explicit") else None
-    named = {k: t.get(k) for k in NAMED if k not in ("label", "after")}
+    named = {k: t.get(k) for k in (*NAMED, "from_branch") if k not in ("label", "after")}
     return key(SimpleNamespace(**{**named, "mode": mode}, cwd=str(cwd)), t.get("brief") or "")
 
 
@@ -82,7 +91,8 @@ def hold(p, name: str, *, at_once: bool = False):
     def note(rid: str | None) -> None:
         try:
             who.write_text(rid or "", encoding="utf-8")
-        except OSError:
+        except OSError as e:
+            _trial(f"note({rid}) {e!r}")
             pass                                # only the name for the one turned away; the lock itself is the truth
     try:
         f = oslock.take(lock, 0 if at_once else WAIT_S, lambda: Going(_noted(who, 0 if at_once else NAME_S)))
@@ -99,8 +109,8 @@ def hold(p, name: str, *, at_once: bool = False):
                 os.replace(who, who.with_suffix(".last"))
             else:
                 who.unlink()
-        except OSError:
-            pass
+        except OSError as e:
+            _trial(f"end {e!r}")
         oslock.let_go(f)                        # the lock file stays: another process may be waiting on this very file
 
 
@@ -123,8 +133,9 @@ def _noted(who: Path, wait: float) -> str | None:
         try:
             if rid := who.read_text(encoding="utf-8").strip():
                 return rid
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as e:
+            _trial(f"read {e!r}")
         if time.monotonic() >= end:
+            _trial(f"gave up; {sorted((x.name, x.stat().st_size) for x in who.parent.glob(who.stem + '*'))}")
             return None
         time.sleep(0.05)

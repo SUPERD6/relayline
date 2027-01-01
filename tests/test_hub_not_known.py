@@ -325,7 +325,7 @@ class TestWhatCcxPassesOn(Env):
             config.require_hub(p)
 
     def test_the_alarm_knows_who_named_the_hub(self):
-        with mock.patch.object(waitlist.alarm, "put") as put:
+        with mock.patch.object(waitlist.alarm, "here", return_value=True), mock.patch.object(waitlist.alarm, "put") as put:
             for env in ({}, {"CCX_HUB": str(self.hub)}):
                 with mock.patch.dict(os.environ, env):
                     waitlist.arm(config.paths(), {"runs": {"r": {"at": time.time() + 60}}, "lists": {}})
@@ -383,11 +383,10 @@ class TestConnected(JobsEnv):
         c = self.client("write")
         asks = c.call("run", task="add half.py", to="claude")
         self.assertEqual(asks["state"], "needs the person", asks)
-        waits = c.begin("show", id=asks["id"], wait=40)
-        time.sleep(0.5)
+        self.assertEqual(c.call("show", id=asks["id"], wait=40)["state"], "needs the person")      # at once
         put_away(mine, self.top / "moved")
-        self.assertIn(mine.name, c.end(waits, fail=True)["error"])
-        self.assertIn(mine.name, c.call("show", fail=True, id=asks["id"])["error"])
+        for more in ({"wait": 40}, {}):
+            self.assertIn(mine.name, c.call("show", fail=True, id=asks["id"], **more)["error"])
         self.assertFalse(mine.exists() or self.hub.exists())
 
     def test_nor_one_that_was_connected_when_the_hub_was_moved(self):

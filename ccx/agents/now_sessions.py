@@ -246,7 +246,7 @@ def collect(cwd: Path, root: Path, now: float, excluded: set[str], *, exclude_se
     return rows, sorted(incomplete)
 
 
-def _agy_home() -> Path:
+def agy_home() -> Path:
     """Antigravity's folder, `~/.gemini`; `CCX_AGY_HOME` points elsewhere (the tests use it)."""
     return Path(os.environ.get("CCX_AGY_HOME") or Path.home() / ".gemini")
 
@@ -317,7 +317,7 @@ def _antigravity(folders, now, excluded, bad: list | None = None) -> dict[str, t
     out: dict[str, tuple[float, str]] = {}
     bad = [] if bad is None else bad
     for store in AGY_STORES:
-        db = _agy_home() / store / "conversation_summaries.db"
+        db = agy_home() / store / "conversation_summaries.db"
         if not db.is_file():
             continue
         try:

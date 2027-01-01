@@ -99,10 +99,10 @@ class TestPractice(unittest.TestCase):
         out = c.call("run", **ask)
         self.assertEqual(out["state"], "needs the person", out)
         self.assertIn("--agree", out["only_the_person"])
-        waiting = c.begin("show", id=out["id"], wait=40)
+        self.assertEqual(c.call("show", id=out["id"], wait=40)["state"], "needs the person")        # at once
         r = subprocess.run(self.argv("--agree"), env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=90)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(c.end(waiting)["state"], "not started")
+        self.assertEqual(c.call("show", id=out["id"], wait=40)["state"], "not started")
         self.assertEqual(self.end(c, "add a file", request_id="r1")["id"], out["id"])
         again = self.client("--ask")                                       # a restart: the folder keeps what was done
         self.assertEqual(again.call("show", request_id="r1")["state"], "done")

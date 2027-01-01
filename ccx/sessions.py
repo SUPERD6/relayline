@@ -9,6 +9,7 @@ from typing import Callable
 
 from . import agents
 from .agents.base import _load
+from .agents.codex_log import UNKNOWN_FORM
 
 
 @dataclass(frozen=True)
@@ -46,7 +47,7 @@ class Sessions:
         (`ccx skills stats`); None = ccx cannot count them for this tool.
     lost(start, end, exclude, session=None, compressed=False, memo=None) -> [file name]: files with usage between the
         two times that is there but in a form ccx does not know (#1564), only that conversation's and its own
-        sub-agents' when named: their sum is unknown. None = the tool's reader does not tell.
+        sub-agents' when named: their sum is unknown. None = the tool's reader does not tell. `lost_words`: what such a file has, for a sentence.
     last_answer(since, home=None) -> {"ok" / "failed" / "auth" / "spent" / "unsure": (time, quota window named or "")}:
         what the service last said in the person's own conversations since `since`: an answer; any error; a refused
         login; that the quota is used up; a refusal that may mean that (`ccx agents --now`). What came before the last answer is left out.
@@ -73,6 +74,7 @@ class Sessions:
     live_file: Callable | None = None
     live_tokens: Callable | None = None
     lost: Callable | None = None
+    lost_words: str = UNKNOWN_FORM
     last_answer: Callable | None = None
     by_request: Callable | None = None
     children: Callable | None = None
@@ -124,6 +126,10 @@ def events(agent: str, since: float, exclude: set[str], **kw) -> tuple[list[dict
 def lost(agent: str, start: float, end: float, exclude: set[str], session: str | None = None, **kw) -> list[str]:
     s = of(agent)
     return s.lost(start, end, exclude, session, **kw) if s and s.lost else []
+
+
+def lost_words(agent: str) -> str:
+    return s.lost_words if (s := of(agent)) else UNKNOWN_FORM
 
 
 def stream_floor(agent: str, stdout: str) -> dict:

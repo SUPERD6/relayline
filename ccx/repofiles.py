@@ -28,9 +28,10 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
-from . import agents, holds, ledger
+from . import agents, beside, holds, ledger
 from .config import Paths, hub_dir
 from .gitpaths import worktree_repo
+from .gitstate import git
 from .lang import current, say
 from .transcript import redact, redact_all
 
@@ -440,6 +441,8 @@ def _changed_by(h: dict, its: list[Item], cwd: Path) -> list[Item]:
     run's record is gone, cannot be read or says nothing."""
     try:
         rec = ledger.load_run(Paths(hub_dir()), h["run_id"])          # asks again while another program holds it
+        if (at := beside.second(rec)) and os.path.realpath(at) == os.path.realpath(h["cwd"]):
+            rec = beside.record(rec)
         marks = {n: m for n, m in rec["repo_settings_marks"][h["kind"]].items() if shown(n, 200) in h["names"]}
         root = Path(ast.literal_eval(rec["repo_settings_root"]))
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError, SyntaxError):
@@ -554,9 +557,16 @@ class Stop(NamedTuple):
     record: str = ""                # ccx's own record that cannot be read
 
 
-def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> Stop | None:
+def others_in(kind: str, cwd: Path, commit: str) -> bool:
+    """Does a run that begins from `commit` find other settings of agent `kind` than there are in the folder now, or can git not say?"""
+    names = [f":(top,glob)**/{n}{end}" for n in agents.get(kind).repo_files for end in ("", "/**")]
+    return bool(names) and git(cwd, "diff", "--quiet", "--no-ext-diff", "--no-textconv", commit, "--", *names).returncode != 0
+
+
+def why_not(kind: str, cwd: Path, mode: str, loads: bool = True, note: bool = True) -> Stop | None:
     """Why agent `kind` is not to be started in `cwd`; None = go on. loads: whether this start reads the repository's
-    settings at all (ccx leaves them out of Claude's and Codex's read runs)."""
+    settings at all (ccx leaves them out of Claude's and Codex's read runs). note: put it down for a person to look at; not
+    when it is only asked who could do a job."""
     a = agents.get(kind)
     if not a.repo_files or not loads:
         return None
@@ -586,7 +596,7 @@ def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> Stop | None:
     if not ask:
         return None
     why = f"{does} and has no option to leave them out"
-    if not asked:                           # else a person may be looking at that very record now
+    if note and not asked:                  # else a person may be looking at that very record now
         holds.hold(kind, cwd, look_at=its[0].path, names=[shown(i.name, 200) for i in its], why=why)
     return Stop(f"{wait}. {why}: {_says(its)}. {how}", "look_repo", its)
 

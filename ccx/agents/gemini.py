@@ -91,4 +91,6 @@ ADAPTER = Adapter(
     repo_files=(".gemini/settings.json", ".gemini/extensions"),
     services=("https://cloudcode-pa.googleapis.com",),
     label="Gemini CLI", login_files=("oauth_creds.json",), login_how=("gemini", "sign in"),
+    install_how=("npm install -g @google/gemini-cli", "npm install -g @google/gemini-cli",
+                 "https://github.com/google-gemini/gemini-cli"),  # its README, read 2026-12-31
 )

@@ -4,13 +4,13 @@ import subprocess
 import sys
 import time
 
-from _own_procs import end_own, written
+from _own_procs import began_before, end_own, still_runs, written
 from test_ccx import FAKES, Env, held_for_a_moment
 
 from ccx import ledger
 from ccx.config import Paths
 from ccx.cliparts import Invocation
-from ccx.runners import execute, group_flags, kill_tree, pid_alive
+from ccx.runners import execute, group_flags, kill_tree, pid_alive, proc_start
 from ccx.stop import stop
 
 
@@ -41,7 +41,7 @@ class StopEnv(Env):
         keeps "exactly one row" a real check: no second one can arrive later."""
         pid = rec.get("ccx_pid")
         self.assertTrue(pid, "the record has no ccx_pid: nothing to wait for")    # pid_alive(None) is just False
-        self.assertTrue(wait_for(lambda: not pid_alive(pid), 20), "the run's ccx did not exit")
+        self.assertTrue(wait_for(lambda: not still_runs(pid, rec.get("ccx_start")), 20), "the run's ccx did not exit")
 
     def start_bg(self, **env):
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
@@ -66,10 +66,11 @@ class StopEnv(Env):
     def reap(self, run_id):
         """Let the background ccx finish before the temp folder goes (Windows can't delete a process's cwd)."""
         rec = self.record(run_id)
-        if not wait_for(lambda: not pid_alive(rec.get("ccx_pid")), 15):
+        if not wait_for(lambda: not still_runs(rec.get("ccx_pid"), rec.get("ccx_start")), 15):
             end_own(rec.get("ccx_pid"), rec.get("ccx_start"))
         end_own(rec.get("pid"), rec.get("pid_start"))     # it may have ended, and its number be someone else's
-        wait_for(lambda: not pid_alive(rec.get("ccx_pid")) and not pid_alive(rec.get("pid")), 10)
+        wait_for(lambda: not still_runs(rec.get("ccx_pid"), rec.get("ccx_start")) and
+                 not still_runs(rec.get("pid"), rec.get("pid_start")), 10)
 
 
 class TestStop(StopEnv):
@@ -81,13 +82,14 @@ class TestStop(StopEnv):
         self.assertTrue(pid_alive(rec["ccx_pid"]))
         gpid = int(written(gc))
         self.assertTrue(pid_alive(gpid))
+        began = proc_start(gpid)
         r = self.ccx("stop", run_id)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual((out["state"], out["kind"], out["closed_by"]), ("stopped", "user_stopped", "its own ccx process"))
         self.assertEqual(out["resume"], f"ccx resume {run_id}")
-        self.assertTrue(wait_for(lambda: not pid_alive(gpid), 10), "the grandchild survived")
-        self.assertTrue(wait_for(lambda: not pid_alive(rec["pid"]), 10))
+        self.assertTrue(wait_for(lambda: not still_runs(gpid, began), 10), "the grandchild survived")
+        self.assertTrue(wait_for(lambda: not still_runs(rec["pid"], rec.get("pid_start")), 10))
         rec = self.record(run_id)
         self.assertEqual((rec["state"], rec["kind"], rec["ok"]), ("stopped", "user_stopped", False))
         self.assertEqual([a["kind"] for a in rec["attempts"]], ["user_stopped"])
@@ -206,7 +208,8 @@ class TestTreeKill(StopEnv):
         oc, _, _ = execute("codex", inv, 3, env)
         self.assertLess(time.time() - t0, 30)             # the grandchild holds stdout open: without the tree kill
         self.assertEqual(oc.kind, "timeout")              # this waited its whole 120 s
-        self.assertTrue(wait_for(lambda: not pid_alive(int(gc.read_text())), 10))
+        gpid, when = int(written(gc)), gc.stat().st_mtime
+        self.assertTrue(wait_for(lambda: not (pid_alive(gpid) and began_before(gpid, when)), 10))
 
     def test_stop_file_stops_a_run_without_ccx_stop(self):
         # e.g. `ccx stop` ran on another machine sharing the hub: the run's own ccx sees the request

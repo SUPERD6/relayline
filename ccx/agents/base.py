@@ -78,12 +78,15 @@ class Adapter:
                                       # (agents.own_model): the adapter leaves the model out for ACCOUNT_MODEL
     long_wait: dict | None = None     # what its entry for the MCP job tools needs so that one call may wait 11 minutes
                                       # ({} = nothing); None = not known: ccx_show waits 50 seconds at most
+    mcp: str | None = None            # "module:NAME" of its mcp_entries.Client: how `ccx mcp` connects this tool to the
+                                      # MCP job tools through its own commands; None = by hand (docs/mcp-jobs.md)
     # #1199: what the core used to spell out per tool name. Every one has a default, so an adapter that leaves them
     # out still loads; an empty one means ccx skips that item for this tool (said next to each).
     repo_files: tuple = ()            # files and folders of a repository, from its top folder, that this tool loads by
                                       # itself and that can start programs (ccx/repofiles.py); () = none known
     repo_files_always: bool = False  # they can also undo the permissions ccx starts it with: asked before a write run too
     repo_files_off: bool = False      # ccx starts its read runs without them; False = there ccx asks a person first
+    second_folder: bool = False       # ccx can let it write in one more repository (`ccx run --also`, ccx/alongside.py)
     label: str = ""                   # the name people read ("" = name); its first word where a short one fits
     services: tuple = ()              # addresses its model is reached at, asked whether anybody is there when an attempt
                                       # lost its connection (ccx/netlook.py)
@@ -92,6 +95,9 @@ class Adapter:
     login_env: tuple = ()             # read only when login_files is (): a variable set here means logged in
     login_how: tuple = ()             # how a person logs in: (command,) or (command, what to do inside it);
                                       # () = hints name the program alone
+    install_how: tuple = ()           # how a person installs it, word for word from its maker's page: (command on Linux
+                                      # and macOS, command in Windows PowerShell, that page). ccx shows it and never
+                                      # runs it; () = ccx knows no command
     lead_env: tuple = ()              # variables it sets for the commands it runs: ccx then takes it as the lead
                                       # (checked from the end of agents.NAMES); () = never recognised as the lead
     session_env: tuple = ()           # the variable(s) holding its current conversation id; () = none read

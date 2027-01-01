@@ -254,9 +254,9 @@ IMPORTS = {"claude"}       # context files that load `@path` themselves, so the 
 def on_path(agent: str) -> bool:
     """Installed where the person runs it: on PATH (or an explicit CCX_<AGENT>_BIN), not only found inside an
     installed app (an adapter's `locate`, e.g. the DeepSeek desktop app's own dsh)."""
-    from .agents import path_bin
+    from .agents import path_bin, wrong_bin
     override = os.environ.get(f"CCX_{agent.upper()}_BIN")
-    return override != "none" and bool(override or path_bin(agent))
+    return override != "none" and not wrong_bin(agent) and bool(override or path_bin(agent))
 
 
 def _has_memory_block(f: Path) -> bool:
@@ -450,8 +450,8 @@ AGY_GROUP = "ccx-takeover"          # ccx's own group in Antigravity's hooks.jso
 
 
 def _agy_hooks_file() -> Path:
-    from .agents.now_sessions import _agy_home
-    return _agy_home() / "config" / "hooks.json"
+    from .agents.now_sessions import agy_home
+    return agy_home() / "config" / "hooks.json"
 
 
 def drop_antigravity_hook(plan: Plan, why: str) -> None:
@@ -726,6 +726,8 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
     for name, s in (conf.get("mcp_servers") or {}).items():
         if name in HOST_SPECIFIC_MCP or name in reg["servers"] or s.get("enabled") is False:
             continue
+        if isinstance(s.get("args"), list) and str((p.state / "mcp").resolve()) in s["args"]:
+            continue  # made by `ccx mcp` for Codex alone: nothing to copy, and nothing the person has to do about it
         if "command" not in s:
             continue  # URL servers: add manually with their auth settings
         if why := _keep_apart(s, BOTH):
@@ -763,13 +765,15 @@ def _keep_apart(s: dict, targets) -> str:
     return ""
 
 
-def _run_mcp(argv: list[str], label: str) -> None:
-    """Run one `mcp add` command; a failure is a one-line error naming the command (cli.py prints a RuntimeError as
+def run_mcp(argv: list[str], label: str, cwd: Path | None = None) -> None:
+    """Run one `mcp add` or `mcp remove` command of a tool; a failure is a one-line error naming the command (cli.py prints a RuntimeError as
     `error`), not a CalledProcessError traceback in the middle of setup."""
     try:
         argv = direct_argv(argv)    # JSON/env text as arguments: never through a .cmd shim (#685)
         r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", env=for_questions(label.split()[0]))
+                           errors="replace", env=for_questions(label.split()[0]), cwd=cwd, timeout=120)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"`{label}` did not end within 120 seconds") from e
     except ValueError as e:
         raise RuntimeError(f"`{label}` not run: {e}") from e
     except OSError as e:
@@ -790,7 +794,7 @@ def _claude_has(name: str) -> bool:
 
 
 def _add_mcp(p: Paths, tool: str, name: str, argv: list[str], label: str) -> None:
-    _run_mcp(argv, label)
+    run_mcp(argv, label)
     if (server := get(tool).mcp_servers().get(name)) is not None:      # as the tool wrote it down
         synced.note(p, "mcp", tool, name, value=synced.mark(server))
 
@@ -940,7 +944,7 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
                              "hub or of the other tool (you, or an older ccx); left there, remove those you do not want: " + ", ".join(unknown))
 
 
-def _comments_above(config: Path, name: str) -> tuple[str, str]:
+def comments_above(config: Path, name: str) -> tuple[str, str]:
     """(the text before them, the comment lines right above this server's table) in Codex's config.toml. `codex mcp remove`
     takes them along (codex-cli 0.180.0), and they are the person's: the table may have come below the end of their file."""
     try:
@@ -952,11 +956,13 @@ def _comments_above(config: Path, name: str) -> tuple[str, str]:
     return (text[:m.start()], m[1].rstrip("\n")) if m else ("", "")
 
 
-def _comments_back(config: Path, above: tuple[str, str]) -> None:
+def comments_back(config: Path, above: tuple[str, str]) -> None:
     before, comments = above
     if not comments.strip():
         return
     text = config.read_text(encoding="utf-8")
+    if not text.startswith("\ufeff"):       # the mark an editor on Windows puts in front, gone with the rewrite
+        before = before.removeprefix("\ufeff")
     rest = text[len(before):]
     if text.startswith(before) and not rest.lstrip("\n").startswith(comments.lstrip("\n")):
         _write(config, before + comments + "\n" + rest)
@@ -965,14 +971,14 @@ def _comments_back(config: Path, above: tuple[str, str]) -> None:
 def _take_back_mcp(p: Paths, plan: Plan, made: dict) -> None:
     """The MCP servers a sync added, through each tool's own command, where they are as they were added."""
     def remove(tool, name, label):
-        above = _comments_above(codex_home() / "config.toml", name)
+        above = comments_above(codex_home() / "config.toml", name)
         try:
-            _run_mcp([*bin_argv(tool.name), *tool.mcp_remove, name], label)
+            run_mcp([*bin_argv(tool.name), *tool.mcp_remove, name], label)
             why = "it is still there" if name in tool.mcp_servers() else ""
         except (RuntimeError, OSError) as e:        # OSError: the program is gone, its file is not
             why = str(e)
         try:
-            _comments_back(codex_home() / "config.toml", above)
+            comments_back(codex_home() / "config.toml", above)
         except OSError as e:
             plan.warnings.append(f"the comments above {name} in {codex_home() / 'config.toml'} went with it and could not be "
                                  f"put back ({e}); they are in the .ccx-backup copy beside it")

@@ -27,7 +27,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import diskroom, holds, jobcost, joblimits, ledger, oslock, owed, waitlist, wholejob
+from . import beside, diskroom, holds, jobcost, joblimits, ledger, oslock, owed, waitlist, wholejob
 from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config, require_hub
@@ -783,7 +783,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     rid, release = rec["run_id"], None
 
     def last_look(*_) -> None:
-        if why := _asks_first(p, rec["cwd"], rec.get("asked_in")):
+        if why := _asks_first(p, rec["cwd"], rec.get("asked_in"), beside.second(rec)):
             raise RuntimeError(why)
         if owed.asked_to_stop(p, rid):
             raise RuntimeError("it was stopped (`ccx stop`)")
