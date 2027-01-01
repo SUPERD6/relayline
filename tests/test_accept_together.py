@@ -128,7 +128,7 @@ class TestTogether(AcceptEnv):
         row, = out["not_checked_together"]
         self.assertEqual((row["ids"], row["landed_after"]), ([q1], [q2]))
         self.assertIn("left changes in tracked files", row["why"])
-        self.assertIn("run what `not_checked_together` names yourself", out["next"])
+        self.assertIn("first settle what the `why` in `not_checked_together` says", out["next"])
         self.assertNotIn("broken_together", out)
 
     def test_the_project_moves_or_gets_edits_meanwhile(self):
@@ -183,6 +183,22 @@ class TestTogether(AcceptEnv):
         self.assertEqual(self.ccx("verify", run, "--ok", "1").returncode, 0)
         out = self.accept(q1, q2, code=2)
         self.assertEqual([(x["ids"], x["landed_after"]) for x in out["broken_together"]], [([q1], [q2])])
+
+    def test_a_check_that_cannot_start_leaves_the_answer_whole(self):
+        from unittest import mock
+        from ccx import accept
+        from ccx.config import Paths
+        self.repo()
+        was = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "commit", "-q", "--allow-empty", "-m", "later")
+        tip = git(self.work, "rev-parse", "HEAD")
+        landed = [{"id": i, "run": i, "of": i, "was": a, "tip": b, "check": {"passed": True}, "step": {"check": c}}
+                  for i, a, b, c in (("q1", "0", was, "one"), ("q2", was, tip, "two"))]
+        for error in (OSError(), ValueError("settings")):
+            with mock.patch.object(accept, "run_check", side_effect=error):
+                out = accept._still_right(Paths(self.hub), {}, self.work, landed, "work", "refs/heads/work", tip, None, 9)
+            self.assertEqual([x["ids"] for x in out["not_checked_together"]], [["q1"]])
+            self.assertIn(str(error) or "OSError", out["not_checked_together"][0]["why"])
 
 
 del AcceptEnv

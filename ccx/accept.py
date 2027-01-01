@@ -1194,8 +1194,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                        "where it refuses, as in a protected branch, `take_out` in its answer has the git commands) "
                        "(都还在分支上，没有撤；在上面修好，或从最后收的开始撤)")
     elif out.get("not_checked_together"):
-        out["next"] = (f"run what `not_checked_together` names yourself, on {target} as it is now, before anything is started on top of it "
-                       "(先自己把没有结果的检查跑一遍)")
+        out["next"] = (f"first settle what the `why` in `not_checked_together` says, then run its check yourself on {target}, before anything "
+                       "is started on top of it (先处理 why 里说的事，再自己把那条检查跑一遍)")
     if out.get("conflict"):
         out["conflict_next"] = ("the other pieces were not touched; for each conflict, merge the project's branch "
                                 "into the piece's worktree and resolve it there yourself (or redo the piece on top "
@@ -1211,7 +1211,7 @@ def _still_right(p, cfg: dict, root: Path, landed: list[dict], target: str, ref:
                  timeout: int) -> dict:
     """Each piece's check ran on the tree as it was when that piece landed. What landed later can break it, and the later one's own
     check need not see that. So each check whose last run was before the end of this accept runs once more, on the final tree;
-    the same command only once, and not at all when the last piece's was that one. What landed stays, also when one fails:
+    the same command only once, and not at all when the last piece's was that one (and showed its tests, if it did before). What landed stays, also when one fails:
     each passed what it was asked for, and whoever asked decides which one goes.
     `landed`: {id, run, was, tip, check, step, of}, in order. -> checked_together | broken_together | not_checked_together, dirty_after."""
     last: dict[str, dict] = {}
@@ -1230,11 +1230,12 @@ def _still_right(p, cfg: dict, root: Path, landed: list[dict], target: str, ref:
         after = [y["id"] for y in landed[x["n"] + 1:] if y["was"] != y["tip"]]       # the others were in the branch before
         chk, why = None, halt or _moved(root, target, ref, tip)
         if not why:
-            said = [] if x["given"] else [testcmd.refused(_rec(p, i) or {}, cmd, root, then="when it is right, run it yourself") for i in x["of"]]
             try:
+                said = [] if x["given"] else [testcmd.refused(_rec(p, i) or {}, cmd, root, then="when it is right, run it yourself")
+                                              for i in x["of"]]
                 chk = next(filter(None, said), None) or run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": x["was"]})
-            except OSError as exc:                   # every piece is recorded by now: what became of them is still told
-                chk, why = None, str(exc)
+            except (OSError, ValueError) as exc:     # every piece is recorded by now: what became of them is still told
+                chk, why = None, str(exc) or type(exc).__name__
             if not chk:
                 pass
             elif chk.get("git_held"):

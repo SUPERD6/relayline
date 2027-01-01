@@ -2633,7 +2633,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   while the merge runs: between that look and git's writing there is a moment.
   A check speaks for the code as it was when its piece landed. When `ccx q accept` takes several pieces and something landed
   after a piece's check, that check runs once more at the end, on the final code: each command once, and none when the last
-  piece's check was the same one (so `--check CMD` costs nothing more). `checked_together` names the pieces that still pass.
+  piece's check was the same one and still showed its tests (so `--check CMD` costs nothing more). `checked_together` names the pieces that still pass.
   `broken_together` (exit 2) names the ones that do not any more (`ids`) and what landed after them (`landed_after`).
   Nothing is taken back then, as each of them passed what it was asked for: `next` gives the `ccx undo` of the later ones, or
   put it right on top. A piece that replaces an earlier one's work on purpose is named here too. `not_checked_together` (exit 2) says why a check gave no answer there (the batch had stopped, somebody
