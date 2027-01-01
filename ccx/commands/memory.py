@@ -478,159 +478,259 @@ def cmd_mem(a) -> int:
     p = paths()
     if a.mem_cmd in ("add", "verify", "suggest", "accept", "reject", "compact") and not getattr(a, "project", False):
         keep_hub_words(p)                                # else it would be kept where nobody looks for it later
-    if a.mem_cmd == "add":
-        if a.project:
-            from .. import project
-            root = project.find_root()
-            if not root:
-                raise ValueError("no project here: run `ccx project init` in the project folder first")
-            e = memory.add(project.ProjectPaths(root), " ".join(a.text), by=a.by or _caller(None), topic=a.topic,
-                           source=a.source, supersedes=a.supersedes, kind=a.kind)
-        else:
-            e = memory.add(p, " ".join(a.text), by=a.by or _caller(None), topic=a.topic, source=a.source,
-                           supersedes=a.supersedes, kind=a.kind)
-            if e.get("snapshot_changed"):
-                try:
-                    e["synced"] = _refresh_memory(p, existing_only=True)
-                except Exception as err:  # noqa: BLE001 — the journal write already succeeded
-                    e["sync_warning"] = (f"The note is saved. A managed copy was not refreshed: {err}. "
-                                         "Run `ccx mem compact` to refresh it.")
-        _out(e)
-    elif a.mem_cmd == "verify":
-        _out(memory.verify(p, a.seq, by=_caller(None)))
-    elif a.mem_cmd == "search":
-        hits = memory.search(p, a.words, all_words=a.all_words, limit=a.limit or None)
+    return _MEM[a.mem_cmd](p, a) or 0
+
+
+def _mem_add(p, a) -> None:
+    if a.project:
         from .. import project
-        out = {"hits": hits}
-        try:
-            memory.mark_used(p, [h["seq"] for h in hits if h.get("seq")], by=_caller(None),
-                             project=(project.find_root() or Path.cwd()).name, via="search")
-        except memory.Busy as e:        # #1526: the hits are still the answer; only their use count is missing
-            out["use_not_recorded"] = str(e)
-        _out(out)
-    elif a.mem_cmd == "stale":
-        _out({"stale": memory.stale(p), "unused": memory.unused(p),
-              "next": "check each: `ccx mem verify N`, or replace: `ccx mem add \"...\" --supersedes N`; notes "
-                      f"nobody used for {memory.UNUSED_DAYS} days are listed under \"unused\"; `ccx mem compact` keeps "
-                      "them like the rest; if one is no longer true, replace it with `ccx mem add \"...\" --supersedes N`"})
-    elif a.mem_cmd == "delta":
-        from ..hookbudget import check, hints, part, plan, saved
-        from ..lang import say
-        check()
-        if os.environ.get("CCX_ROLE") == "subagent":
-            return 0          # sub-agents get the notes their task is about in the brief (I6), not memory deltas
-        if a.as_ in start_notices():              # #610: a tool that cannot lead shows only what continues the work
-            from .. import start_notice, takeover
-            plan(*start_notice.PARTS)
-            try:                                  # stdin read as for the other hooks: a tool may keep it open
-                data = start_notice.hook_input(takeover._hook_input())
-                out = start_notice.render(a.as_, start_notice.text(p, a.as_, data, a.peek))  # saved, then marked
-            except Exception as e:  # noqa: BLE001 — never break session start; its hook is fail-open anyway
-                hooktimeout.note(e, "start notice")
-                out = saved()                         # #1555: a handoff in it is marked as shown already
-            if out:
-                print(out)
-            return 0
-        from ..lead_slim import minimal_context_on
-        slim_start = not getattr(a, "full", False) and minimal_context_on(p)
-        plan(*SLIM_PARTS if slim_start else START_PARTS)
-        from .. import now_hook
-        from .. import start_summary as ss    # #1689: counts and upkeep in a small process started right here
-        summary = ss.load(p)
-        busy = not a.peek and not ss.disabled() and ss.busy(p)      # the process is still counting: leave it be
-        late = ss.late(p, summary) if not a.peek and not busy else None   # an earlier one left without writing
-        stale = bool(summary) and not ss.fresh(summary)
-        counting = busy                       # #1746: a process counts again after this start
+        root = project.find_root()
+        if not root:
+            raise ValueError("no project here: run `ccx project init` in the project folder first")
+        e = memory.add(project.ProjectPaths(root), " ".join(a.text), by=a.by or _caller(None), topic=a.topic,
+                       source=a.source, supersedes=a.supersedes, kind=a.kind)
+    else:
+        e = memory.add(p, " ".join(a.text), by=a.by or _caller(None), topic=a.topic, source=a.source,
+                       supersedes=a.supersedes, kind=a.kind)
+        if e.get("snapshot_changed"):
+            try:
+                e["synced"] = _refresh_memory(p, existing_only=True)
+            except Exception as err:  # noqa: BLE001 — the journal write already succeeded
+                e["sync_warning"] = (f"The note is saved. A managed copy was not refreshed: {err}. "
+                                     "Run `ccx mem compact` to refresh it.")
+    _out(e)
+
+
+def _mem_verify(p, a) -> None:
+    _out(memory.verify(p, a.seq, by=_caller(None)))
+
+
+def _mem_search(p, a) -> None:
+    hits = memory.search(p, a.words, all_words=a.all_words, limit=a.limit or None)
+    from .. import project
+    out = {"hits": hits}
+    try:
+        memory.mark_used(p, [h["seq"] for h in hits if h.get("seq")], by=_caller(None),
+                         project=(project.find_root() or Path.cwd()).name, via="search")
+    except memory.Busy as e:        # #1526: the hits are still the answer; only their use count is missing
+        out["use_not_recorded"] = str(e)
+    _out(out)
+
+
+def _mem_stale(p, a) -> None:
+    _out({"stale": memory.stale(p), "unused": memory.unused(p),
+          "next": "check each: `ccx mem verify N`, or replace: `ccx mem add \"...\" --supersedes N`; notes "
+                  f"nobody used for {memory.UNUSED_DAYS} days are listed under \"unused\"; `ccx mem compact` keeps "
+                  "them like the rest; if one is no longer true, replace it with `ccx mem add \"...\" --supersedes N`"})
+
+
+def _mem_delta(p, a) -> None:
+    """The session-start hook: what a conversation is told when it opens (docs: memory)."""
+    from ..hookbudget import check, plan
+    check()
+    if os.environ.get("CCX_ROLE") == "subagent":
+        return            # sub-agents get the notes their task is about in the brief (I6), not memory deltas
+    if a.as_ in start_notices():              # #610: a tool that cannot lead shows only what continues the work
+        return _notice_start(p, a)
+    from ..lead_slim import minimal_context_on
+    slim = not getattr(a, "full", False) and minimal_context_on(p)
+    plan(*SLIM_PARTS if slim else START_PARTS)
+    (_slim_start if slim else _full_start)(p, a, _Counting(p, a))
+
+
+def _notice_start(p, a) -> None:
+    from .. import start_notice, takeover
+    from ..hookbudget import plan, saved
+    plan(*start_notice.PARTS)
+    try:                                  # stdin read as for the other hooks: a tool may keep it open
+        data = start_notice.hook_input(takeover._hook_input())
+        out = start_notice.render(a.as_, start_notice.text(p, a.as_, data, a.peek))  # saved, then marked
+    except Exception as e:  # noqa: BLE001 — never break session start; its hook is fail-open anyway
+        hooktimeout.note(e, "start notice")
+        out = saved()                         # #1555: a handoff in it is marked as shown already
+    if out:
+        print(out)
+
+
+class _Counting:
+    """#1689: counts and upkeep in a small process started right here, and what this start has to do itself."""
+
+    def __init__(self, p, a):
+        from .. import start_summary as ss
+        self.summary = ss.load(p)
+        self.busy = not a.peek and not ss.disabled() and ss.busy(p)     # the process is still counting: leave it be
+        self.late = ss.late(p, self.summary) if not a.peek and not self.busy else None  # one left without writing
+        self.stale = bool(self.summary) and not ss.fresh(self.summary)
+        self.counting = self.busy             # #1746: a process counts again after this start
         if a.peek:
-            here = True                       # upkeep in this hook, as before #1689 (`maintain` skips it on peek)
-        elif busy:
-            here = False
+            self.here = True                  # upkeep in this hook, as before #1689 (`maintain` skips it on peek)
+        elif self.busy:
+            self.here = False
         else:                                 # late: the upkeep here, the process only counts
             # a summary over 6 h old is the first start after a long break, the coldest disk: the upkeep stays in
             # the process, which counts again after it anyway (#1760 review)
-            here = late is not None
-            started = ss.schedule(p, counts_only=here, s=summary)
-            here = not started or here
+            self.here = self.late is not None
+            started = ss.schedule(p, counts_only=self.here, s=self.summary)
+            self.here = not started or self.here
             # no process for a summary seconds old, and one an earlier start began left without writing (#1746)
-            counting = started and late is None and not ss.recent(summary)
-        if slim_start:
-            from ..relay_hint import pending_line
-            from ..start_notice import carry_on
-            from ..sync import minimal_memory_block
-            from .. import project, takeover
-            slim = [minimal_memory_block() if p.snapshot_external else ""]
-            hints(slim, a.as_)
-            _done_for_the_person(p, a, slim, hints)
-            hook = now_hook.start_input(p)
-            hin = takeover._hook_input() if hook is None else hook
-            git: list = []                         # one process, for the project's folder and the relay's
+            self.counting = started and self.late is None and not ss.recent(self.summary)
 
-            def slim_root():
-                git.append(project.git_dirs())
-                return project.find_root(git=git[0])
-            carry_on(p, a.as_, Path.cwd(), slim, lambda now, then=None: hints(now, a.as_, on_saved=then), peek=a.peek,
-                     root=slim_root, hook=lambda: hin,
-                     # named again after a resume or compact: only a new conversation uses up the one time it is said
-                     handoff=lambda at, me, mark: project.handoff_line(at, me, mark and not takeover.continues(hin)),
-                     relay=lambda: pending_line(Path.cwd(), a.as_, p, git=git[0]))
-            if not a.peek:
-                from ..startup_maintenance import maintain
-                maintain(p, upkeep_here=here)
-            part("ccx now card")
-            if hook is not None:
-                now_hook.append(slim, p, a.as_, hook, start=True, slim=True, peek=a.peek)
-            if any(slim):
-                print(hook_text("\n\n".join(x for x in slim if x), a.as_))
-            return 0          # don't consume cursors or mark unseen context as read
-        from .. import project
-        git = project.git_dirs()                   # #1678: one git process for the whole start, passed down
-        root = project.find_root(git=git)
+    def upkeep(self, p, a) -> None:
+        if not a.peek:
+            from ..startup_maintenance import maintain
+            maintain(p, upkeep_here=self.here)
+
+
+def _slim_start(p, a, count: _Counting) -> None:
+    from .. import now_hook, project, takeover
+    from ..hookbudget import hints, part
+    from ..relay_hint import pending_line
+    from ..start_notice import carry_on
+    from ..sync import minimal_memory_block
+    slim = [minimal_memory_block() if p.snapshot_external else ""]
+    hints(slim, a.as_)
+    _done_for_the_person(p, a, slim, hints)
+    hook = now_hook.start_input(p)
+    hin = takeover._hook_input() if hook is None else hook
+    git: list = []                         # one process, for the project's folder and the relay's
+
+    def slim_root():
+        git.append(project.git_dirs())
+        return project.find_root(git=git[0])
+    carry_on(p, a.as_, Path.cwd(), slim, lambda now, then=None: hints(now, a.as_, on_saved=then), peek=a.peek,
+             root=slim_root, hook=lambda: hin,
+             # named again after a resume or compact: only a new conversation uses up the one time it is said
+             handoff=lambda at, me, mark: project.handoff_line(at, me, mark and not takeover.continues(hin)),
+             relay=lambda: pending_line(Path.cwd(), a.as_, p, git=git[0]))
+    count.upkeep(p, a)
+    part("ccx now card")
+    if hook is not None:
+        now_hook.append(slim, p, a.as_, hook, start=True, slim=True, peek=a.peek)
+    if any(slim):                          # cursors are not consumed, unseen context is not marked as read
+        print(hook_text("\n\n".join(x for x in slim if x), a.as_))
+
+
+def _full_start(p, a, count: _Counting) -> None:
+    from .. import now_hook, project
+    from ..hookbudget import hints, part
+    git = project.git_dirs()                   # #1678: one git process for the whole start, passed down
+    start = _FullStart(p, a, count, git, project.find_root(git=git))
+    start.notes()
+    start.old_notes()
+    start.suggestions()
+    hook = now_hook.start_input(p)             # None: the card is off, and the input is read only when needed
+    start.carry_on(hook)
+    part("unfinished tasks")
+    start.parts.append(_unfinished_tasks(git))
+    hints(start.parts, a.as_)
+    start.queue()
+    start.step("waiting items", start.waiting)
+    start.step("project catalog", start.projects)
+    start.step("presets", start.presets)
+    start.step("new models", start.new_models)
+    start.step("self-check of the AI tools", start.self_check)
+    start.summary()
+    count.upkeep(p, a)
+    part("ccx now card")
+    if hook is not None:
+        now_hook.append(start.parts, p, a.as_, hook, start=True, peek=a.peek)
+    out = "\n\n".join(x for x in start.parts if x)
+    hints(start.parts, a.as_)
+    if out:
+        print(hook_text(out, a.as_))
+
+
+class _FullStart:
+    """What a full session start says, one part after another; each is saved as soon as it is there (hookbudget)."""
+
+    def __init__(self, p, a, count: _Counting, git, root):
+        self.p, self.a, self.count, self.git, self.root = p, a, count, git, root
+        self.parts: list = []
+        self.later: list = []                  # marks notes as seen, run only once their text is saved (#2016)
+        self.counted_here: list[str] = []      # #1689: the numbers this start counted itself (said in `summary`)
+        self.cfg = None
+
+    def save(self, on_saved=None) -> None:
+        from ..hookbudget import hints
+        hints(self.parts, self.a.as_, on_saved)
+
+    def step(self, name: str, work) -> None:
+        from ..hookbudget import part
+        try:
+            self.save()
+            part(name)
+            work()
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, name)
+
+    def config(self) -> dict:
+        from ..config import load_config
+        self.cfg = self.cfg or load_config(self.p)
+        return self.cfg
+
+    def notes(self) -> None:
+        from ..hookbudget import hints, part
+        from ..lang import say
+        p, a, parts = self.p, self.a, self.parts
+        name = (self.root or Path.cwd()).name
         shown: list[int] = []
         me = _lead_as(a.as_)
         by_kind = memory.by_kind_on(p)          # L2: off by default; decided by measurement (H11 voided)
-        later: list = []                        # marks notes as seen, run only once their text is saved (#2016)
         part("shared memory notes")
         try:
-            new = memory.delta(p, me, advance=not a.peek, later=later)
+            new = memory.delta(p, me, advance=not a.peek, later=self.later)
         except memory.Busy as e:        # #1526: cursor not moved, so these notes come at a later start
             hooktimeout.busy("shared memory notes", e)
             new, skipped = [], say("hint_mem_busy", p)
         else:
             skipped = ""
-        parts = [skipped, memory.format_delta(new, project=(root or Path.cwd()).name, shown=shown,
-                                           kinds=memory.START_KINDS if by_kind else None)]
-        hints(parts, a.as_, on_saved=lambda: memory.mark_seen(later))
+        parts += [skipped, memory.format_delta(new, project=name, shown=shown,
+                                               kinds=memory.START_KINDS if by_kind else None)]
+        self.save(lambda: memory.mark_seen(self.later))
         _done_for_the_person(p, a, parts, hints)      # early: a start that runs out of time has said it
         part("this project's block")
         if memory.start_scene_on(p):            # L3: optional, this project's scene block only
-            parts.append(memory.scene_block(p, (root or Path.cwd()).name))
-            hints(parts, a.as_)
+            parts.append(memory.scene_block(p, name))
+            self.save()
         if not a.peek:
             try:
-                memory.mark_used(p, shown, by=me, project=(root or Path.cwd()).name, via="start")
+                memory.mark_used(p, shown, by=me, project=name, via="start")
             except memory.Busy as e:    # #1526: the notes were shown; only their use count is missing
                 hooktimeout.busy("memory use marks", e)
+
+    def old_notes(self) -> None:
+        from ..hookbudget import check, part
+        from ..lang import say
         part("old notes to check")
         check()
-        old = memory.stale(p)
+        old = memory.stale(self.p)
         if old:
-            from ..lang import say
-            parts.append(say("hint_mem_stale", p, n=len(old), days=memory.STALE_DAYS))
-        hints(parts, a.as_)
+            self.parts.append(say("hint_mem_stale", self.p, n=len(old), days=memory.STALE_DAYS))
+        self.save()
+
+    def suggestions(self) -> None:
+        from ..hookbudget import part
         part("memory suggestions")
         try:                           # H5: suggested notes wait for the person's yes or no
             from .. import memsuggest
             from ..lang import say
-            sug = memsuggest.ranked(p)
+            sug = memsuggest.ranked(self.p)
             if sug:                    # only the first few: the rules sift, the person judges (2026-10-25)
                 top = sug[:memsuggest.SHOW]
-                parts.append(say("hint_mem_suggest", p, n=len(sug), k=len(top),
-                                 items="\n".join(f"- #{i['id']} ({i['kind']}): {i['text']}" for i in top)))
+                self.parts.append(say("hint_mem_suggest", self.p, n=len(sug), k=len(top),
+                                      items="\n".join(f"- #{i['id']} ({i['kind']}): {i['text']}" for i in top)))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "memory suggestions")
-        hints(parts, a.as_)
-        from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
-        hook = now_hook.start_input(p)             # None: the card is off, and the input is read only when needed
+        self.save()
+
+    def carry_on(self, hook) -> None:
+        """What goes on from before. #1201: the other tool stopped mid-task in this folder."""
+        from .. import project, takeover
+        from ..hookbudget import hints
+        from ..lang import say
+        from ..relay_hint import pending_line      # #523: an unfinished relay packet waits (relay.enabled only)
+        from ..start_notice import carry_on
+        p, a, root = self.p, self.a, self.root
         hook_in: dict = {} if hook is None else {"in": hook}      # stdin can be read only once
 
         def hook_input() -> dict:
@@ -643,209 +743,214 @@ def cmd_mem(a) -> int:
 
         def project_notes() -> str:
             try:
-                return project.delta_text(root, a.as_, advance=not a.peek, later=later)
+                return project.delta_text(root, a.as_, advance=not a.peek, later=self.later)
             except memory.Busy as e:    # #1526: cursor not moved, so these lines come at a later start
                 hooktimeout.busy("project notes", e)
                 return say("hint_project_busy", p)
-        from ..relay_hint import pending_line      # #523: an unfinished relay packet waits (relay.enabled only)
-        from ..start_notice import carry_on
-        carry_on(p, a.as_, Path.cwd(), parts, lambda now, then=None: hints(now, a.as_, on_saved=then), peek=a.peek,
-                 root=lambda: root, hook=hook_input, relay=lambda: pending_line(Path.cwd(), a.as_, p, git=git),
+        carry_on(p, a.as_, Path.cwd(), self.parts, lambda now, then=None: hints(now, a.as_, on_saved=then),
+                 peek=a.peek, root=lambda: root, hook=hook_input,
+                 relay=lambda: pending_line(Path.cwd(), a.as_, p, git=self.git),
                  handoff=lambda at, me, mark: project.pending_handoff(at, me, advance=mark, defer=True,
                                                                       own=new_conversation),
-                 then=project_notes if root else None, then_saved=lambda: memory.mark_seen(later))
-        part("unfinished tasks")
-        parts.append(_unfinished_tasks(git))
-        hints(parts, a.as_)
+                 then=project_notes if root else None, then_saved=lambda: memory.mark_seen(self.later))
+
+    def queue(self) -> None:
+        from ..hookbudget import part
         part("work queue")
-        if root:
+        if self.root:
             try:
                 from .. import queue as wq
-                parts.append(wq.unfinished_line(root))
+                self.parts.append(wq.unfinished_line(self.root))
             except Exception as e:  # noqa: BLE001 — never break session start
                 hooktimeout.note(e, "work queue")
-        counted_here: list[str] = []   # #1689: the numbers this start counted itself (said below, when it matters)
-        try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
-            hints(parts, a.as_)
-            part("waiting items")
-            from ..lang import say
-            from ..waitcount import START_SHARE_S, waiting_count
-            t0 = time.time()
-            # the cache while the ledger did not change and it is young, else now; with a process counting after
-            # this start, counting now gets its share of the 2 s, past which the last count is shown (#1746)
-            n, at = waiting_count(p, share=START_SHARE_S if counting else None)
-            if at >= t0:
-                counted_here.append("hint_summary_waiting")
-            if n:
-                parts.append(say("hint_waiting", p, n=n, at=ss.clock(at)))
-        except Exception as e:  # noqa: BLE001 — never break session start
-            hooktimeout.note(e, "waiting items")
-        try:                           # the project catalog: a project named without a path -> `ccx where`
-            hints(parts, a.as_)
-            part("project catalog")
-            from ..lang import say
-            t0 = time.time()
-            n, at = ss.projects_count(p, summary)
-            if at >= t0:
-                counted_here.append("hint_summary_projects")
-            if n:
-                parts.append(say("hint_projects", p, n=n, at=ss.clock(at)))
-        except Exception as e:  # noqa: BLE001 — never break session start
-            hooktimeout.note(e, "project catalog")
-        cfg = None
-        try:                           # #1269: lineups the person set up -> "照我的阵容做" finds them
-            hints(parts, a.as_)
-            part("presets")
-            from .. import pipeline
-            from ..config import load_config
-            from ..lang import say
-            from ..plan import routing_mode
-            cfg = load_config(p)
-            mine = pipeline.own_presets(cfg) if routing_mode(cfg) != "off" else []   # off: `ccx way` refuses
-            if mine:
-                shown = [n for n in mine if PRESET_NAME.fullmatch(n)][:PRESETS_SHOWN]   # names go into the prompt
-                more = len(mine) - len(shown)
-                names = ", ".join(shown) + (say("hint_presets_more", p, n=more) if more else "")
-                parts.append(say("hint_presets", p, names=names))
-        except Exception as e:  # noqa: BLE001 — never break session start
-            hooktimeout.note(e, "presets")
-        try:                           # routing.find_models: a model that turned up in a tool's own list, said once
-            hints(parts, a.as_)
-            part("new models")
-            from .. import newmodels
-            from ..config import load_config
-            from ..lang import say
-            new = newmodels.to_tell(p, cfg or load_config(p))
-            if new:
-                more = say("hint_presets_more", p, n=len(new) - PRESETS_SHOWN) if len(new) > PRESETS_SHOWN else ""
-                parts.append(say("hint_new_models", p, models=", ".join(new[:PRESETS_SHOWN]) + more))
-                hints(parts, a.as_)
-                if not a.peek:
-                    newmodels.told(p)     # only once it is in the saved output
-        except Exception as e:  # noqa: BLE001 — never break session start
-            hooktimeout.note(e, "new models")
-        try:                           # routing.self_check: a tool that ccx can no longer work with, said once
-            hints(parts, a.as_)
-            part("self-check of the AI tools")
-            from .. import agents
-            from ..config import load_config
-            from ..lang import say
-            bad = []
-            if agents.self_check_on(cfg := cfg or load_config(p)):
-                from .. import selfcheck
-                bad = selfcheck.to_tell(p, cfg)
-            if bad:
-                parts.append(say("hint_cli_broken", p, tools="; ".join(bad)))
-                hints(parts, a.as_)
-                if not a.peek:
-                    selfcheck.told(p)
-        except Exception as e:  # noqa: BLE001 — never break session start
-            hooktimeout.note(e, "self-check of the AI tools")
-        hints(parts, a.as_)
+
+    def waiting(self) -> None:
+        """Delegated work that waits for the person: point at `ccx ui` (G1)."""
+        from ..lang import say
+        from ..start_summary import clock
+        from ..waitcount import START_SHARE_S, waiting_count
+        t0 = time.time()
+        # the cache while the ledger did not change and it is young, else now; with a process counting after
+        # this start, counting now gets its share of the 2 s, past which the last count is shown (#1746)
+        n, at = waiting_count(self.p, share=START_SHARE_S if self.count.counting else None)
+        if at >= t0:
+            self.counted_here.append("hint_summary_waiting")
+        if n:
+            self.parts.append(say("hint_waiting", self.p, n=n, at=clock(at)))
+
+    def projects(self) -> None:
+        """The project catalog: a project named without a path -> `ccx where`."""
+        from .. import start_summary as ss
+        from ..lang import say
+        t0 = time.time()
+        n, at = ss.projects_count(self.p, self.count.summary)
+        if at >= t0:
+            self.counted_here.append("hint_summary_projects")
+        if n:
+            self.parts.append(say("hint_projects", self.p, n=n, at=ss.clock(at)))
+
+    def presets(self) -> None:
+        """#1269: lineups the person set up -> "照我的阵容做" finds them."""
+        from .. import pipeline
+        from ..lang import say
+        from ..plan import routing_mode
+        cfg = self.config()
+        mine = pipeline.own_presets(cfg) if routing_mode(cfg) != "off" else []   # off: `ccx way` refuses
+        if mine:
+            shown = [n for n in mine if PRESET_NAME.fullmatch(n)][:PRESETS_SHOWN]   # names go into the prompt
+            more = len(mine) - len(shown)
+            names = ", ".join(shown) + (say("hint_presets_more", self.p, n=more) if more else "")
+            self.parts.append(say("hint_presets", self.p, names=names))
+
+    def new_models(self) -> None:
+        """routing.find_models: a model that turned up in a tool's own list, said once."""
+        from .. import newmodels
+        from ..lang import say
+        new = newmodels.to_tell(self.p, self.config())
+        if new:
+            more = say("hint_presets_more", self.p, n=len(new) - PRESETS_SHOWN) if len(new) > PRESETS_SHOWN else ""
+            self.parts.append(say("hint_new_models", self.p, models=", ".join(new[:PRESETS_SHOWN]) + more))
+            self.save()
+            if not self.a.peek:
+                newmodels.told(self.p)     # only once it is in the saved output
+
+    def self_check(self) -> None:
+        """routing.self_check: a tool that ccx can no longer work with, said once."""
+        from .. import agents
+        from ..lang import say
+        if not agents.self_check_on(self.config()):
+            return
+        from .. import selfcheck
+        if bad := selfcheck.to_tell(self.p, self.config()):
+            self.parts.append(say("hint_cli_broken", self.p, tools="; ".join(bad)))
+            self.save()
+            if not self.a.peek:
+                selfcheck.told(self.p)
+
+    def summary(self) -> None:
+        """#1689: one line when the summary could not be used: why, what was counted here."""
+        from .. import start_summary as ss
+        from ..hookbudget import part
+        p, count = self.p, self.count
+        self.save()
         part("start summary")
-        try:                           # #1689: one line when the summary could not be used: why, what was counted here
+        try:
             from ..lang import say
             why = None
-            if late is not None:
-                why = say("hint_summary_late", p, at=ss.clock(late))
-            elif busy:
+            if count.late is not None:
+                why = say("hint_summary_late", p, at=ss.clock(count.late))
+            elif count.busy:
                 since = ss.scheduled_at(p)
                 why = say("hint_summary_busy", p, at=ss.clock(since) if since else "?")
-            elif stale:
-                why = say("hint_summary_old", p, at=ss.clock(summary["at"]))
+            elif count.stale:
+                why = say("hint_summary_old", p, at=ss.clock(count.summary["at"]))
             if why:
-                now = (say("hint_summary_now", p, what=say("hint_summary_sep", p).join(say(k, p) for k in counted_here))
-                       if counted_here else "")
-                parts.append(say("hint_summary", p, why=why, now=now))
+                now = ""
+                if self.counted_here:
+                    what = say("hint_summary_sep", p).join(say(k, p) for k in self.counted_here)
+                    now = say("hint_summary_now", p, what=what)
+                self.parts.append(say("hint_summary", p, why=why, now=now))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "start summary")
-        hints(parts, a.as_)
-        if not a.peek:
-            from ..startup_maintenance import maintain
-            maintain(p, upkeep_here=here)
-        part("ccx now card")
-        if hook is not None:
-            now_hook.append(parts, p, a.as_, hook, start=True, peek=a.peek)
-        out = "\n\n".join(x for x in parts if x)
-        hints(parts, a.as_)
-        if out:
-            print(hook_text(out, a.as_))
-    elif a.mem_cmd == "show":
-        es = memory.live_entries(p, report_bad=True)
-        print(memory.snapshot_for_display(p, es) if p.memory_index.exists() else "(empty)")
-        if es:
-            print("\n# journal (not yet compacted)")
-            for e in es:
-                print(f"- #{e['seq']} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}")
-    elif a.mem_cmd == "suggest":
-        from .. import learn as lrn, ledger, memsuggest, project
-        from ..transcript import find_session
-        root = project.find_root() or lrn.cp_root(Path.cwd())
-        agent = a.from_transcript or _caller(None)
-        from .. import sessions
-        if agent not in sessions.readable():
-            raise ValueError(_whose_session(agent, usage=True))
-        exclude = ledger.run_sessions(ledger.rows(p))
-        f = find_session(agent, Path.cwd(), exclude, a.session) or find_session(agent, root, exclude, a.session)
-        if not f:
-            raise ValueError(f"no {agent} session file found here (give --session ID)")
-        added = memsuggest.from_session(p, agent, f, a.max)
-        _out({"added": added, "pending": len(memsuggest.pending(p)),
-              "next": "each one: `ccx mem accept N` (optionally --text \"...\") or `ccx mem reject N`; nothing is "
-                      "written to shared memory before that"})
-    elif a.mem_cmd == "suggestions":
-        from .. import memsuggest
-        sug = memsuggest.ranked(p)
-        shown = sug if a.all else sug[:memsuggest.SHOW]
-        out = {"pending": shown, "expired": sum(i["status"] == "expired" for i in memsuggest.load(p))}
-        if len(sug) > len(shown):
-            out["more"] = len(sug) - len(shown)
-            out["next"] = "the first ones only (the person's words first); all of them: `ccx mem suggestions --all`"
-        _out(out)
-    elif a.mem_cmd in ("accept", "reject"):
-        from .. import memsuggest
-        text, topic = getattr(a, "text", None), getattr(a, "topic", None)
-        if len(a.id) > 1 and (text is not None or topic is not None):
-            raise ValueError("--text and --topic require exactly one suggestion id; no suggestions were changed")
-        if len(a.id) == 1:
-            _out(memsuggest.decide(p, a.id[0], a.mem_cmd == "accept", text, topic))
-        else:
-            results = []
-            for sid in a.id:
-                try:
-                    results.append(memsuggest.decide(p, sid, a.mem_cmd == "accept"))
-                except (ValueError, memory.Busy) as e:     # #1526 busy: that one is left pending, said here
-                    results.append({"id": sid, "ok": False, "error": str(e)})
-            failed = any("error" in r for r in results)
-            _out({"results": results})
-            return 3 if failed else 0
-    elif a.mem_cmd == "status":
-        _out({"snapshot": str(p.memory_index), "snapshot_seq": memory.snapshot_seq(p),
-              "snapshot_bytes": p.memory_index.stat().st_size if p.memory_index.exists() else 0,
-              "journal_entries": len(memory.entries(p)), "cursors": memory.load_cursors(p)})
-    elif a.mem_cmd == "report":
-        r = memory.use_report(p, a.days)
-        if a.json:
-            _out(r)
-        else:
-            print(memory.format_use_report(r))
-    elif a.mem_cmd == "kinds":
-        es = memory.live_entries(p)
-        counts = {k: 0 for k in memory.KINDS}
+        self.save()
+
+
+def _mem_show(p, a) -> None:
+    es = memory.live_entries(p, report_bad=True)
+    print(memory.snapshot_for_display(p, es) if p.memory_index.exists() else "(empty)")
+    if es:
+        print("\n# journal (not yet compacted)")
         for e in es:
-            counts[memory.kind_of(e)] += 1
-        out = {"counts": counts, "by_kind": memory.by_kind_on(p)}
-        if a.list:                              # `set`: given with --kind; otherwise guessed from topic or words
-            out["notes"] = [{"seq": e["seq"], "kind": memory.kind_of(e), "set": "kind" in e, "text": e["text"][:80]}
-                            for e in es]
-        _out(out)
-    elif a.mem_cmd == "compact" and a.by == "project":
+            print(f"- #{e['seq']} ({e['by']}, {memory.defang(memory.topic_line(e['topic']))}): {e['text']}")
+
+
+def _mem_suggest(p, a) -> None:
+    from .. import learn as lrn, ledger, memsuggest, project
+    from ..transcript import find_session
+    root = project.find_root() or lrn.cp_root(Path.cwd())
+    agent = a.from_transcript or _caller(None)
+    from .. import sessions
+    if agent not in sessions.readable():
+        raise ValueError(_whose_session(agent, usage=True))
+    exclude = ledger.run_sessions(ledger.rows(p))
+    f = find_session(agent, Path.cwd(), exclude, a.session) or find_session(agent, root, exclude, a.session)
+    if not f:
+        raise ValueError(f"no {agent} session file found here (give --session ID)")
+    added = memsuggest.from_session(p, agent, f, a.max)
+    _out({"added": added, "pending": len(memsuggest.pending(p)),
+          "next": "each one: `ccx mem accept N` (optionally --text \"...\") or `ccx mem reject N`; nothing is "
+                  "written to shared memory before that"})
+
+
+def _mem_suggestions(p, a) -> None:
+    from .. import memsuggest
+    sug = memsuggest.ranked(p)
+    shown = sug if a.all else sug[:memsuggest.SHOW]
+    out = {"pending": shown, "expired": sum(i["status"] == "expired" for i in memsuggest.load(p))}
+    if len(sug) > len(shown):
+        out["more"] = len(sug) - len(shown)
+        out["next"] = "the first ones only (the person's words first); all of them: `ccx mem suggestions --all`"
+    _out(out)
+
+
+def _mem_decide(p, a) -> int:
+    from .. import memsuggest
+    text, topic = getattr(a, "text", None), getattr(a, "topic", None)
+    if len(a.id) > 1 and (text is not None or topic is not None):
+        raise ValueError("--text and --topic require exactly one suggestion id; no suggestions were changed")
+    if len(a.id) == 1:
+        _out(memsuggest.decide(p, a.id[0], a.mem_cmd == "accept", text, topic))
+        return 0
+    results = []
+    for sid in a.id:
+        try:
+            results.append(memsuggest.decide(p, sid, a.mem_cmd == "accept"))
+        except (ValueError, memory.Busy) as e:     # #1526 busy: that one is left pending, said here
+            results.append({"id": sid, "ok": False, "error": str(e)})
+    failed = any("error" in r for r in results)
+    _out({"results": results})
+    return 3 if failed else 0
+
+
+def _mem_status(p, a) -> None:
+    _out({"snapshot": str(p.memory_index), "snapshot_seq": memory.snapshot_seq(p),
+          "snapshot_bytes": p.memory_index.stat().st_size if p.memory_index.exists() else 0,
+          "journal_entries": len(memory.entries(p)), "cursors": memory.load_cursors(p)})
+
+
+def _mem_report(p, a) -> None:
+    r = memory.use_report(p, a.days)
+    if a.json:
+        _out(r)
+    else:
+        print(memory.format_use_report(r))
+
+
+def _mem_kinds(p, a) -> None:
+    es = memory.live_entries(p)
+    counts = {k: 0 for k in memory.KINDS}
+    for e in es:
+        counts[memory.kind_of(e)] += 1
+    out = {"counts": counts, "by_kind": memory.by_kind_on(p)}
+    if a.list:                              # `set`: given with --kind; otherwise guessed from topic or words
+        out["notes"] = [{"seq": e["seq"], "kind": memory.kind_of(e), "set": "kind" in e, "text": e["text"][:80]}
+                        for e in es]
+    _out(out)
+
+
+def _mem_compact(p, a) -> None:
+    if a.by == "project":
         _out(memory.compact_by_project(p))
-    elif a.mem_cmd == "compact":
+    else:
         res = memory.compact(p)
         res["synced"] = _refresh_memory(p)
         _out(res)
-    return 0
+
+
+_MEM = {"add": _mem_add, "verify": _mem_verify, "search": _mem_search, "stale": _mem_stale, "delta": _mem_delta,
+        "show": _mem_show, "suggest": _mem_suggest, "suggestions": _mem_suggestions, "accept": _mem_decide,
+        "reject": _mem_decide, "status": _mem_status, "report": _mem_report, "kinds": _mem_kinds,
+        "compact": _mem_compact}
 
 
 def _done_for_the_person(p, a, parts: list, hints) -> None:
