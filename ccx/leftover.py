@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 
-from . import firstchange, holds, howinstalled, ledger, projects, runners, stop
+from . import archive, firstchange, holds, howinstalled, ledger, projects, runners, stop
 from .config import Paths, claude_home, codex_home, hub_named, no_hub, user_config, user_config_file
 from .gitpaths import PROJECT_NOTE, SIBLING_WORKTREE_DIR, is_link_or_reparse
 from .printed import branch_run
@@ -29,7 +29,7 @@ def left(p: Paths, checked: bool = True) -> list[str]:
     """One line each. `checked`: ccx's own look at the AI tools is not at work. Never raises: what was removed is removed,
     whatever is wrong with the rest."""
     lines = [] if checked else ["ccx still looks whether your AI tools work with it. Wait some minutes before you delete anything named below"]
-    for part in (lambda: _at_work(p), lambda: _hub(p), _settings, lambda: _projects(p), _program):
+    for part in (lambda: _at_work(p), _conversations, _dsh, lambda: _hub(p), _settings, lambda: _projects(p), _program):
         try:
             lines += part()
         except Exception as e:                      # also a damaged record with a list where a name should be
@@ -46,6 +46,29 @@ def _at_work(p: Paths) -> Iterator[str]:
     if lists := stop.queue_runners(p):
         yield (f"lists (`ccx q`) at work now: {', '.join(f'{x} in {at}' for x, at in lists.items())}. Let them end, or `ccx stop` with that "
                "name, before you delete anything named below")
+
+
+def _conversations() -> Iterator[str]:
+    """Before the hub: `ccx archive --restore` needs its record."""
+    at, live = archive.shelf(), claude_home() / "projects"
+    if (there := _names(at)) is None:
+        yield f"{at}: conversations of jobs Claude Code did, which ccx moved out of its list; it cannot be looked at now"
+    elif there:
+        n = len(list(at.glob("*/*.jsonl")))
+        yield (f"{at}: {n} conversation{'' if n == 1 else 's'} of jobs Claude Code did, which ccx moved out of its list. To have one back, `ccx archive "
+               f"--restore` with the name of its job, before you delete the hub or the program; later, move its file by hand into the folder "
+               f"of the same name in {live}. Delete {at} if you want none of them")
+    if old := archive.kept_originals():
+        yield f"copies of such conversations as they were before ccx moved them; delete them if you want none: {_all(set(old))}"
+
+
+def _dsh() -> Iterator[str]:
+    copy, waiting = archive.dsh_left()
+    if waiting:
+        yield (f"{waiting}: which conversations the DeepSeek app should hide or show again; ccx could not write it while the app was open. Delete it, "
+               "or quit the app (also in the tray) and run `ccx uninstall --apply` again: that writes it")
+    if copy:
+        yield f"{copy}: the DeepSeek app's own file as it was before ccx last changed its list of hidden conversations. Delete it once the app is as you want it"
 
 
 def _names(folder: Path) -> list[str] | None:
@@ -118,7 +141,7 @@ def _in_one_command(hub: Path, pointer: Path | None) -> Iterator[str]:
     if safe:
         yield (f"{'both' if pointer else 'that folder'} in one command{', in PowerShell' if sys.platform == 'win32' else ''}, once you want none of "
                f"your records, the shared memory, ccx's settings and its list of MCP servers (they cannot be brought back; close `ccx ui` "
-               f"first): {line}")
+               f"and your conversations with the AI tools first): {line}")
 
 
 def _shared(p: Paths, hub: Path) -> bool:
@@ -131,10 +154,11 @@ def _shared(p: Paths, hub: Path) -> bool:
 
 
 def _own(hub: Path) -> set[Path]:
-    """Skills, modules and programs of the person's own in the hub."""
+    """Skills, modules, programs and notes of the person's own in the hub."""
     aside, here = hub / "ccx" / "skill-backups", hub.resolve() / "skills"
     return ({x for x in (aside, hub / "modules", *([hub / "skills"] if _names(here) is None else [])) if _names(x) != []}
             | {hub / "mcp" / x for x in _names(hub / "mcp") or () if not x.startswith("servers.json")}
+            | {hub / "memory" / x for x in _names(hub / "memory") or () if not x.startswith(("MEMORY.md", "journal", "scenes.md"))}
             | {hub / "skills" / x for x in _names(here) or () if (here / x).resolve() == here / x})      # no link
 
 

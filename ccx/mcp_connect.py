@@ -206,6 +206,19 @@ def _extra(raw: dict) -> list[str]:
     return sorted(set(raw) - {"command", "args", "env", "type", "disabled", "enabled"})
 
 
+def _not_from_ccx(e: Entry, noted: dict) -> list[str]:
+    """What an entry says that ccx may not have put there; nothing when it is word for word what ccx noted."""
+    o = e.options
+    if synced.mark(["mcp", e.raw]) in noted:
+        return []
+    return [*_extra(e.raw), *sorted(set(e.raw.get("env") or {}) - {"CCX_HUB"}), *(["--tasks"] if o.tasks else []),
+            *(["--rules-ok"] if o.rules_ok else []), *(["--write"] if o.write else []),
+            *([f"--wait-limit {o.wait_limit}"] if o.wait_limit not in (None, LONG_WAIT, SHORT_WAIT) else []),
+            *([f"--max-usd {o.max_usd:g}"] if o.max_usd is not None else []), *(f"--check {name}={command}" for name, command in o.check),
+            *([f"the program {e.raw.get('command')}"] if e.raw.get("command") != sys.executable else []),
+            *(["that it is switched off"] if _off(e.raw) else [])]
+
+
 def _run(agent: str, args: list[str], cwd: Path, name: str) -> None:
     """Its own command, on the server `name`. Codex takes the person's comments above an entry along with it: put back."""
     f = clients()[agent].file()
@@ -341,7 +354,7 @@ class Changes(Plan):
 def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, apply: bool = False) -> Plan:
     """Take ccx's own entries out: of one project, or of all when `project` is None. The hub's records stay. One that a
     tool does not let go of is a warning: the others, and what `ccx uninstall` does after this, go on."""
-    plan, known = Changes(apply=apply), clients()
+    plan, known, noted = Changes(apply=apply), clients(), synced.record(p)[0]["parts"]
     for agent in _known(only):
         client, label = known[agent], agents.get(agent).display()
         try:
@@ -361,10 +374,8 @@ def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, app
                                   f"{e.name} of it; the entry stays in {client.file()}. It does nothing while the folder is "
                                   "gone; if it is on a drive that comes back, connect the drive and run this again")
             else:
-                extra = [*_extra(e.raw), *sorted(set(e.raw.get("env") or {}) - {"CCX_HUB"}), *(["--tasks"] if e.options.tasks else []),
-                         *(["--rules-ok"] if e.options.rules_ok else []), *(["that it is switched off"] if _off(e.raw) else [])]
-                if extra:
-                    plan.notes.append(f"{label}: what was added by hand to the MCP server {e.name}{where} goes with it: {', '.join(extra)}")
+                if extra := _not_from_ccx(e, noted):
+                    plan.notes.append(f"{label}: what you may have added or changed by hand in the MCP server {e.name}{where} goes with it: {', '.join(extra)}")
                 try:
                     plan.do(f"{label}: remove the MCP server {e.name}{where} from {client.file()}",
                             lambda agent=agent, client=client, e=e: _run(agent, client.remove(e.name), e.folder or Path.cwd(), e.name))

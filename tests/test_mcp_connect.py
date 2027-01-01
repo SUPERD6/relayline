@@ -142,6 +142,25 @@ def test_uninstall_takes_the_connections_out_too(home):
     assert "nothing to remove" in home.ccx("uninstall")
 
 
+@pytest.mark.parametrize("edit", ("none", "--wait-limit 300", "--max-usd 7", "--check tests=pytest -q", "the program my-python"))
+def test_uninstall_names_what_was_changed_by_hand(home, edit):
+    """In the file of Claude Code, which ccx makes no copies of."""
+    home.ccx("mcp", "add", "--only", "claude", "--apply")
+    f = home.tmp / "claude" / ".claude.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    entry = next(iter(data["projects"].values()))["mcpServers"]["ccx"]
+    option, _, value = edit.partition(" ")
+    if option in entry["args"]:
+        entry["args"][entry["args"].index(option) + 1] = value
+    elif option == "the":
+        entry["command"] = "my-python"
+    elif value:
+        entry["args"] += [option, value]
+    f.write_text(json.dumps(data), encoding="utf-8")
+    out = home.ccx("uninstall")
+    assert ("goes with it" in out) is (edit != "none") and (edit == "none" or f"goes with it: {edit}\n" in out), out
+
+
 def test_status_tells_a_broken_connection(home):
     home.ccx("mcp", "add", "--only", "codex", "--apply")
     f = home.tmp / "codex" / "config.toml"

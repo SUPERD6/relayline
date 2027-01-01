@@ -316,15 +316,25 @@ def _claude_transcript(sid: str) -> Path | None:
     return claude_session_file(sid, claude_home())
 
 
+def shelf() -> Path:
+    """Where the conversations of Claude Code go that ccx takes out of its list."""
+    return claude_home() / "ccx-archive"
+
+
 def _archive_path(original: Path) -> Path:
-    return claude_home() / "ccx-archive" / original.parent.name / original.name
+    return shelf() / original.parent.name / original.name
+
+
+def kept_originals() -> list[Path]:
+    """What `_retain_transcript` put beside a conversation."""
+    return sorted(f for top in (shelf(), claude_home() / "projects") for f in top.glob("*/*.jsonl.*.bak"))
 
 
 def _left_archived(sid: str) -> list[Path]:
     """The original paths of this session's files in ccx-archive. For a session the journal does not know: an archive
     that was cut off, or could not be recorded, after the move (#1473). The folder there names the project folder."""
     return [claude_home() / "projects" / f.parent.name / f.name
-            for f in sorted((claude_home() / "ccx-archive").glob(f"*/{glob.escape(sid)}.jsonl"))]
+            for f in sorted(shelf().glob(f"*/{glob.escape(sid)}.jsonl"))]
 
 
 def _several(sid: str, left: list[Path]) -> str:
@@ -409,6 +419,13 @@ def _dsh_files() -> tuple[Path, Path]:
     from .agents.dsh import dsh_home
     f = dsh_home() / "storages" / "workspace.json"
     return f, f.with_name(f.name + ".ccx-pending.json")
+
+
+def dsh_left() -> tuple[Path | None, Path | None]:
+    """(the copy of the desktop app's file from before ccx's last change, the changes that wait until the app is closed)."""
+    f, pend = _dsh_files()
+    copy = f.with_name(f.name + ".ccx-backup")
+    return copy if os.path.lexists(copy) else None, pend if os.path.lexists(pend) else None
 
 
 def _dsh_pending(pend: Path) -> dict | None:

@@ -1085,6 +1085,9 @@ def as_they_are(apply: bool) -> tuple[dict[Path, bytes], list[Path]]:
             made += filter(None, [synced.keep(f, raw)])
         except OSError:
             if b"ccx" in raw:                                # else nothing of it is going to change
+                for x in made:                               # nothing is changed then, so nobody needs these
+                    with contextlib.suppress(OSError):
+                        x.unlink()
                 raise
     return found, made
 
@@ -1173,6 +1176,21 @@ def uninstall(p: Paths, apply: bool, before: tuple[dict[Path, bytes], list[Path]
         plan.do("then remove the copies of settings ccx made (`.ccx-backup-` in the name) that say nothing the settings do not say, "
                 "and a file of these that is empty then, if ccx has no copy of one from before it")
     bashname.remove(p, plan)
+    from . import archive
+    if archive.dsh_left()[1]:
+
+        def write():
+            if said := archive.dsh_flush().removeprefix("ok"):
+                plan.warnings.append(f"the DeepSeek app's list: {said}")
+        plan.do("write what waits to be written into the DeepSeek app's list of hidden conversations, unless that app is open", write)
+    at = archive.shelf()
+    if at.is_dir() and not at.is_symlink() and not any(x.is_symlink() or not x.is_dir() for x in at.rglob("*")):
+
+        def drop():
+            with contextlib.suppress(OSError):               # one is in use, or has something in it again
+                for x in [*sorted(at.rglob("*"), reverse=True), at]:
+                    x.rmdir()
+        plan.do(f"remove {at}: the conversations ccx had put there are all back", drop)
     if waitlist.left(p):
         plan.do("remove the Windows alarm for work that goes on by itself", lambda: waitlist.clear(p))
     if not plan.actions:

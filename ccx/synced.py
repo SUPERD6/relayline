@@ -101,7 +101,12 @@ def keep(path: Path, was: bytes) -> Path | None:
             if at.read_bytes() == was:
                 return None
         at, now = path.with_name(path.name + time.strftime(".ccx-backup-%Y%m%d-%H%M%S", time.localtime(now))), now + 1
-    shutil.copy2(path, at)
+    try:
+        shutil.copy2(path, at)
+    except OSError:
+        with contextlib.suppress(OSError):                     # half of one: a full disk
+            at.unlink()
+        raise
     return at
 
 
