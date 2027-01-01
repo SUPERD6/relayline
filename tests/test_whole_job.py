@@ -69,7 +69,7 @@ class Whole(Writes):
         now = self.ccx("now").stdout
         return {"show": (show["headline"], show["ok"]), "assessment": show["assessment"]["review"],
                 "mcp": (mcp["state"], mcp["review"].split(" (")[0]), "page": (page["state"], page["proof"], page["review"], page["mode"]),
-                "now": "Stuck or failed" in now and "review issues" in now, "waits": len(needsyou.waiting_runs(self.p))}
+                "now": "Stuck or failed" in now and "review found problems" in now, "waits": len(needsyou.waiting_runs(self.p))}
 
     # (two wait: ccx lists the run whose review found it, and the fix round that did not get past the review)
     OPEN = {"show": ("REVIEW_ISSUES", False), "assessment": "issues", "mcp": ("review found problems", "issues"),
