@@ -76,7 +76,7 @@ class TestReads(AdapterEnv):
         for key in ("none_ran", "unconfirmed"):
             row = self.row(self.record(check={"cmd": "gradle test", "passed": True, "exit": 0, key: "nothing shows it"}, review={"verdict": "skipped"}))
             self.assertEqual((row["check"], row["proof"]), ("unconfirmed", "own_word"), row)
-            self.assertIn("does not show that a test ran", row["proof_why"])
+            self.assertIn("does not show that its tests passed", row["proof_why"])
 
     # ---- real jobs ----
 
