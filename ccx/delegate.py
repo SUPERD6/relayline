@@ -2544,15 +2544,16 @@ def _used_and_price(at: _Started, back: _ReadBack, oc: Outcome, so: str, session
                     p: Paths) -> tuple:
     """(ccx's own price, Codex's running total, sub-agents that could not be read, a lower bound?) of this attempt alone;
     `oc.usage` and `oc.cost_usd` become its own part, with its sub-agents' in it."""
+    cli = at.cli
     recovered, same_total, partial, first, _ = back
     codex_total = None
     if recovered and recovered[0]:
         blind = []                          # the last look, below, says it: with_children
-    if recovered and at.cli == "codex":
+    if recovered and cli == "codex":
         codex_total = recovered[1]          # already this attempt's own usage; remember the running total
         if codex_total and oc.session_id:
             at.seen[oc.session_id] = codex_total
-    elif at.cli == "codex" and (oc.usage or same_total):
+    elif cli == "codex" and (oc.usage or same_total):
         codex_total = same_total or _codex_total(oc.usage)
         if at.resume_id and at.resume_id in at.seen and not same_total:
             oc.usage = _codex_growth(codex_total, at.seen[at.resume_id])
@@ -2561,7 +2562,7 @@ def _used_and_price(at: _Started, back: _ReadBack, oc: Outcome, so: str, session
             blind = []
             oc.usage = _add_children(oc.usage, oc.session_id, at.t0, at.kids, blind)
     partial = partial or bool(blind and oc.usage)       # what is known counts for the caps, the cost is unknown
-    if (at.prior_total and at.cli == "claude" and oc.usage and oc.cumulative_from and not recovered
+    if (at.prior_total and cli == "claude" and oc.usage and oc.cumulative_from and not recovered
             and oc.session_id == at.resume_id):
         from .agents.claude import claude_growth
         grown = claude_growth(oc.usage, oc.cost_usd, at.prior_total, oc.cumulative_from)
@@ -2573,7 +2574,7 @@ def _used_and_price(at: _Started, back: _ReadBack, oc: Outcome, so: str, session
         partial = partial or any(oc.usage.values()) and not any(oc.own_usage.values())
         oc.usage = oc.own_usage if any(oc.own_usage.values()) else {}
     req_usages = None
-    if at.cli == "claude" and not at.foreign and oc.usage:
+    if cli == "claude" and not at.foreign and oc.usage:
         try:                       # a request over the model's long-prompt threshold is priced higher (#759)
             from . import reqstats
             if req.ephemeral and not req.keep_session:       # no transcript is kept: the stream is all there is
@@ -2584,12 +2585,12 @@ def _used_and_price(at: _Started, back: _ReadBack, oc: Outcome, so: str, session
             req_usages = None
     ae = learn.price_usd(p, at.to, at.model, oc.usage, ts=at.t0, requests=req_usages) if oc.usage else None
     if ae is not None and oc.cumulative_from and not recovered:      # that usage has its own sub-agents' in it
-        ae = livecap.with_own_prices(at.cli, oc.usage, session, at.cli_cwd, at.t0, at.home,
+        ae = livecap.with_own_prices(cli, oc.usage, session, at.cli_cwd, at.t0, at.home,
                                      livecap.pricer(p, at.to, at.model, at.t0), req_usages, ae)
     if recovered and recovered[0]:      # its own sub-agents' too, as a normal end has them (#1734)
         missed: list = []
         oc.usage, extra_usd = livecap.with_children(
-            at.cli, oc.usage, session, at.cwd, at.t0, at.home, at.kids,
+            cli, oc.usage, session, at.cwd, at.t0, at.home, at.kids,
             livecap.pricer(p, at.to, at.model, at.t0), missed)
         blind, partial = missed, partial or bool(missed)
         ae = None if ae is None else ae + extra_usd
