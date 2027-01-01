@@ -294,7 +294,8 @@ def cmd_fresh(a) -> int:
             out["launch"] = "skipped: not in a terminal"
         else:
             _out(out)
-            return subprocess.call(cmd, cwd=root)
+            from ..childenv import FROM_AGY, INBOX
+            return subprocess.call(cmd, cwd=root, env={k: v for k, v in os.environ.items() if k not in (*FROM_AGY, *INBOX)})
     _out(out)
     return 0
 

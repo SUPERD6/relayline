@@ -304,6 +304,11 @@ def _failed_anyway(cmd: str, out: str, err: str) -> str:
     return without_keys(text[found.start("said"):].split("\n", 1)[0]).strip("= ")[:80] if found else ""
 
 
+def hides_a_failure(check: dict) -> bool:
+    """Did this check end well although its report says that a test failed?"""
+    return check.get("passed") is True and check.get("note") == NOTE_FAILED
+
+
 def looked_at(cmd: str, out: str, err: str) -> dict:
     """What the record of a check that passed keeps of the answer: {} when tests ran or it does not say it runs any. `none_ran` or
     `unconfirmed` is why (assessment.not_seen_to_run reads them), `weak` the same for whoever only looks at that."""

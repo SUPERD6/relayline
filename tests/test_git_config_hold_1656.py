@@ -1366,7 +1366,7 @@ class TestWhatCounts(Held):
 class TestAPersonLooked(Held):
     def test_only_a_person_at_a_terminal_lets_it_go(self):
         out, _ = self.go("--review", "off")
-        for kw, code in (({"tty": False}, 3), ({"CLAUDECODE": "1"}, 3), ({"CCX_PARENT_RUN": "r"}, 3),
+        for kw, code in (({"tty": False}, 3), ({"CLAUDECODE": "1"}, 3), ({"ANTIGRAVITY_AGENT": "1"}, 3), ({"CCX_PARENT_RUN": "r"}, 3),
                          ({"CCX_ROLE": "subagent"}, 2)):                 # 2: ccx/onlyperson.py, before `held` itself asks
             rc, said, err = self.person("held", "--ok", **kw)
             self.assertEqual(rc, code, kw)

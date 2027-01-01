@@ -66,6 +66,7 @@ MOVED = "(`.git` leads to another repository)"
 NOT_KEPT = "(ccx could not write down that it stopped here)"
 NOT_READ = "(ccx cannot read what it stopped earlier)"
 KEPT = 50
+_SAID: dict[bytes, bytes] = {}  # what is in a config file -> what git lists of it
 WAITS = (0.1, 0.3, 0.6)         # Windows: while another process writes a file, nobody can open it for a moment (#1840)
 HOOK_BYTES = 4 * 1024 * 1024    # a hook larger than this is known by its size and date
 
@@ -452,6 +453,10 @@ def _read(path: Path, text: bytes | None = None) -> dict[str, list[str]] | None:
             return {}
     except OSError:                                      # in a folder that is closed to us (Python up to 3.13)
         return None
+    if text is None:
+        text = _whole(path)
+    if text is not None and (said := _SAID.get(text)) is not None:
+        return _keys(said)
     # from the top of the drive: inside a repository git reads that one's config first, and stops if it is broken.
     # With the files it includes: a change there counts as much, and only `include.path` would show
     r = subprocess.run([exe_path("git"), "config", "--file", str(path) if text is None else "-",
@@ -460,8 +465,29 @@ def _read(path: Path, text: bytes | None = None) -> dict[str, list[str]] | None:
                        **({"stdin": subprocess.DEVNULL} if text is None else {"input": text}))
     if r.returncode != 0:
         return None
+    if text is not None:
+        if len(_SAID) > 99:                              # `ccx ui` runs for days
+            _SAID.clear()
+        _SAID[text] = r.stdout
+    return _keys(r.stdout)
+
+
+def _whole(path: Path) -> bytes | None:
+    """What is in a file that includes no other: whenever the same is in it git says the same, and is asked once (a job
+    looks some ten times). None for any other, for a large one, and where ccx and git may not find the same file: git
+    runs in another folder, and a link in /proc can lead each program elsewhere. Git reads those itself, every time."""
+    try:
+        if not 0 < path.stat().st_size <= HOOK_BYTES or _way(path)[2]:             # what the system makes up says 0
+            return None
+    except OSError:
+        return None
+    text = _bytes(path)
+    return text if text is not None and b"include" not in text.lower() else None
+
+
+def _keys(listed: bytes) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
-    for item in r.stdout.decode("utf-8", "replace").split("\0"):
+    for item in listed.decode("utf-8", "replace").split("\0"):
         if item:
             key = item.partition("\n")[0]
             out.setdefault(key, []).append(item[len(key):])       # "\n…"; "" for a key without `=`, which means true

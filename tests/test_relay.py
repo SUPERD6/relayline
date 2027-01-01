@@ -652,7 +652,7 @@ class TestRelay(Env):
                 config.write_text(config.read_text(encoding="utf-8") + "[alias]\n\tst = !./run-me\n", encoding="utf-8")
         real = subprocess.Popen
         with patch.dict(os.environ, self.env), patch("ccx.relay.subprocess.Popen", side_effect=lambda argv, **kw: (
-                Planter() if kw.get("stdin") == subprocess.PIPE else real(argv, **kw))):
+                Planter() if kw.get("stdin") == subprocess.PIPE and "config" not in argv else real(argv, **kw))):
             out = continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
         self.assertEqual((out["state"], out["git_held"]), ("git_held", ["alias.st"]), out)
         self.assertNotIn("changes_observed", out)
@@ -675,7 +675,7 @@ class TestRelay(Env):
         real = subprocess.Popen
         with patch.dict(os.environ, self.env), patch("ccx.relay.kill_tree", return_value=True), \
                 patch("ccx.relay.subprocess.Popen", side_effect=lambda argv, **kw: (
-                    Stopped() if kw.get("stdin") == subprocess.PIPE else real(argv, **kw))):
+                    Stopped() if kw.get("stdin") == subprocess.PIPE and "config" not in argv else real(argv, **kw))):
             with self.assertRaises(KeyboardInterrupt):
                 continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
         (saved,) = [json.loads(f.read_text(encoding="utf-8"))
@@ -915,9 +915,9 @@ def test_disabled_sync_does_not_modify_foreign_empty_groups():
 
 RELAY_CALLER = {n: "fake-" + n for n in (
     "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "ZAI_API_KEY", "GEMINI_API_KEY", "GH_TOKEN",
-    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN",
     "MYTOOL_API_KEY")}          # on no list; the suffix rule behind a provider address takes it all the same
-RELAY_INBOX = {"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"}
+RELAY_INBOX = {"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"}
 # the target -> what of RELAY_CALLER it keeps: its own login, and what is on no list
 RELAY_KEEPS = {"claude": {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "MYTOOL_API_KEY"},
                "codex": {"OPENAI_API_KEY", "GH_TOKEN", "MYTOOL_API_KEY"}}

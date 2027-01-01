@@ -276,5 +276,8 @@ ADAPTER = Adapter(
     mcp="ccx.agents.mcp_entries:ANTIGRAVITY",
     long_wait={"timeoutSeconds": 660},      # 180 without it (docs, 2026-12-23)
     services=("https://cloudcode-pa.googleapis.com",),
-    label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; usage reading is #612
+    label="Antigravity CLI (agy)",          # usage reading is #612
+    # set for every command its agent runs, in its sandbox and out of it (1.6.7 on Linux with a stand-in model, 2027-01-01; not
+    # on its pages). Either one is enough. It still cannot lead (can_lead): ccx only knows who typed the command
+    lead_env=("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"), session_env=("ANTIGRAVITY_CONVERSATION_ID",),
 )

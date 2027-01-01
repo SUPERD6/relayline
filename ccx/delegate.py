@@ -39,7 +39,7 @@ from . import (firstchange, folders, handover, happened, jobcost, joblimits, led
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
-from .config import (DELEGATE_AGENTS, MODULES, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
+from .config import (DELEGATE_AGENTS, MODULES, LimitWrong, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
@@ -62,6 +62,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
 from . import check_reach, check_script, coverage
 from .coverage import SELF_CHECKED, on_self_checked
 from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_status, script_in_doubt, unproven
+from . import checkerrors
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
@@ -783,10 +784,8 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
         scrubbed = "provider", before, dict(env)
     env.update(extra or {})
     env = without_launcher_vars(env)
-    for k in ("CCX_LEAD", "DSH_SESSION_ID"):    # who the lead is must not pass for the sub-agent's identity
-        env.pop(k, None)
-    # the lead's Claude Code inbox (ccx/wake.py): a sub-agent holding it could post into the lead's conversation
-    for k in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):
+    # who the lead is, and the way into its conversation: a sub-agent holding that could post there
+    for k in ("CCX_LEAD", "DSH_SESSION_ID", *childenv.FROM_AGY, *childenv.INBOX):
         env.pop(k, None)
     off_names = set((MODULES.get(to) or {}).get("env_off") or ())     # they would undo the permissions ccx starts it with
     env = {k: v for k, v in env.items() if k.upper() not in off_names}
@@ -2377,7 +2376,7 @@ def _fix_round(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                   "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
         _write_record(run_dir, record)
         return record
-    except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy, alongside.Refused) as e:
+    except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy, alongside.Refused, LimitWrong) as e:
         # #1687, today's budget, no space (#1876), or its agent itself is still at work: nothing started, the issues go to the lead
         record["fix_round_not_started"] = str(e)
         _write_record(run_dir, record)
@@ -3432,8 +3431,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 cli, so, session, t0, bool(resume_id), child_env)
         try:                           # how many requests, how big each one's input (ccx/reqstats.py): display only
             from . import reqstats
-            record["attempts"][-1].update(reqstats.fields(reqstats.attempt_inputs(cli, so, oc.session_id or session,
-                                                                                   t0), fresh_session=not resume_id))
+            record["attempts"][-1].update(reqstats.measure(cli, so, oc.session_id or session, t0, not resume_id,
+                                                           inv.cwd or cwd, own_home))
         except Exception:  # noqa: BLE001 — a ruler, never a reason to fail the run
             pass
         if oc.started_at and owed.on(cfg):          # who wrote which part, for a review of the parts (ccx/owed.py)
@@ -3688,12 +3687,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if chk.get("reason"):           # "namecheck": mode fail stood in for the command, which did not run
                     record["attempts"][-1]["check_reason"] = chk["reason"]
                 _write_record(run_dir, record)
-                retry_tail = chk.get("retry_tail", chk["tail"])
+                what, output = checkerrors.said(chk, CHECK_TAIL_CHARS if focused else 400)
                 # #856: the retry shows the check in the spelling the first prompt used (shown_check is req.check unless a
                 # Claude write run on Windows was shown the slash form); Codex and a check that is not req.check keep theirs
                 shown = (shown_check if chk["cmd"] == req.check and (cli == "claude" or shown_check != req.check)
                          else chk["cmd"])
-                summary = f"you said done, but `{shown}` failed (exit {chk['exit']}):\n{retry_tail[-400:]}"
+                summary = f"you said done, but `{shown}` failed (exit {chk['exit']}). {what}:\n{output}"
                 nxt = plan[i + 1]
                 if insensitive_retry and only_baseline(chk):
                     summary = dispatch.sensitivity_prompt(chk)
@@ -3705,15 +3704,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     # [defaults] focused_retry: the same session, told what failed (~2000 characters of the check's
                     # output) and to fix only that; the ladder itself is unchanged (still the next rung)
                     same = (nxt["model"], nxt["effort"]) == (spec["model"], spec["effort"])
-                    prompt = CHECK_RETRY.format(run_id=run_id, cmd=shown, exit=chk["exit"],
-                                                tail=str(retry_tail or "")[-CHECK_TAIL_CHARS:],
+                    prompt = CHECK_RETRY.format(run_id=run_id, cmd=shown, exit=chk["exit"], what=what,
+                                                tail=output,
                                                 model_line=CHECK_RETRY_SAME if same else CHECK_RETRY_STRONGER)
                     record["attempts"][-1]["retry"] = "focused"
                     _write_record(run_dir, record)
                 elif nxt["agent"] == to and session:
                     prompt = ESCALATE.format(run_id=run_id, status="check_failed", summary=summary)
                 else:
-                    prompt, session = anew(oc) + ("\n" + retry_tail if chk.get("new_failures") else ""), None
+                    prompt, session = anew(oc) + ("\n" + chk["retry_tail"] if chk.get("new_failures") else ""), None
                 prompt += still_asked(oc.result)
                 dispatch_phase = "escalation"
                 i += 1
@@ -3953,7 +3952,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
 def focused_retry(cfg: dict) -> bool:
     """[defaults] focused_retry (default false): after ccx's check failed, the next attempt on the same agent gets the
-    failing command and ~2000 characters of its output, and is told to fix only that (prompts.CHECK_RETRY)."""
+    failing command and ~2000 characters of its output (checkerrors.said), and is told to fix only that (prompts.CHECK_RETRY)."""
     v = (cfg.get("defaults") or {}).get("focused_retry", False)
     return v is True or str(v).strip().lower() in ("true", "on", "yes", "1")
 

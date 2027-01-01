@@ -19,7 +19,7 @@ from pathlib import Path
 from .. import (allowlist, alongside, beside, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
                personcheck, pictures, plan_check, prepare, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
+from ..config import DELEGATE_AGENTS, LimitWrong, PROVIDER_AGENTS, TIER_ORDER, job_cap, load_config, paths, provider_of, require_hub, usual_cap
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
@@ -504,10 +504,8 @@ def caps(a, cfg: dict) -> dict:
 
 def max_tokens(a, cfg: dict) -> int | None:
     """#1616: --max-tokens, else [run] max_tokens; 0 = no limit (None). A negative one is an error."""
-    v = a.max_tokens if getattr(a, "max_tokens", None) is not None else (cfg.get("run") or {}).get("max_tokens")
-    if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
-        raise ValueError("--max-tokens / [run] max_tokens must be 0 (no limit) or a positive whole number")
-    return v or None
+    typed = getattr(a, "max_tokens", None)
+    return usual_cap(cfg, "max_tokens") if typed is None else job_cap("max_tokens", typed)
 
 
 def dry_run_flag(a) -> bool:
@@ -2543,7 +2541,7 @@ def cmd_batch(a) -> int:
             return alone(r)
         except NotNow as e:
             return {"label": r.label, **e.row}
-        except (holds.Held, diskroom.NotStarted, NoRungLeft, BranchUnavailable) as e:
+        except (holds.Held, diskroom.NotStarted, NoRungLeft, BranchUnavailable, LimitWrong) as e:
             # #1656: this piece could not start. The others' receipts are still given.
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once

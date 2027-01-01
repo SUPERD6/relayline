@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from . import allowlist, alongside, fence, learn, ledger, owed, pictures, review_seen
+from . import allowlist, alongside, checkerrors, fence, learn, ledger, owed, pictures, review_seen
 from .assessment import KEPT_OUT, files_before, not_seen_to_run, script_in_doubt, scripts_changed, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, beside, changes, cut_note, noted_lines,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
@@ -1065,9 +1065,9 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     if check and not stopped:
         # ccx's own result stands in for running it: the reviewer is given no permission to run tests (r6a)
         ran += " You need not run it yourself."
-        tail = redact_words(str(check.get("tail") or "")).strip()
+        what, tail = checkerrors.said({**check, "retry_tail": None}, CHECK_TAIL_IN_BRIEF, redact_words)
         if tail:
-            ran += f"\nThe end of its output:\n```\n{tail[-CHECK_TAIL_IN_BRIEF:]}\n```"
+            ran += f"\n{what}:\n```\n{tail}\n```"
     shown = diff[:max_chars]
     context = ""
     if cwd:
