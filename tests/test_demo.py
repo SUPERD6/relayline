@@ -925,8 +925,8 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
                         message = messages[name][lang == "zh"]
                         assert message in b.evaluate(f"document.querySelector('{area}').innerText"), (name, page, lang)
                     if name == "unseen":            # it ended well, and that is all that is known: never "passed"
-                        area, words = {"chat": ("#jobTop [data-f=tests]", ("No test was seen to run", "没看到有测试跑过")),
-                                       "workbench": ("#detail", ("no test was seen to run", "没看到有测试跑过")),
+                        area, words = {"chat": ("#jobTop [data-f=tests]", ("Nothing shows that the tests passed", "看不出测试都过了")),
+                                       "workbench": ("#detail", ("nothing shows that the tests passed", "看不出测试都过了")),
                                        "overview": ("#drawer .judge", ("not confirmed", "没核实"))}[page]
                         assert words[lang == "zh"] in b.evaluate(f"document.querySelector('{area}').innerText"), (page, lang)
                     if chat and name == "answer":              # nothing to take: no advice to go back, no exception

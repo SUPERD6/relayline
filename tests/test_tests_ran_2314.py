@@ -71,6 +71,37 @@ def test_what_a_skipped_test_prints_is_not_the_report(tmp_path, stream):
     assert ran(tmp_path, f"{PYTEST} -s -q test_loud.py") == "no"
 
 
+# ---- a test failed, and the command ended with exit code 0 all the same -------------------------------------------------
+FAILS = "def test_bad():\n    assert 1 + 1 == 3\n"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"{PYTEST} -q || echo done", f"{PYTEST} -qq || echo done", f"{PYTEST} || echo done", f"{PYTEST} -q test_bad.py || {PYTEST} -q test_real.py",
+    f"{UNITTEST} case_bad || echo done",
+    *([] if sys.platform == "win32" else [f"{PYTEST} -q | tail -5", f"{PYTEST} -qq 2>&1 | tail -3", f"{PYTEST} -q; echo done", f"{PYTEST} -q || true",
+                                          f"{PYTEST} -q | tee out.txt"])])
+def test_a_failed_test_is_no_pass_whatever_the_exit_code(tmp_path, monkeypatch, cmd):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    for name, text in (("test_real.py", REAL), ("test_bad.py", FAILS), ("case_bad.py", CASE.replace("pass", "self.fail()")), ("pytest.ini", "[pytest]\n")):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert ran(tmp_path, cmd) == "unknown"
+    check = run_check(cmd, tmp_path)
+    assert check["unconfirmed"].startswith("its report says that a test failed (") and check["note"] == testsran.NOTE_FAILED
+
+
+def test_a_failure_that_is_expected_or_only_talked_about_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_x.py").write_text(
+        "import pytest\n\n\n@pytest.mark.xfail\ndef test_known():\n    assert False\n\n\ndef test_talks():\n"
+        "    print('\\n1 failed in 0.01s\\nFAILED a.py::b - no\\n  1 failing')\n", encoding="utf-8")
+    assert ran(tmp_path, f"{PYTEST} -q") == ran(tmp_path, f"{PYTEST} -s -q") == ran(tmp_path, f"{PYTEST} -qq") == "yes"
+    for cmd, said in (("! pytest -q", "1 failed in 0.1s\n"), ("! pytest -q | tail -5", "1 failed in 0.1s\n"), ("python check.py", "1 failed login, 2 failed jobs\n"),
+                      ("npm test", "retry: 1 failed request\n  3 passing (2ms)\n"), ("pytest -q", "ERROR app.py: 3 lost\n3 passed in 0.1s\n"),
+                      ("make test", "ERROR app.py: 3 lost\n3 passed in 0.1s\n")):
+        assert not testsran.looked_at(cmd, said, ""), cmd
+
+
 # ---- which commands say that they run tests --------------------------------------------------------------------------
 @pytest.mark.parametrize("cmd", [
     "pytest", "uv run pytest", "timeout 60 pytest", "coverage run -m pytest", "py -3.12 -m unittest", "bash -lc 'cd x && pytest -q'",
@@ -111,11 +142,12 @@ def test_a_line_that_only_looks_like_a_report_is_none():
     assert testsran.answer("python -m unittest", "1 passed in 0.1s\n", "Ran 0 tests in 0.0s\n\nOK\n").ran == "no"
 
 
-@pytest.mark.parametrize("line", ["." * 100_000, "." * 900, "a:" * 450, "a > " * 220, "x::" + "a PASSED " * 100, "3 passed, " * 90, '{"Action":"pass"' * 50])
+@pytest.mark.parametrize("line", ["." * 100_000, "." * 900, "a:" * 450, "xX" * 450, "1 failed, " * 90, "FAILED " * 140, "Executed 1 of 1 " * 60, "a > " * 220, "x::" + "a PASSED " * 100, "3 passed, " * 90, '{"Action":"pass"' * 50])
 def test_a_long_output_is_read_in_no_time(line):
     text = (line + "\n") * (1_000_000 // len(line))
     began = time.monotonic()
     assert testsran.answer("make test", text, text).ran == "unknown"
+    assert not testsran.one_failed(text)
     assert time.monotonic() - began < 20                                    # a second here; hours if it went by the square
 
 
@@ -194,6 +226,7 @@ REPORTS = [
 def test_the_report_of_another_runner(cmd, said, passed):
     assert testsran.answer(cmd, said).ran == ("yes" if passed else "unknown")
     assert testsran.answer(cmd, "", said).ran == ("yes" if passed else "unknown")
+    assert not testsran.one_failed(said)
 
 
 @pytest.mark.parametrize("text", [
@@ -201,7 +234,14 @@ def test_the_report_of_another_runner(cmd, said, passed):
     "Tests:       1 failed, 2 passed, 3 total", "      Tests  1 failed | 3 passed (4)", "  1 failing", "--- FAIL: TestX (0.00s)",
     "test result: FAILED. 0 passed; 1 failed;", "not ok 1 - x", "# fail 1", "3 examples, 1 failure", "12 tests completed, 1 failed",
     "[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0", "Failed!  - Failed:     1, Passed:     2, Skipped: 0",
-    "[  FAILED  ] 1 test, listed below:", "web:test: Tests:       1 failed, 1 total"])
+    "[  FAILED  ] 1 test, listed below:", "web:test: Tests:       1 failed, 1 total",
+    ".F.x                                     [100%]", "FAILED tests/test_a.py::test_b - assert 1 == 2", "ERROR tests/test_a.py - ImportError: no",
+    "FAILED (unexpected successes=1)", "  1 failed\n    [chromium] \u203a a.spec.ts:3:1", "  1 test failed", " 1 fail", "FAILED | 2 passed | 1 failed (5ms)",
+    "FAIL\tex/a\t0.002s", "DONE 3 tests, 1 failure in 0.5s", "     Summary [   0.01s] 3 tests run: 2 passed, 1 failed, 0 skipped",
+    "3 runs, 4 assertions, 1 failures, 0 errors, 0 skips", "3 tests, 4 assertions, 0 failures, 1 errors, 0 skips", "Tests: 3, Assertions: 3, Failures: 1.",
+    "50% tests passed, 1 tests failed out of 2", "Result: FAIL", "\t Executed 2 tests, with 1 failure (0 unexpected) in 0.002 seconds",
+    "00:01 +2 -1: Some tests failed.", "[info] Tests: succeeded 2, failed 1, canceled 0", "Chrome 120.0 (Linux): Executed 3 of 3 (1 FAILED) (0.01 secs / 0 secs)",
+    "//a:b_test                    FAILED in 0.3s"])
 def test_a_report_says_that_a_test_failed(text):
     assert testsran.one_failed(f"something before\n{text}\nand after")
 
