@@ -360,6 +360,19 @@ class TestGoOn(Writes):
             self.ask("go_on", job=row["id"], seen=row["rev"], say="more", request_id="h")
         self.assertEqual(self.ended(row["id"])["by"]["agent"], "claude")
 
+    def test_who_takes_no_part_is_no_later_rung_either(self):
+        """DeepSeek's ladder goes on on Claude: not where Claude is to take no part, in this round or the next."""
+        self.told_first(not_these=["claude"])
+        fails = {"DEEPSEEK_API_KEY": "sk-test", "FAKE_BLOCK_MODELS": "deepseek-flash"}
+        for args in (("run", "--after", self.rounds()[-1], "--to", "deepseek", "--model", "deepseek-flash", "--effort", "max",
+                      "--mode", "write", "--review", "off", "--force", "do it"), ("resume", None, "--review", "off", "and once more")):
+            out = self.terminal(*(a or self.rounds()[-1] for a in args), **fails)
+            rec = ledger.load_run(self.p, self.rounds()[-1])
+            self.assertEqual({a["agent"] for a in rec["attempts"]}, {"deepseek"}, rec["attempts"])
+            self.assertEqual((rec["agent"], rec["job_limits"]["not_these"]), ("deepseek", ["claude"]))
+            self.assertIn("claude is to take no part", json.dumps(out))       # why nobody stronger went on
+        self.assertEqual(self.claude_ran(), [])
+
     def test_the_reviewer_of_the_job_reviews_what_goes_on_elsewhere(self):
         self.told_first(reviewer={"agent": "claude", "model": "opus", "effort": "high"})
         for go_on in (lambda: self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it"),
