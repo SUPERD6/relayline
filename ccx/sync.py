@@ -18,6 +18,7 @@ Every file we touch is backed up once per day as <name>.ccx-backup-YYYYMMDD.
 """
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -299,6 +300,11 @@ def located_only() -> list[tuple[str, str]]:
     return out
 
 
+def _note_parts(p: Paths, plan: Plan, *parts) -> None:
+    if plan.apply:
+        synced.note_parts(p, *parts)
+
+
 def sync_memory(p: Paths, plan: Plan, *, existing_only: bool = False) -> None:
     if p.snapshot_external:
         # the tools already load this snapshot themselves (e.g. a shared AGENTS.md); writing blocks into
@@ -338,6 +344,7 @@ def sync_memory(p: Paths, plan: Plan, *, existing_only: bool = False) -> None:
             body = lead_memory_block(p, agent) + ("" if p.memory_index.exists() or minimal_context_on(p)
                                                   else "\n" + memory.SNAPSHOT_TEMPLATE)
         new = upsert_block(old, "memory", body)
+        _note_parts(p, plan, _MEMORY_BLOCK.search(new)[0].strip("\n"))
         if new != old:
             plan.do(f"{'update managed block in' if cf.exists() else 'create'} {cf}"
                     + ("" if cf.exists() else " with the managed block"), lambda cf=cf, new=new: _write(cf, new))
@@ -490,6 +497,7 @@ def sync_antigravity_hook(p: Paths, plan: Plan) -> None:
     group = {"enabled": True,
              "SessionStart": [{"type": "command", "command": agy_hook_command("mem", "delta", "--as", "antigravity"),
                                "timeout": 10}]}
+    _note_parts(p, plan, [AGY_GROUP, group])
     if data.get(AGY_GROUP) == group:
         return
     verb = "update" if AGY_GROUP in data else "add"
@@ -514,8 +522,11 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
             data = None
     if data is not None:
         from .config import load_config, relay_enabled
-        from .relay import sync_hook
-        if sync_hook(data, relay_enabled(load_config(p)), ccx_command("relay", "capture", "--hook")):
+        from .relay import group, sync_hook
+        cmd = ccx_command("relay", "capture", "--hook")
+        if on := relay_enabled(load_config(p)):
+            _note_parts(p, plan, ["StopFailure", group(cmd)])
+        if sync_hook(data, on, cmd):
             text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
             plan.do(f"update ccx experimental StopFailure relay hook in {sj}", lambda: _write(sj, text))
     if data is not None and "claude" in plugin_tools():
@@ -529,12 +540,12 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
         data = None
     if data is not None:
         cmd = ccx_command("mem", "delta", "--as", "claude")
+        start = {"matcher": "startup|resume|clear|compact", "hooks": [{"type": "command", "command": cmd, "timeout": 15}]}
         groups = data.setdefault("hooks", {}).setdefault("SessionStart", [])
         mine = [h for g in groups for h in g.get("hooks", []) if "mem delta" in h.get("command", "")
                 and "ccx" in h.get("command", "")]
         if not mine:
-            groups.append({"matcher": "startup|resume|clear|compact",
-                           "hooks": [{"type": "command", "command": cmd, "timeout": 15}]})
+            groups.append(start)
             text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
             plan.do(f"add SessionStart hook to {sj}", lambda: _write(sj, text))
         elif mine[0]["command"] != cmd:
@@ -544,10 +555,12 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
         # per turn: board messages for this session, shared-document changes, and the H10 hint when this
         # conversation re-reads a lot; prints nothing otherwise
         hcmd = ccx_command("turn", "--as", "claude")
+        turn = {"hooks": [{"type": "command", "command": hcmd, "timeout": 10}]}
+        _note_parts(p, plan, ["SessionStart", start], ["UserPromptSubmit", turn])
         turns = data.setdefault("hooks", {}).setdefault("UserPromptSubmit", [])
         have = [h for g in turns for h in g.get("hooks", []) if _is_turn_hook(h.get("command", ""))]
         if not have:
-            turns.append({"hooks": [{"type": "command", "command": hcmd, "timeout": 10}]})
+            turns.append(turn)
             text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
             plan.do(f"add UserPromptSubmit hook to {sj} (board messages and shared-document changes each turn, "
                     "a one-line hint when the conversation gets long)", lambda: _write(sj, text))
@@ -579,6 +592,7 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
         "timeout = 10",
         TOML_END,
     ])
+    _note_parts(p, plan, block)
     pat = re.compile(re.escape(TOML_BEGIN) + r".*?" + re.escape(TOML_END), re.S)
     anchor = _anchor_file(p).read_text(encoding="utf-8") if _anchor_file(p).exists() else ""
     if pat.search(old):
@@ -931,6 +945,10 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
             if before and kept:
                 plan.warnings.append(f"{link} leads to {to}, maybe where ccx was once; left there. The folder `skills install "
                                      f"--replace` put aside for it is {kept[-1]}")
+    for d in {link.parent for link in map(Path, made) if _norm(link) in gone} - {p.skills}:
+        with contextlib.suppress(OSError):
+            if not _is_link(d) and all(_norm(x) in gone for x in d.iterdir()):
+                plan.do(f"remove the folder {d}: nothing but links of ccx's was in it", d.rmdir)
     nowhere = []
     while more := [x for x in others if _norm(x[1]) in gone and _norm(x[0]) not in gone]:          # one may lead to another
         gone |= {_norm(link) for link, _ in more}
@@ -1020,37 +1038,31 @@ def _without_hook_block(text: str) -> str:
     return _HOOK_BLOCK.sub(lambda m: "\n" + (f"\n{rest}\n" if (rest := _not_ours(m[0].strip("\n"))) else ""), text)
 
 
-def _others(p: Paths, f: Path, agent: str | None, raw: bytes) -> bytes | None:
-    """`raw`, a copy of `f`, without what ccx put in; None when the person may have written in that part. The memory block
-    counts as ccx's only when it is word for word what ccx writes there now."""
-    try:
-        text = raw.decode("utf-8").replace("\r\n", "\n")
-        if f.suffix == ".json":
-            data = json.loads(text or "{}")
-            drop_claude_hooks(data)
-            data.pop(AGY_GROUP, None)
-            return json.dumps(data).encode("utf-8")
-        if f.suffix == ".toml":
-            return _without_hook_block(text).encode("utf-8")
-        if n := len(_MEMORY_BLOCK.findall(text)):
-            body = claude_memory_block(p) if agent in IMPORTS else lead_memory_block(p, agent)
-            if n > 1 or upsert_block(text, "memory", body) != text:
-                return None
-        return _MEMORY_BLOCK.sub("\n", text).encode("utf-8")
-    except (OSError, ValueError, AttributeError, TypeError):
-        return None
+def _without_noted(raw: bytes, noted: dict) -> bytes:
+    """`raw`, a copy of a tool's file, without the blocks and hooks that are word for word what ccx once wrote. One that reads
+    otherwise stays in: the person may have written in it."""
+    text = raw.decode("utf-8", "surrogateescape").replace("\r\n", "\n")
+    with contextlib.suppress(ValueError, AttributeError, TypeError):
+        data = synced.as_data(text)
+        if synced.mark([AGY_GROUP, data.get(AGY_GROUP)]) in noted:
+            del data[AGY_GROUP]
+        for event, groups in data.get("hooks", {}).items():
+            data["hooks"][event] = [g for g in groups if synced.mark([event, g]) not in noted]
+        return json.dumps(data).encode("utf-8")
+    for block in (_HOOK_BLOCK, _MEMORY_BLOCK):
+        text = block.sub(lambda m: "\n" if synced.mark(m[0].strip("\n")) in noted else m[0], text)
+    return text.encode("utf-8", "surrogateescape")
 
 
-def _tidy(p: Paths, plan: Plan, found: dict[Path, bytes]) -> None:
+def _tidy(plan: Plan, found: dict[Path, bytes], noted: dict) -> None:
     """What ccx leaves beside those files and nobody needs: a copy that says nothing the file does not say, a file that is
     empty now with no copy of one from before ccx. Any other copy stays (leftover.py names it)."""
-    agents = {f: agent for agent, f in memory_targets(include_located=True)}
     for f, was in found.items():
         try:
-            copies, made = synced.spare(f, lambda raw, f=f: _others(p, f, agents.get(f), raw))
+            copies, made = synced.spare(f, lambda raw: _without_noted(raw, noted))
             for x in copies:
                 x.unlink()
-                plan.actions.append(f"remove {x}: a copy ccx made, with nothing in it but what {f.name} says now and ccx's own part")
+                plan.actions.append(f"remove {x}: a copy ccx made, with nothing in it but ccx's own part and what {f.name} says still")
             if made and was != _bytes(f):
                 f.unlink()
                 plan.actions.append(f"remove {f}: nothing is in it now, and ccx has no copy of one from before it")
@@ -1095,6 +1107,7 @@ def uninstall(p: Paths, apply: bool) -> Plan:
             new = _MEMORY_BLOCK.sub("\n", old)
             if new != old:
                 plan.do(f"remove ccx memory block from {f}", lambda f=f, new=new: _write(f, new))
+    changed = bool(plan.actions)
     made, why = synced.record(p)
     if why:
         plan.warnings.append(f"{p.state / synced.NAME} cannot be read ({why}): which skill links and MCP servers ccx made "
@@ -1108,8 +1121,8 @@ def uninstall(p: Paths, apply: bool) -> Plan:
         except OSError as e:
             plan.warnings.append(f"{f} no longer holds anything of ccx, but its old layout could not be put back: {e}")
     if apply:
-        _tidy(p, plan, found)
-    elif plan.actions or any(map(synced.copies, found)):
+        _tidy(plan, found, made["parts"])
+    elif changed or any(map(synced.copies, found)):
         plan.do("then remove the copies of settings ccx made (`.ccx-backup-` in the name) that say nothing the settings do not say, "
                 "and a file of these that is empty then, if ccx has no copy of one from before it")
     bashname.remove(p, plan)

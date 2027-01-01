@@ -89,7 +89,8 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 本机已经有 hub 时，`ccx init --hub` 换一个文件夹会停下并显示正在用的 hub，确实要换就加 `--force`（旧 hub 里的文件原样留着）。
 `--snapshot` / `--external-sync` 要改掉内容不同的 `layout.toml` 时也一样。
 
-要把 ccx 拿掉，见[一步步怎么卸](#怎么卸掉)。
+`ccx uninstall` 只预览要移除的内容。`ccx uninstall --apply` 才移除列出的钩子、受管配置段等集成项。
+你的记录会留着，见[一步步怎么卸](#怎么卸掉)。
 
 没有 pipx？给它单独建一个虚拟环境一样能装：
 
@@ -261,29 +262,30 @@ ccx selftest        # 每个已安装的智能体（按量付费的要用 --agen
 
 ### 怎么卸掉
 
-1. 先等手上的活和单子做完，或把它们停下。`ccx uninstall` 只列出会拿掉什么，什么都还没改。
-2. `ccx uninstall --apply` 拿掉 ccx 放进 Claude Code 和 Codex 的东西：钩子、标记好的那几段、技能链接、MCP 服务。它给这些设置文件留的备份里，
-   内容和现在的文件没有差别的也一起删；ccx 自己建的文件，拿完以后是空的，也删。
+1. 先等手上的活和单子做完，或把它们停下，再关掉 `ccx ui`。`ccx uninstall` 只列出会拿掉什么，什么都还没改。
+2. `ccx uninstall --apply` 拿掉 ccx 放进各家 AI 工具的东西：钩子、标记好的那几段、技能链接、MCP 服务。ccx 改它们的设置文件之前，
+   会在旁边留一份备份。备份里的内容如果现在的文件里都还有，或者是 ccx 自己写的，这份备份也一起删；ccx 自己建的文件，拿完以后是空的，也删。
 3. 最后它会列出还留着什么，每样都写明在哪、怎么删。下面这些是你的，所以留着：
 
    | 什么 | 在哪 | 为什么留 |
    |---|---|---|
    | hub：每件活的记录、`ccx undo` 要用的东西、共享记忆，还有旁边 ccx 自己用的几个小文件 | `~/.ccx-hub`，除非你另选过 | 删了没法再做出来 |
    | 写着 hub 在哪的那个文件 | `~/.ccx/config.toml` | 没有它，放在别处的 hub 就找不到了 |
-   | 内容比现在的设置多的那些备份 | 在设置文件旁边，名字里有 `.ccx-backup-` 和日期 | 你可能想从里面找回点什么 |
+   | 可能有现在的设置里没有的内容的备份，和旧版 ccx 留的备份 | 在设置文件旁边，名字里有 `.ccx-backup-` 和日期 | 你可能想从里面找回点什么 |
    | 用过的话，还有 `.ccx` 文件夹、工作副本和 `ccx/...` 分支 | 在各个项目里面和旁边 | 里面可能有活 |
 
 4. 这些记录都不要了？列表里有一条命令，把 hub 和写着它在哪的文件一起删掉。放在平常位置的，就是：
 
    ```bash
-   rm -rf ~/.ccx-hub ~/.ccx/config.toml
+   rm -rf ~/.ccx-hub && rm -f ~/.ccx/config.toml
    ```
 
    ```powershell
-   cmd /c rmdir /s /q "$env:USERPROFILE\.ccx-hub"; del "$env:USERPROFILE\.ccx\config.toml"
+   cmd /c rmdir /s /q "$env:USERPROFILE\.ccx-hub"; if (-not (Test-Path "$env:USERPROFILE\.ccx-hub")) { del "$env:USERPROFILE\.ccx\config.toml" }
    ```
 
-   删了就找不回来。先看一眼列表：hub 里还有你自己的技能或别的东西时，它会说出来，也就不给这条命令。
+   共享记忆、ccx 的设置和它的 MCP 服务清单也会一起删掉，都找不回来。能用列表里那条就别用这里的：hub 里还有你自己的技能或别的东西、
+   hub 是个链接、或者里面看不了时，列表不给这条命令，会说明要先看什么。路径里有少见的符号时也不给。
 5. 程序最后删：`pipx uninstall relayline`；用别的办法装的，照列表里写的做。
 
 ## 常用命令

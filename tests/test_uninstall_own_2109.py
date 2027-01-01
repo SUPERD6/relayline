@@ -262,7 +262,7 @@ class TestUninstallOwn(Env):
         self.settings.write_text(json.dumps({"hooks": {"StopFailure": [{"hooks": [
             {"type": "command", "command": '"py" "ccx.py" relay capture --hook'}]}]}}), encoding="utf-8")
         self.uninstall()
-        self.assertFalse(self.settings.exists())               # nothing else was in it, and no copy says it was there before
+        self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")), {})
 
     def test_a_file_that_cannot_be_written_again_does_not_stop_the_rest(self):
         from unittest.mock import patch

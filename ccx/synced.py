@@ -1,7 +1,8 @@
 """What `ccx sync --apply` and `ccx skills install` put into the tools and the hub, so that `ccx uninstall` takes back that and nothing else (#2109).
 
-<hub>/ccx/sync-made.json: {"links": {link: what it pointed at}, "mcp": {"claude"|"codex": {name: fingerprint}}}. A server's
-settings are kept as a fingerprint only, they may hold a token. Something that looks different now is the person's."""
+<hub>/ccx/sync-made.json: {"links": {link: what it pointed at}, "mcp": {"claude"|"codex": {name: fingerprint}},
+"parts": {fingerprint of a block or a hook ccx wrote into a tool's file: "1"}}. A server's settings are kept as a fingerprint only, they
+may hold a token. Something that looks different now is the person's."""
 from __future__ import annotations
 
 import glob
@@ -9,6 +10,7 @@ import hashlib
 import json
 import re
 import sys
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -25,7 +27,8 @@ def record(p: Paths) -> tuple[dict, str]:
     got = got or {}
     mcp = got.get("mcp") if isinstance(got.get("mcp"), dict) else {}
     return {"links": got["links"] if isinstance(got.get("links"), dict) else {},
-            "mcp": {t: v for t, v in mcp.items() if isinstance(v, dict)}}, why
+            "mcp": {t: v for t, v in mcp.items() if isinstance(v, dict)},
+            "parts": got["parts"] if isinstance(got.get("parts"), dict) else {}}, why
 
 
 def note(p: Paths, *where: str, value: str | None) -> None:
@@ -71,26 +74,68 @@ def copies(path: Path) -> list[Path]:
             if re.fullmatch(r"[0-9]{8}", x.name[len(path.name) + len(".ccx-backup-"):]) and x.is_file() and not x.is_symlink()]
 
 
-def spare(path: Path, others: Callable[[bytes], bytes | None]) -> tuple[list[Path], bool]:
-    """After ccx's parts were taken out of `path`: (the copies with nothing in them but ccx's own and what the file says now,
-    whether the file is empty, with no copy of one from before ccx). `others(raw)`: what is left of `raw` without ccx's parts, None
-    when something in them may be the person's."""
+def note_parts(p: Paths, *parts) -> None:
+    """Note what ccx writes into the tools' files word for word now, before it does: in an old copy, only that is ccx's own."""
+    for m in dict.fromkeys(map(mark, parts)):
+        if m not in record(p)[0]["parts"]:
+            note(p, "parts", m, value="1")
+
+
+def spare(path: Path, without: Callable[[bytes], bytes]) -> tuple[list[Path], bool]:
+    """After ccx's parts were taken out of `path`: (the copies with nothing in them but ccx's own parts and what the file says
+    still, whether the file is empty, with no copy of one from before ccx). `without(raw)`: `raw` but for the parts ccx noted."""
     now, there = path.read_bytes(), copies(path)
-    left = {x: (raw, others(raw)) for x in there for raw in [x.read_bytes()]}
-    gone = [x for x, (_raw, rest) in left.items() if rest is not None and _says(path, rest) == _says(path, now)]
-    from_before = any(rest is None or _says(path, rest) == _says(path, raw) for raw, rest in left.values())
+    left = {x: (raw, without(raw)) for x in there for raw in [x.read_bytes()]}
+    gone = [x for x, (_raw, rest) in left.items() if _holds(path, now, rest)]
+    from_before = len(gone) < len(left) or any(_says(path, rest) == _says(path, raw) for raw, rest in left.values())
     return gone, not path.is_symlink() and _says(path, now) in ("", "{}") and not from_before
+
+
+def _holds(path: Path, now: bytes, was: bytes) -> bool:
+    """Is all that `was` says in `now` still? Every line, in its order, comments too; in JSON and TOML every value in its place."""
+    if path.suffix in (".json", ".toml"):
+        try:
+            read = as_data if path.suffix == ".json" else tomllib.loads
+            new, old = (_hooked(read(x.decode("utf-8").replace("\r\n", "\n") or ("{}" if path.suffix == ".json" else ""))) for x in (now, was))
+        except ValueError:
+            return False
+        if not _within(old, new) or path.suffix == ".json":
+            return _within(old, new)
+    lines = iter([x.rstrip() for x in now.decode("utf-8", "surrogateescape").splitlines()])
+    return all(x.rstrip() in lines for x in was.decode("utf-8", "surrogateescape").splitlines() if x.strip())
+
+
+def as_data(text: str):
+    """JSON, or ValueError: also where a name is there twice, for only one of the two would be seen."""
+    def once(pairs):
+        if len(data := dict(pairs)) < len(pairs):
+            raise ValueError("a name is there twice")
+        return data
+    return json.loads(text, object_pairs_hook=once)
+
+
+def _within(old, new) -> bool:
+    if isinstance(old, dict) and isinstance(new, dict):
+        return all(k in new and _within(v, new[k]) for k, v in old.items())
+    if isinstance(old, list) and isinstance(new, list):
+        rest = iter(new)
+        return all(any(_within(x, y) and _within(y, x) for y in rest) for x in old)
+    return type(old) is type(new) and old == new
+
+
+def _hooked(data):
+    """Without the events of `hooks` that hold nothing: an empty one goes with ccx's own last hook."""
+    if isinstance(data, dict) and isinstance(hooks := data.get("hooks"), dict):
+        left = {event: groups for event, groups in hooks.items() if groups != []}
+        return {**{k: v for k, v in data.items() if k != "hooks"}, **({"hooks": left} if left else {})}
+    return data
 
 
 def _says(path: Path, raw: bytes):
     text = raw.decode("utf-8", "surrogateescape").replace("\r\n", "\n").strip()
     if path.suffix == ".json":
         try:
-            data = json.loads(text or "{}")
+            return json.dumps(_hooked(json.loads(text or "{}")), sort_keys=True)
         except ValueError:
             return text
-        if isinstance(data, dict) and isinstance(hooks := data.get("hooks"), dict):      # an empty one goes with ccx's own last hook
-            left = {event: groups for event, groups in hooks.items() if groups != []}
-            data = {**{k: v for k, v in data.items() if k != "hooks"}, **({"hooks": left} if left else {})}
-        return json.dumps(data, sort_keys=True)
     return text

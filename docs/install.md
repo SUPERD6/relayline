@@ -104,7 +104,8 @@ of your own for shared memory, skills and the record of every run. Once this mac
 with another folder stops and shows the one in use; add `--force` to switch (the old hub's files stay where they
 are). The same goes for a `--snapshot` / `--external-sync` that would replace a different `layout.toml`.
 
-To take ccx out again: [step by step](#take-it-out-again).
+`ccx uninstall` only previews what would be removed. `ccx uninstall --apply` removes the listed integrations,
+such as hooks and managed blocks. Your records stay: [step by step](#take-it-out-again).
 
 No pipx? A virtual environment of its own does the same:
 
@@ -330,31 +331,32 @@ already has another hub, or a `layout.toml` with other values, it stops and says
 
 ### Take it out again
 
-1. Let jobs and lists finish, or stop them. `ccx uninstall` shows what would go; nothing changes yet.
-2. `ccx uninstall --apply` takes out what ccx put into Claude Code and Codex: hooks, marked blocks, skill links, MCP servers. It
-   also removes the copies it made of those settings files that say nothing the files do not say now, and a file it made that is
-   empty then.
+1. Let jobs and lists finish, or stop them, and close `ccx ui`. `ccx uninstall` shows what would go; nothing changes yet.
+2. `ccx uninstall --apply` takes out what ccx put into your AI tools: hooks, marked blocks, skill links, MCP servers. Before ccx
+   changes one of their settings files it makes a copy beside it. A copy is removed too when all it holds is in the file still or
+   was written by ccx, and so is a file ccx made that is empty then.
 3. It ends with a list of what is still there, each with where it is and how to remove it. These stay, because they are yours:
 
    | What | Where | Why it stays |
    |---|---|---|
    | The hub: the record of every job, what `ccx undo` needs, the shared memory, and the small files ccx keeps for itself beside them | `~/.ccx-hub`, unless you chose another | It cannot be made again |
    | The file that says where the hub is | `~/.ccx/config.toml` | Without it another hub is not found again |
-   | Copies of settings that say more than the settings do now | beside them, `.ccx-backup-` and the date in the name | You may want something back from them |
+   | A copy of a settings file that may hold something the file does not hold now, or that an older ccx made | beside them, `.ccx-backup-` and the date in the name | You may want something back from them |
    | `.ccx` folders, working copies and `ccx/...` branches, where you used them | in and beside your projects | There may be work in them |
 
 4. None of your records wanted? The list has one command that deletes the hub and the file that names it. For the usual places:
 
    ```bash
-   rm -rf ~/.ccx-hub ~/.ccx/config.toml
+   rm -rf ~/.ccx-hub && rm -f ~/.ccx/config.toml
    ```
 
    ```powershell
-   cmd /c rmdir /s /q "$env:USERPROFILE\.ccx-hub"; del "$env:USERPROFILE\.ccx\config.toml"
+   cmd /c rmdir /s /q "$env:USERPROFILE\.ccx-hub"; if (-not (Test-Path "$env:USERPROFILE\.ccx-hub")) { del "$env:USERPROFILE\.ccx\config.toml" }
    ```
 
-   They cannot be brought back. Look at the list first: where the hub also holds skills of your own or other things, it says so,
-   and gives no such command.
+   This also deletes the shared memory, ccx's settings and its list of MCP servers, and none of it can be brought back. Use the
+   command from the list, not this one, when you can: where the hub also holds skills of your own or other things, is a link, or
+   cannot be looked at, the list gives no such command and says what to look at. It gives none either for a name with unusual characters.
 5. The program last: `pipx uninstall relayline`, or as the list says for the way you installed it.
 
 ## Commands

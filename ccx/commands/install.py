@@ -331,7 +331,8 @@ def cmd_uninstall(a) -> int:
     for x in mcp.notes:
         print("note:", x)
     from ..leftover import left
-    checked = not a.apply or ended(p, 60)              # else it writes in the hub the person is told how to delete
+    checked = not a.apply or ended(p, 60, lambda: print(         # else it writes in the hub the person is told how to delete
+        "\nccx still looks whether your AI tools work with it; waiting for that, a minute at most", flush=True))
     print(f"\nWhat {'is still there' if a.apply else 'would stay, as things are now'}: yours to keep or to delete, ccx deletes none of it.")
     for x in left(p, checked):
         print("-", x)

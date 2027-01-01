@@ -74,20 +74,24 @@ def check_later(p, cfg: dict) -> bool:
     return True
 
 
-def ended(p, wait: float) -> bool:
-    """Whether none of these is at work, after up to `wait` seconds: it writes in the hub and starts this ccx."""
+def ended(p, wait: float, tell=lambda: None) -> bool:
+    """Whether none of these is at work, after up to `wait` seconds: it writes in the hub and starts this ccx. `tell` is called
+    before a wait of more than a moment."""
     lock, stamp, out = (p.state / f"cli-check.{x}" for x in ("lock", "stamp", "json"))
     end = time.monotonic() + wait
     while True:
         if lock.exists():
-            try:
-                with oslock.hold(lock, max(0.0, end - time.monotonic()), "the self-check of the AI tools"):
-                    pass
-            except oslock.Busy:
-                return False
+            for left in (min(wait, 1.0), None):
+                try:
+                    with oslock.hold(lock, max(0.0, end - time.monotonic()) if left is None else left, "the self-check of the AI tools"):
+                        break
+                except oslock.Busy:
+                    if left is None or wait <= 1:
+                        return False
+                    tell()
         try:                                       # one started just now that is not at its lock yet
             begun = stamp.stat().st_mtime
-            if not 0 <= time.time() - begun < AT_LOCK_S or out.exists() and out.stat().st_mtime > begun:
+            if not -CLOCK_STEP_S <= time.time() - begun < AT_LOCK_S or out.exists() and out.stat().st_mtime > begun:
                 return True
         except OSError:
             return True

@@ -9,7 +9,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from ccx import cli, firstchange, howinstalled, leftover, selfcheck, sync
+from ccx import cli, firstchange, howinstalled, leftover, queueruns, selfcheck, sync, synced
 from ccx.config import Paths
 
 
@@ -92,14 +92,102 @@ def test_a_copy_that_says_more_stays_and_is_named(machine, capsys):
     assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
     rules = (claude / "CLAUDE.md").read_text(encoding="utf-8")
     kept = {"settings.json.ccx-backup-20260101": '{"language": "en", "model": "x"}', "settings.json.ccx-backup-mine": '{"language": "en"}',
-            "CLAUDE.md.ccx-backup-20260101": rules.replace("<!-- ccx:end", "my own words\n<!-- ccx:end"), "CLAUDE.md.ccx-backup-20260102": rules * 2}
+            "CLAUDE.md.ccx-backup-20260101": rules.replace("<!-- ccx:end", "my own words\n<!-- ccx:end")}
     for name, text in kept.items():
         (claude / name).write_text(text, encoding="utf-8")
     assert cli.main(["uninstall", "--apply"]) == 0
     assert {n: (claude / n).read_text(encoding="utf-8") for n in kept} == kept
     assert sorted(x.name for x in claude.glob("*.ccx-backup-*")) == sorted(kept)
-    assert f"4 in {claude}" in said(machine, ".ccx-backup-")
+    assert f"3 in {claude}" in said(machine, ".ccx-backup-")
     assert str(claude / "CLAUDE.md") in said(machine, "nothing is in these files")             # not sure whose it was: left
+
+
+MINE = "echo my own"
+PLACES = {"toml command": (".codex/config.toml", lambda t: t.replace("# <<<", f'[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "{MINE}"\n# <<<')),
+          "toml comment": (".codex/config.toml", lambda t: t.replace("# <<<", "# my own words\n# <<<")),
+          "json command": (".claude/settings.json", lambda t: t.replace('"hooks": [\n', '"hooks": [\n{"type": "command", "command": "%s"},\n' % MINE, 1)),
+          "json timeout": (".claude/settings.json", lambda t: t.replace('"timeout": 15', '"timeout": 99', 1)),
+          "json twice": (".claude/settings.json", lambda t: '{"language": "fr", ' + t.lstrip()[1:]),
+          "antigravity": (".gemini/config/hooks.json", lambda t: t.replace('"timeout": 10', '"timeout": 99'))}
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_a_copy_with_something_of_the_person_s_in_ccx_s_part_stays(machine, monkeypatch, place):
+    """The uninstall takes the whole part out of the file, so the copy is the only place that has it."""
+    name, edit = PLACES[place]
+    with_antigravity(machine)
+    (machine / ".claude" / "settings.json").write_text('{"language": "en"}', encoding="utf-8")
+    assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
+    f = machine / name
+    text = f.read_text(encoding="utf-8")
+    copies = [f.with_name(f"{f.name}.ccx-backup-2026010{n}") for n in (1, 2)]
+    copies[0].write_text(text, encoding="utf-8")
+    copies[1].write_text(edit(text), encoding="utf-8")
+    assert edit(text) != text
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert not copies[0].exists() and copies[1].read_text(encoding="utf-8") == edit(text)
+    assert str(f.parent) in said(machine, ".ccx-backup-")
+
+
+def with_antigravity(home: Path) -> None:
+    (hub(home).state / "settings.toml").write_text("[hooks]\nantigravity_start = true\n", encoding="utf-8")
+
+
+def test_settings_that_grew_since_leave_no_copies(machine):
+    """Codex notes the folders it trusts, the person adds a setting, the shared memory changes: the old copies say less, not more."""
+    with_antigravity(machine)
+    settings, toml = machine / ".claude" / "settings.json", machine / ".codex" / "config.toml"
+    settings.write_text('{"permissions": {"allow": ["Read"]}}', encoding="utf-8")
+    toml.write_bytes(b'# mine\r\nmodel = "x"\r\n')
+    for day in ("20260101", "20260102", "20260103"):
+        hub(machine).memory_index.write_text(f"# Shared memory\n- a fact of {day}\n", encoding="utf-8")
+        assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        data["permissions"]["allow"].append(day)
+        settings.write_text(json.dumps({"new": 1, **data, day: True}), encoding="utf-8")
+        toml.write_bytes(toml.read_bytes() + f'\r\n[projects."/{day}"]\r\ntrust_level = "trusted"\r\n'.encode())
+        for x in [x for d in (".claude", ".codex", ".gemini") for x in (machine / d).rglob("*.ccx-backup-*") if x.name[-8:] > "20260103"]:
+            x.rename(x.with_name(x.name[:-8] + day))
+    assert len(list((machine / ".codex").glob("*.ccx-backup-*"))) >= 3
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert set(files(machine)) == {str(Path(".claude", "settings.json")), str(Path(".codex", "config.toml"))}
+    assert not [x for x in leftover.left(hub(machine)) if ".ccx-backup-" in x]
+    assert "a fact" not in toml.read_text(encoding="utf-8") and "20260103" in toml.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name, was, now, held", [
+    ("a.md", "one\n\ntwo \n", "zero\r\none\r\nmid\r\ntwo\r\n", True), ("a.md", "two\none\n", "one\ntwo\n", False),
+    ("a.toml", "[a]\nx = 1\n", "[a]\n[b]\nx = 1\n", False), ("a.toml", "x = 1 # why\n", "x = 1\n", False),
+    ("a.toml", "x = 1\n", "y = 2\nx = 1\n", True), ("a.toml", "x = [1\n", "x = [1\n", False),
+    ("a.json", '{"a": 1}', '{"a": true}', False), ("a.json", '{"a": [1, 3]}', '{"a": [1, 2, 3]}', True),
+    ("a.json", '{"a": [{"b": 1}]}', '{"a": [{"b": 1, "c": 2}]}', False), ("a.json", '{"a": 1, "a": 2}', '{"a": 2}', False),
+    ("a.json", "", "{}", True), ("a.json", '{"hooks": {}}', "{}", True)])
+def test_what_a_copy_says_is_in_the_file_still(name, was, now, held):
+    assert synced._holds(Path(name), now.encode(), was.encode()) is held
+
+
+def test_links_are_not_followed_and_their_folder_goes(machine, tmp_path):
+    """The settings a link, as with dotfiles: what it leads to keeps its copies where they are. ccx's skill links, then their folder."""
+    real = tmp_path / "dotfiles" / "settings.json"
+    real.parent.mkdir()
+    real.write_text("{}", encoding="utf-8")
+    try:
+        (machine / ".claude" / "settings.json").symlink_to(real)
+    except OSError:
+        pytest.skip("no links here")
+    assert cli.main(["sync", "--apply", "--only", "hooks"]) == 0
+    copy = machine / ".claude" / "settings.json.ccx-backup-20260101"
+    copy.symlink_to(real)
+    for folder in (".claude", ".codex"):
+        link, skill = machine / folder / "skills" / "x", hub(machine).skills / "x"
+        link.parent.mkdir()
+        sync._link(skill, link)
+        synced.note(hub(machine), "links", str(link), value=str(skill))
+    (machine / ".codex" / "skills" / "mine").mkdir()
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert copy.is_symlink() and (machine / ".claude" / "settings.json").is_symlink() and real.read_text(encoding="utf-8").strip() == "{}"
+    assert not (machine / ".claude" / "skills").exists()
+    assert [x.name for x in (machine / ".codex" / "skills").iterdir()] == ["mine"]
 
 
 def test_an_empty_file_from_before_ccx_stays(machine):
@@ -116,11 +204,11 @@ def test_a_copy_that_cannot_be_deleted_fails_nothing(machine, monkeypatch, capsy
                         if ".ccx-backup-" in self.name else real(self, missing_ok=missing_ok))
     assert cli.main(["uninstall", "--apply"]) == 0
     out = capsys.readouterr().out
-    assert "WARN what ccx left beside" in out and "copies of your settings" in out and "To put it back" in out
+    assert "WARN what ccx left beside" in out and "copies ccx made of your settings" in out and "To put it back" in out
 
 
 def typed(home: Path) -> str:
-    return said(home, "in one command").partition("be brought back): ")[2]
+    return said(home, "in one command").partition("close `ccx ui` first): ")[2]
 
 
 def test_the_one_command_takes_the_records_and_nothing_a_link_leads_to(machine, tmp_path):
@@ -136,6 +224,15 @@ def test_the_one_command_takes_the_records_and_nothing_a_link_leads_to(machine, 
     assert not p.hub.exists() and not f.exists() and (mine / "SKILL.md").read_text(encoding="utf-8") == "mine", r.stdout + r.stderr
 
 
+def test_the_file_that_names_the_hub_stays_when_the_hub_could_not_go(machine):
+    p = hub(machine)
+    f = config(machine, f"hub = {json.dumps(str(p.hub))}\n")
+    line = typed(machine).replace("rm -rf", "false").replace("rmdir", "rem rmdir")
+    shell = ["powershell", "-NoProfile", "-Command"] if sys.platform == "win32" else ["sh", "-c"]
+    subprocess.run([*shell, line], capture_output=True)
+    assert p.hub.is_dir() and f.exists()
+
+
 def test_no_one_command_where_it_would_take_more(machine, monkeypatch):
     p = hub(machine)
     assert ".ccx-hub" in typed(machine) and "config.toml" not in typed(machine)                # no such file here
@@ -144,12 +241,16 @@ def test_no_one_command_where_it_would_take_more(machine, monkeypatch):
     (p.skills / "mine").mkdir(parents=True)
     assert not [x for x in leftover.left(p) if "in one command" in x]
     (p.skills / "mine").rmdir()
+    real = Path.iterdir
+    with monkeypatch.context() as m:
+        m.setattr(Path, "iterdir", lambda self: (_ for _ in ()).throw(PermissionError(13, "no")) if self.name == "skills" else real(self))
+        assert str(p.skills) in said(machine, "take out what you want to keep") and not [x for x in leftover.left(p) if "in one command" in x]
     (p.hub / "my-notes").mkdir()
     assert not [x for x in leftover.left(p) if "in one command" in x]
     monkeypatch.setattr(sys, "platform", "win32")
     for name in ("a%PATH%", "a$b", "a;b", "a'b", "a\u2019b", "a&b", "a`b"):
         assert not list(leftover._in_one_command(PureWindowsPath("C:/Users") / name, None)), name
-    assert 'rmdir /s /q "C:\\Users\\王 a\\.ccx-hub"; del "C:\\x"' in next(
+    assert 'rmdir /s /q "C:\\Users\\王 a\\.ccx-hub"; if (-not (Test-Path "C:\\Users\\王 a\\.ccx-hub")) { del "C:\\x" }' in next(
         leftover._in_one_command(PureWindowsPath("C:/Users/王 a/.ccx-hub"), PureWindowsPath("C:/x")))
     monkeypatch.setattr(sys, "platform", "linux")
     assert "'/x/a b'" in next(leftover._in_one_command(Path("/x/a b"), None)).replace("\\", "/")
@@ -424,7 +525,9 @@ def test_what_is_still_at_work_comes_first(machine, capsys, monkeypatch):
         (p.runs / rid / "run.json").write_text(json.dumps({"run_id": rid, "state": "running", "ccx_pid": pid}), encoding="utf-8")
     first = leftover.left(p)[0]
     assert first.startswith("at work now: 20261227-010101-aaaa. ") and "ccx stop" in first
-    monkeypatch.setattr(selfcheck, "ended", lambda p, wait: False)
+    monkeypatch.setattr(queueruns, "runner", lambda root: {"pid": 1} if root == machine else None)
+    assert str(machine) in leftover.left(p)[1] and "a list" in leftover.left(p)[1]
+    monkeypatch.setattr(selfcheck, "ended", lambda p, wait, tell: False)
     assert cli.main(["uninstall", "--apply"]) == 0
     assert "- ccx still looks whether" in capsys.readouterr().out
 
