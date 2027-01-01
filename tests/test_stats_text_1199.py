@@ -155,9 +155,9 @@ def test_a_quota_stop_does_not_switch_to_a_tool_known_to_be_logged_out(monkeypat
     assert plan.no_switch_reason(paths(), load_config(), "claude") == "codex: not logged in"   # #1275 review
     from ccx.delegate import compact
     note = {"from": "claude", "why": "codex not logged in", "message": "x"}
-    import inspect
-    src = inspect.getsource(compact)
-    assert '"quota_no_switch"' in src          # the receipt carries it (a full record is built by the run tests)
+    record = {"run_id": "r1", "to": "claude", "tier": "T2", "cwd": str(tmp_path), "kind": "quota", "ok": False,
+              "quota_no_switch": note}
+    assert compact(record)["quota_no_switch"] == note          # the receipt carries it
 
 
 def test_the_board_takes_every_tool_that_can_lead(monkeypatch):
