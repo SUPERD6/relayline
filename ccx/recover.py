@@ -316,6 +316,8 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             rec[key] = last[key]
     rec.update(state=state, kind=kind, ok=False, error=why)
     ledger.write_record(run_dir, rec)
+    from .piececost import count_apart
+    count_apart(rec)
     if taken_over or (run_dir / "final.lock.1").exists():
         # A holder taken for gone must not make it two rows (nor one whose final.lock was deleted by hand
         # while its takeovers stayed).
@@ -583,7 +585,7 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
             if rec.get("state") != "running":
                 # #1132: closed, but its closer died before the ledger row: write that row, once
                 if not ledger_busy and _row_owed(d, now):
-                    wrote = _guarded(ledger.append_once, p, rec)
+                    wrote = _guarded(_owed_row, p, rec)
                     ledger_busy = wrote is None        # waited for it once: the other owed rows wait for the next sweep
                     if wrote:
                         out.append(d.name)
@@ -601,6 +603,12 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
                     "sweep", attempt_kind="killed"):
             out.append(d.name)
     return out
+
+
+def _owed_row(p: Paths, rec: dict) -> bool:
+    from .piececost import count_apart
+    count_apart(rec)
+    return ledger.append_once(p, rec)
 
 
 def _guarded(fn, *args, **kw):

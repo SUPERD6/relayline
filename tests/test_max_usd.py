@@ -28,7 +28,7 @@ class TestDefault(unittest.TestCase):
         self.assertEqual(max_usd(a, {"run": {"max_usd": 1.5}}), 1.5)
         self.assertEqual(max_usd(SimpleNamespace(max_usd=0.2), {"run": {"max_usd": 1.5}}), 0.2)
         self.assertIsNone(max_usd(SimpleNamespace(max_usd=0), {"run": {"max_usd": 1.5}}))   # 0 on the line: off
-        self.assertIsNone(max_usd(a, {"run": {"max_usd": "x"}}))
+        self.assertEqual(max_usd(a, {"run": {"max_usd": "5"}}), 5)        # a number in quotes is one
         with self.assertRaises(ValueError):
             max_usd(SimpleNamespace(max_usd=-1), {})
 

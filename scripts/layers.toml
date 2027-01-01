@@ -230,6 +230,7 @@ work = [
     "notkept",
     "owed",
     "paidreview",
+    "piececost",
     "pieces",
     "pipeline",
     "pipeline_lock",

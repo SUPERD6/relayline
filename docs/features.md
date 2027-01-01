@@ -439,7 +439,7 @@ and refuses a detached or moved worktree, see [Safety](#safety)). After a verdic
 project card says who leads it, with a link to its switch-lead panel; text meant for your lead (not a command) is
 labelled "paste this to your lead".
 Its **Agent conversation** page shows what the agents wrote to each other on the board (`ccx say`), newest thread first; a thread stopped by the machine-message cap and a message that asks you (`@person`) show as to-dos, and you can reply from the page: shown first, written on a second click as you (via ui), at most 4000 characters, never run ([board](board.md#seeing-it-and-answering-in-ccx-ui---overview)). `ccx ui --export snapshot.html` writes a static copy, with `[redacted]` in place of what looks like a key or a password (and of a commit's full number); read it before you hand it on; `ccx config set ui.lang zh|en` picks the language.
-Its **Measured & where tokens go** page (read only) has three parts. (1) The published numbers (the hold-out and round-5 tables: arm, right, cost per success, wall median; the hold-out's external-repository rows, the clean ones, as their own small table; each table's limits in one line and a link to [measured](measured.md); a test checks every cell, by arm and run, against the tables in measured.md and measured.zh.md), then your own numbers from your ledger (runs, ok rate, API-equivalent $ per ok run, by mode and by agent), labelled "your runs, not a controlled comparison". (2) Where tokens go: one ledger across Claude and Codex, grouped by task (else label, else run); each run shows its fresh, cached, cache-write and output tokens and API-equivalent $ (and, when its logs say so, how many requests its own conversation made, the input of its first request and the mean input of one: the prefix re-sent each time, which is what a token-saving change has to lower; child sessions' requests are not counted there, while the token columns do include them), then its own child sessions (Codex children from the run record's `codex_children`, Claude ones from the sub-run's `<session>/subagents/*.jsonl`) and their share of the run; a run's own total already includes them. A run that resumes or continues an earlier one shows only what its children added (the earlier run's record is taken off, whatever the filter or group), and a Claude session taken up by several runs gives each run only the helper turns of its own time window. The share is not capped: above 100 % the page says the counts disagree. Filters: today / 7 days / all, and a project ("All projects" shows all of them even when `ccx ui --project` was used). Totals by agent come biggest first. The newest 40 tasks are listed and the page says how many were left out, with their tokens and $. (3) Lead conversations: the lead sessions that delegated, newest first; opening one reads its session file then (not before) with the same functions as `ccx lead --breakdown` and `ccx lead --cache`: what every turn re-reads, part by part, the advice, and the turns where the prompt cache broke with the likely cause. Only a session the ledger names is read; answers are capped in size; every label and line of session text is escaped; an empty hub says what to run.
+Its **Measured & where tokens go** page (read only) has three parts. (1) The published numbers (the hold-out and round-5 tables: arm, right, cost per success, wall median; the hold-out's external-repository rows, the clean ones, as their own small table; each table's limits in one line and a link to [measured](measured.md); a test checks every cell, by arm and run, against the tables in measured.md and measured.zh.md), then your own numbers from your ledger (runs, ok rate, API-equivalent $ per ok run, by mode and by agent), labelled "your runs, not a controlled comparison". (2) Where tokens go: one ledger across Claude and Codex, grouped by task (else label, else run); each run shows its fresh, cached, cache-write and output tokens and API-equivalent $ (and, when its logs say so, how many requests its own conversation made, the input of its first request and the mean input of one: the prefix re-sent each time, which is what a token-saving change has to lower; child sessions' requests are not counted there, while the token columns do include them; and "paid again": what its conversation had already sent and a later request did not read back from the cache, the first request after a pause included, counted where it is more than 5,000 tokens and a tenth of the request before, and not where the request is shorter by over a tenth (a compacted history); an estimate, usually low; not shown when a log does not say, or the work went on in a session whose earlier requests cannot be read), then its own child sessions (Codex children from the run record's `codex_children`, Claude ones from the sub-run's `<session>/subagents/*.jsonl`) and their share of the run; a run's own total already includes them. A run that resumes or continues an earlier one shows only what its children added (the earlier run's record is taken off, whatever the filter or group), and a Claude session taken up by several runs gives each run only the helper turns of its own time window. The share is not capped: above 100 % the page says the counts disagree. Filters: today / 7 days / all, and a project ("All projects" shows all of them even when `ccx ui --project` was used). Totals by agent come biggest first. The newest 40 tasks are listed and the page says how many were left out, with their tokens and $. (3) Lead conversations: the lead sessions that delegated, newest first; opening one reads its session file then (not before) with the same functions as `ccx lead --breakdown` and `ccx lead --cache`: what every turn re-reads, part by part, the advice, and the turns where the prompt cache broke with the likely cause. Only a session the ledger names is read; answers are capped in size; every label and line of session text is escaped; an empty hub says what to run.
 **Who leads**, on each project page (and under a task's history): the lead now, when each lead worked (from the
 handoff records in `.ccx/handoffs/`), and "Continue with Codex" / "Continue with Claude" (and DeepSeek where `dsh` is
 installed). The button runs `ccx handoff --to <other> --by <current> --cwd <project>` through the same second click,
@@ -962,6 +962,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      whose cost nothing here tells yet (it starts as long as anything is left), or by what a piece costs above the estimate;
      side by side, by what each of them costs above what was held for it. A budget of 0 means that nothing
      may be spent: no piece starts (unlike `--max-usd 0`, which is no limit).
+     Work on a piece that `ccx q run` does not start itself has the same money: `ccx resume`, `ccx run --after` or `--carry-on` and a late review
+     do not begin once the budget of the list or the piece is used up (the message names it; `ccx q budget N` raises the list's),
+     and what they cost is added to the piece. A `--max-usd` named there does not lift that budget. A part of a split piece goes on with its share
+     of the cap, not with the cap of the whole. A late review also waits while its list is stopped. Nothing is held out of the budget
+     for a run started this way while it works.
    - How to use a preset, step by step: [pipeline](pipeline.md).
    - The docs stage of `ccx way --preset` (experimental, effect Unknown; e.g. the built-in `full`) starts only after
      every stage before it passed. It is handed the task, the plan, what was built and the review, and may change
@@ -1775,6 +1780,12 @@ a quota fallback or as a reviewer on their own; automatic routing leaves them ou
 as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration
 and prices); the others need `--provider` / `--to` until they are calibrated.
 
+`[run] max_usd` takes a plain number, 0 for no limit. With anything else (`"$5"`, `"5 USD"`, `[]`, `true`, `false`, an empty text, a
+negative number) no job starts, and `ccx doctor` and `ccx config get run.max_usd` say so. Only a new `ccx run` or `ccx way --preset`
+with a `--max-usd` of its own still does; a queue and a job that goes on wait until the setting is right. The same holds where
+a file's `[run]` is no table, as long as no later file names a `max_usd`. `[run] max_tokens` is read the same way by what uses it (`ccx run`, `ccx resume`).
+An AI that puts another amount in the place of one that cannot be read asks you first, as for a higher cap.
+
 If the shared daily cap is invalid, `ccx config get run.paid_daily_usd` reports the error. `ccx config list` keeps
 the other settings visible and adds `error` to the affected entries. `ccx agents --now` marks affected tools
 unavailable. If `[run]` is malformed in `settings.toml`, repair the table there with the intended daily cap first.
@@ -1802,7 +1813,10 @@ and it also edits other git repositories outside the task's folder; set
 task's folder, so it neither shows, reviews nor undoes a change made elsewhere. If a write run changes nothing,
 read `stderr.<n>.log` in its run folder: a warning that `auto` was not available lands there. A tool call that is not approved
 is denied, never approved by ccx, so give write tasks a `--check`. An API-key setup (`GEMINI_API_KEY`) needs that
-name in `security.env_pass`.
+name in `security.env_pass`. A `ccx` command that Antigravity's own agent types counts as an AI's, as one of Claude Code or
+Codex does, and the record of a job it gives out names `antigravity` (seen with `agy` 1.6.7 on Linux and a stand-in for
+the model; not yet on Windows, nor in the desktop app or the IDE). Another tool started from a command of Antigravity's is
+taken for Antigravity too, unless `CCX_LEAD` names it (`CCX_LEAD=claude`).
 
 ## Experimental, measured, not recommended
 
@@ -2631,6 +2645,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Something in the project folder that is not in git, ignored or not, is never written over: when the piece brings a file of that name, the
   accept is refused, names it and touches nothing; move yours away and ask again. Do not make one
   while the merge runs: between that look and git's writing there is a moment.
+  A check speaks for the code as it was when its piece landed. When `ccx q accept` takes several pieces and something landed
+  after a piece's check, that check runs once more at the end, on the final code: each command once, and none when the last
+  piece's check was the same one and still showed its tests (so `--check CMD` costs nothing more). `checked_together` names the pieces that still pass.
+  `broken_together` (exit 2) names the ones that do not any more (`ids`) and what landed after them (`landed_after`).
+  Nothing is taken back then, as each of them passed what it was asked for: `next` gives the `ccx undo` of the later ones, or
+  put it right on top. A piece that replaces an earlier one's work on purpose is named here too. `not_checked_together` (exit 2) says why a check gave no answer there (the batch had stopped, somebody
+  moved the project). A plan's `changed_only` is judged only when its piece lands.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch

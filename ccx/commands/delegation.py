@@ -19,7 +19,7 @@ from pathlib import Path
 from .. import (allowlist, alongside, beside, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
                personcheck, pictures, plan_check, prepare, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
+from ..config import DELEGATE_AGENTS, LimitWrong, PROVIDER_AGENTS, TIER_ORDER, job_cap, load_config, paths, provider_of, require_hub, usual_cap
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
@@ -504,10 +504,8 @@ def caps(a, cfg: dict) -> dict:
 
 def max_tokens(a, cfg: dict) -> int | None:
     """#1616: --max-tokens, else [run] max_tokens; 0 = no limit (None). A negative one is an error."""
-    v = a.max_tokens if getattr(a, "max_tokens", None) is not None else (cfg.get("run") or {}).get("max_tokens")
-    if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
-        raise ValueError("--max-tokens / [run] max_tokens must be 0 (no limit) or a positive whole number")
-    return v or None
+    typed = getattr(a, "max_tokens", None)
+    return usual_cap(cfg, "max_tokens") if typed is None else job_cap("max_tokens", typed)
 
 
 def dry_run_flag(a) -> bool:
@@ -1197,7 +1195,7 @@ def _go(p, a, req: Request, caller: str, cwd: Path, background_id) -> dict:
                     next_step="wait for the run or process named in the error, then run this task again")
         raise
     except jobcost.JobSpent as e:
-        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=jobcost.NEXT)
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=e.how or jobcost.NEXT)
         raise
     except ModelNotAllowed as e:        # #1059: under --bg a finished record too, or `ccx show --wait` would wait it out
         _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
@@ -1735,7 +1733,7 @@ def _run_step(req, p, before: dict, begin=None) -> dict:
             req.route = {**(req.route or {}), "again_of": before["run_id"]}      # but for what its review goes by
         return run(req, p)
     except jobcost.JobSpent as e:                # `ccx task resume` has no option for it
-        raise ValueError(f"{e.used} To go on, give more than it has used: ccx resume {before['run_id']} {e.flag} N \"go on\" "
+        raise ValueError(str(e) if e.how else f"{e.used} To go on, give more than it has used: ccx resume {before['run_id']} {e.flag} N \"go on\" "
                          "(0 = no limit)") from None
 
 
@@ -2188,7 +2186,7 @@ def _cmd_resume(a, admission=None) -> int:
         raise
     except jobcost.JobSpent as e:       # used up meanwhile
         prev = ledger.load_run(p, a.run_id)
-        _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"), next_step=jobcost.NEXT)
+        _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"), next_step=e.how or jobcost.NEXT)
         raise
     except NothingToResume as e:        # #1215: started anew meanwhile, or its task text went: a record, as below
         prev = ledger.load_run(p, a.run_id)
@@ -2543,7 +2541,7 @@ def cmd_batch(a) -> int:
             return alone(r)
         except NotNow as e:
             return {"label": r.label, **e.row}
-        except (holds.Held, diskroom.NotStarted, NoRungLeft, BranchUnavailable) as e:
+        except (holds.Held, diskroom.NotStarted, NoRungLeft, BranchUnavailable, LimitWrong) as e:
             # #1656: this piece could not start. The others' receipts are still given.
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
