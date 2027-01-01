@@ -51,7 +51,7 @@ def no_result(rec: dict) -> bool:
 
 def to_be_seen(rec: dict) -> bool:
     """A person looks first: nothing does the work again meanwhile."""
-    return rec.get("kind") in ("check_baseline_failed", "main_moved") or no_result(rec)
+    return rec.get("kind") in ("check_baseline_failed", "main_moved", "changed_outside") or no_result(rec)
 
 
 def how_it_ended(rec: dict) -> tuple[str, str | None]:

@@ -400,6 +400,27 @@ def test_an_amended_commit_of_somebody_else_is_not_the_runs(p, repo):
     assert c["own_commits"] == [] and c["merged_in"] == [git(repo, "rev-parse", "HEAD")] and "before.py" in c["merged_files"]
 
 
+def test_the_same_when_the_run_signs_what_git_notes(p, repo, monkeypatch):
+    """ccx/outside.py: git then leaves out whether a commit was amended or picked from elsewhere."""
+    main = git(repo, "symbolic-ref", "--short", "HEAD")
+    git(repo, "checkout", "-qb", "work"), git(repo, "worktree", "add", "-q", "../other", main)
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+    commit(repo, "before.py")
+    theirs = commit(repo.parent / "other", "theirs.py")
+    monkeypatch.delenv("GIT_AUTHOR_DATE")
+    run = Run(p, repo, both=True)
+    monkeypatch.setenv("GIT_REFLOG_ACTION", "ccx-run-20270101-000000-1111")
+    put(repo, "before.py", "better\n"), git(repo, "commit", "-q", "--amend", "-am", "before, better")
+    amended = git(repo, "rev-parse", "HEAD")
+    git(repo, "cherry-pick", theirs)
+    picked, first = git(repo, "rev-parse", "HEAD"), commit(repo, "one.py")
+    put(repo, "one.py", "better\n"), git(repo, "commit", "-q", "--amend", "-am", "one, better")
+    run.end()
+    c = run.last()
+    assert set(c["own_commits"]) == {first, git(repo, "rev-parse", "HEAD")}
+    assert set(c["merged_in"]) == {amended, picked} and {"before.py", "theirs.py"} <= set(c["merged_files"])
+
+
 def test_a_commit_just_before_the_run_is_not_its_own(p, repo):
     """In the same second even: the log is counted, no clock is read."""
     git(repo, "checkout", "-q", "--detach")

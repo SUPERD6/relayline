@@ -15,6 +15,7 @@ from .holds import FOLDERS
 from .runroot import queue_piece
 
 TYPED, LOOKED, TESTS, STOPPED = "typed-checks", "looked", "project-tests", "dispatch-stopped.json"          # TESTS: testcmd.NAME
+MAY_CHANGE = "may-change"                 # firstchange._yes: the projects that AIs may change files in
 QUEUES = "queues"                       # queuecopy.folder: the queue lines ccx wrote
 FIELDS = ("own_files_changed", "own_files_longer")
 
@@ -84,29 +85,29 @@ def _lost(was: dict, now: dict) -> list[Path]:
     return [f for f, (whose, lines) in was.items() if isinstance(lines, bytes) and not there(f, whose, lines)]
 
 
-def _files(d: Path) -> dict[str, Path]:
+def files_in(d: Path) -> dict[str, Path]:
     """The files in and below `d`, without the ones ccx is just writing."""
     return {os.path.relpath(os.path.join(at, n), d): Path(at, n)
             for at, _, names in os.walk(d) for n in names if not n.endswith(".tmp")}
 
 
 def _holds(p: Paths) -> dict[Path, str]:
-    return {f: _hold(_read(f)) for x in FOLDERS for f in _files(p.state / x).values()}
+    return {f: _hold(_read(f)) for x in FOLDERS for f in files_in(p.state / x).values()}
 
 
 def look(p: Paths) -> dict:
     lists = {f: _read(f) for f in growing(p)}
-    folders = [p.state / x for x in (*FOLDERS, TYPED, LOOKED, TESTS, QUEUES)]
+    folders = [p.state / x for x in (*FOLDERS, TYPED, LOOKED, MAY_CHANGE, TESTS, QUEUES)]
     return {"fixed": {f: _digest(_read(f)) for f in fixed(p)},
             "growing": {f: _whole(x) for f, x in lists.items()}, "queues": _queues(p),
             "begun": _digest(_read(p.state / QUEUES / "begun.json")),
-            "tests": {n: _digest(_read(f)) for n, f in _files(p.state / TESTS).items()}, "holds": _holds(p), "stopped": (p.state / STOPPED).exists(),
-            **{x: set(_files(p.state / x)) for x in (TYPED, LOOKED)},
+            "tests": {n: _digest(_read(f)) for n, f in files_in(p.state / TESTS).items()}, "holds": _holds(p), "stopped": (p.state / STOPPED).exists(),
+            **{x: set(files_in(p.state / x)) for x in (TYPED, LOOKED, MAY_CHANGE)},
             # a link in place of one of them, with the same in it
             "real": {f: os.path.realpath(f) for f in (*fixed(p), *lists, *folders)}}
 
 
-def _approved(lines: bytes) -> bool:
+def approved(lines: bytes) -> bool:
     for line in lines.splitlines():
         try:
             if json.loads(line).get("state") == "approved":
@@ -129,7 +130,7 @@ def compare(p: Paths, before: dict) -> tuple[list[str], list[str]]:
             continue
         if not (isinstance(new, bytes) and isinstance(had, bytes) and new.startswith(had)):
             changed.append(f)
-        elif _approved(new[len(had):]):
+        elif approved(new[len(had):]):
             longer.append(f.name)
     # a hold that appears is ccx's own; one that is gone, or is about something else now, lets work go on
     changed += [f for f, was in before["holds"].items() if now["holds"].get(f) != was]
@@ -141,7 +142,7 @@ def compare(p: Paths, before: dict) -> tuple[list[str], list[str]]:
         changed.append(p.state / STOPPED)
     if before[TYPED] - now[TYPED]:
         changed.append(p.state / TYPED)
-    longer += [x for x in (TYPED, LOOKED) if now[x] - before[x]]
+    longer += [x for x in (TYPED, LOOKED, MAY_CHANGE) if now[x] - before[x]]
     if before["tests"] != now["tests"]:          # a click for another job, at the page, while this one is tested
         longer.append(TESTS)
     return list(dict.fromkeys(map(str, changed))), longer

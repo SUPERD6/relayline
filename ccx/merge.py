@@ -54,7 +54,7 @@ TAIL_CHARS = 1500            # of a failed check's output, in the follow-up
 NOT_DONE = ("check_failed", "check_broken", "check_baseline_failed", "no_changes", "review_issues", "review_failed")
 # the merged run's own verdict that no piece can pass on its own check: the review (after its fix round) or ccx
 # turned the whole diff down, or nothing changed
-HELD = ("check_broken", "no_changes", "review_issues", "review_failed", "main_moved")
+HELD = ("check_broken", "no_changes", "review_issues", "review_failed", "main_moved", "changed_outside")
 UNVERIFIED = "unverified"
 NOT_REDONE = (BASELINE_FAILED, UNVERIFIED)       # not done, and doing the piece again would not change that
 # the run stopped for a reason another run would meet again: start nothing more, hand it back to the lead

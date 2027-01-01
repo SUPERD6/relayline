@@ -141,7 +141,7 @@ def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=Fa
     if (facts["execution"] != "finished" or rec.get("stop_requested")
             or item.get("status") in ("doing", "todo", "split", "dep_blocked")):
         return "stale", []
-    if rec.get("kind") == "main_moved":             # the person looks at the remote first
+    if rec.get("kind") in ("main_moved", "changed_outside"):             # the person looks first
         return "blocked", []
     if facts["delivery"] == "partial":
         return "partial", ["reject"]

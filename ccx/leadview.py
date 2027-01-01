@@ -204,6 +204,10 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append("the remote's main branch moved meanwhile")
     if res.get("remote_main_not_checked"):
         notes.append(res["remote_main_not_checked"])
+    if res.get("local_main"):
+        notes.append("the main branch here moved meanwhile, not by this run")
+    if res.get("outside_not_checked"):
+        notes.append(res["outside_not_checked"])
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))
@@ -279,7 +283,7 @@ def receipt_status(res: dict) -> str | None:
 
 
 def receipt_outcome(res: dict) -> str:
-    if res.get("kind") in ("check_failed", "check_broken", "check_baseline_failed", "main_moved"):
+    if res.get("kind") in ("check_failed", "check_broken", "check_baseline_failed", "main_moved", "changed_outside"):
         return f"outcome={res['kind']}"
     if not res.get("ok"):
         return "ok=false"
@@ -321,8 +325,8 @@ def receipt_headline(res: dict) -> str:
         return "STOPPED"
     if (res.get("review") or {}).get("verdict") in ("issues", "fail") or res.get("open_issues"):
         return "REVIEW_ISSUES"
-    if res.get("kind") == "main_moved":            # the work may be right: the person looks
-        return "MAIN_MOVED"
+    if res.get("kind") in ("main_moved", "changed_outside"):            # the work may be right: the person looks
+        return res["kind"].upper()
     status = receipt_status(res)
     if status == "partial" and res.get("plain_reply"):
         return "UNVERIFIED" if res.get("ok") else "FAILED"
@@ -439,7 +443,7 @@ def line(res: dict) -> dict:
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
               "not_read_only", "paid_overflow", "passed_over", "open_issues", "work_run",
-              "remote_main", "remote_main_not_checked", "not_brought"):
+              "remote_main", "remote_main_not_checked", "local_main", "outside_not_checked", "not_brought"):
         if res.get(k):
             out[k] = res[k]
     if res.get("worktree_base") == "branch":

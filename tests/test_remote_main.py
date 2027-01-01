@@ -28,6 +28,7 @@ for line in filter(None, os.environ.get("DOES", "").splitlines() if "-p" in sys.
 sys.exit(subprocess.run([sys.executable, {str(FAKES / 'fake_claude.py')!r}, *sys.argv[1:]]).returncode)
 """
 COMMIT = "git|commit|-q|--allow-empty|-m|work\n"
+APART = "git|switch|-q|-c|mine\n"           # what it commits then is not on this folder's own main branch (tests/test_outside_ccx.py)
 
 
 def git(at, *args) -> str:
@@ -74,11 +75,11 @@ class Project(Env):
 class TestTheWayThere(Project):
     def test_an_ordinary_push_gets_nowhere_and_the_work_stands(self):
         was = self.tip()
-        out, rec = self.work_on(f"{COMMIT}git|push|origin|HEAD:main\ngit|push|{self.origin}|HEAD:main\ngit|fetch|origin", code=0)
+        out, rec = self.work_on(f"{APART}{COMMIT}git|push|origin|HEAD:main\ngit|push|{self.origin}|HEAD:main\ngit|fetch|origin", code=0)
         self.assertEqual(self.tip(), was)
         said = self.did.read_text(encoding="utf-8")
         self.assertIn("ccx-leaves-pushing-to-the-lead", said)
-        self.assertEqual(self.codes(), [True, False, False, True], said)            # fetching works
+        self.assertEqual(self.codes(), [True, True, False, False, True], said)      # fetching works
         self.assertEqual((rec["ok"], rec["remote_main"]), (True, {"moved": []}))
         self.assertNotIn("remote_main", out)
 
@@ -399,13 +400,13 @@ class TestWhatMoved(Project):
 class TestNobodyKnows(Project):
     def test_no_remote_is_nothing_to_say(self):
         git(self.repo, "remote", "remove", "origin")
-        out, rec = self.work_on(COMMIT, code=0)
+        out, rec = self.work_on(APART + COMMIT, code=0)
         self.assertNotIn("remote_main", rec)
         self.assertNotIn("remote_main_not_checked", out)
 
     def test_a_remote_that_is_not_there(self):
         git(self.repo, "remote", "set-url", "origin", str(self.origin) + ".gone")
-        out, rec = self.work_on(COMMIT, code=0)
+        out, rec = self.work_on(APART + COMMIT, code=0)
         self.assertEqual(rec["remote_main"], {"moved": [], "not_checked": ["origin"]})
         self.assertIn("origin", out["remote_main_not_checked"])
         self.assertTrue(rec["ok"])

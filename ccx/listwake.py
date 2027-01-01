@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import alarm, nod, oslock, queue as wq, standby, waitlist
+from . import alarm, nod, oslock, outside, queue as wq, standby, waitlist
 from .agents import all_adapters
 from .childenv import INBOX, NATIVE_OWN
 from .config import load_config
@@ -152,6 +152,7 @@ def _only_commits(root: Path, was: str) -> bool:
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         for line in git(root, "log", "-g", "--no-show-signature", "-n", "1000", "--format=%H %gs", "HEAD", "--").stdout.splitlines():
             at, _, how = line.partition(" ")
+            how = outside.how(how)
             if at == was:
                 return True
             if not how.startswith(("commit", "cherry-pick", "revert", "merge ")):
