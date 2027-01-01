@@ -596,7 +596,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
                          "passed": None if c.get("stopped") else bool(c.get("passed"))}
         if c.get("stopped"):                        # #828: ended by `ccx stop`: no verdict, not a failure
             slim["check"]["stopped"] = True
-        if c.get("none_ran") or c.get("unconfirmed"):       # #2314: it passed, and no test was seen to run
+        if c.get("none_ran") or c.get("unconfirmed"):       # #2314: it ended well, and its tests were not seen to pass
             slim["check"]["unconfirmed"] = True
         if c.get("unchanged_tree"):                 # the run changed nothing: the check ran on the tree it found
             slim["check"]["unchanged_tree"] = True

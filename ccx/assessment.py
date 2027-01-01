@@ -16,8 +16,8 @@ check_status(record) -> str          the check ccx itself ran
     "missing"       no ccx check
     "passed"        it passed
     "self_checked"  it passed, but only on tests the sub-agent wrote or changed (kind ok_self_checked)
-    "unconfirmed"   the command ended well, but it ran no test or nothing shows that one ran (`none_ran`, `unconfirmed`,
-                    #2314: ccx/testsran.py). Never a pass: somebody looks at the work and says so
+    "unconfirmed"   the command ended well, but it ran no test, nothing shows that one ran, or its report says that one
+                    failed (`none_ran`, `unconfirmed`, #2314: ccx/testsran.py). Never a pass: somebody looks at the work and says so
     "weak"          it passed, but the check is weak: a check that passed wrong work before (J7), an unchanged
                     tree, tests the sub-agent edited (basis_changed), or a program from the folder the sub-agent
                     worked in (`program_from_task_dir`, `programs_passed_over`, #774: ccx/check_programs.py)
@@ -198,7 +198,8 @@ def check_status(record: object) -> str:
 
 
 def not_seen_to_run(check: dict) -> str:
-    """Why a check that passed is no result (#2314): it ran no test, or nothing shows that one ran (ccx/testsran.py). "" otherwise."""
+    """Why a check that passed is no result (#2314): it ran no test, nothing shows that one ran, or its report says that one
+    failed (ccx/testsran.py). "" otherwise."""
     return str(check.get("none_ran") or check.get("unconfirmed") or "")
 
 
