@@ -19,6 +19,7 @@ from . import board, decisions as queue_decisions, desk_seen, holds, ledger, met
 from . import leadview, notin, waiting, wholejob, workbench_history
 from .assessment import asks, assess, review_gap, review_of
 from .gitpaths import _group
+from .safely import as_dict
 from .viewdata import RUN_ID as RUN_ID, visible_run as _read_run
 from .workbench_history import parent as _parent
 
@@ -37,10 +38,6 @@ def _project(root: Path) -> str:
 
 def _number(n):
     return n if ledger.is_finite_num(n) else None
-
-
-def _dict(x) -> dict:
-    return x if isinstance(x, dict) else {}
 
 
 def _text(x, limit=2000) -> str:
@@ -72,7 +69,7 @@ def _recent_activity(rd, run_dir, rec):
 
 
 def _metered(attempt):
-    usage = _dict(attempt.get("usage"))
+    usage = as_dict(attempt.get("usage"))
     keys = ("input_tokens", "output_tokens", "cache_write_tokens", "cached_input_tokens")
     return (all(k in usage for k in keys[:2])
             and all(type(usage.get(k, 0)) is int and usage.get(k, 0) >= 0 for k in keys))
@@ -153,7 +150,7 @@ def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=Fa
     if (facts["check"] in ("failed", "broken", "unknown") or facts["review"] in ("issues", "unknown", "not-run")
             or rec.get("ok") is not True
             or rec.get("kind") not in (None, "ok", "ok_self_checked")
-            or _dict(rec.get("namecheck")).get("hits")):
+            or as_dict(rec.get("namecheck")).get("hits")):
         return "rework", ["reject"]
     if item.get("status") == "unverified":
         return "unverified", ["reject"] if item.get("worktree") else ["accept", "reject"]
@@ -173,10 +170,10 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
     rec = (earlier or wholejob.Earlier(rd.p, load=rd.json_file))(rec) if rec else rec
     if run_dir and not undone and (run_dir / "undone.json").exists():
         undone = {"undo_unreadable": True}
-    result = _dict(rec.get("result"))
+    result = as_dict(rec.get("result"))
     attempts = rec.get("attempts") or []
-    last = _dict(attempts[-1]) if attempts else {}
-    v = _dict(rec.get("verdict"))
+    last = as_dict(attempts[-1]) if attempts else {}
+    v = as_dict(rec.get("verdict"))
     sources = {"run": v, "ledger": event, "queue": {"ok": item.get("verdict")}}
     receipts = {k: d["ok"] if type(d.get("ok")) is bool and not d.get("soft") else None
                 for k, d in sources.items()}
@@ -210,7 +207,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
     if rec.get("state") == "running":
         stamp = _modified(run_dir / "run.json") or stamp
         beat = _modified(run_dir / "beat")
-        current = _dict(rec.get("current"))
+        current = as_dict(rec.get("current"))
         pid = rec.get("ccx_pid")
         if type(pid) is int and 0 < pid < 2**31 and rec.get("host") == socket.gethostname():
             owner_alive = runners.ccx_alive(rec)
@@ -232,8 +229,8 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
         title = viewdata.brief_of(run_dir, rd)
     pid = _project(root)
     qid = item.get("id")
-    end = _dict(rd.json_file(run_dir / "end.json")).get("tree") if run_dir else None
-    undo = _dict(rd.json_file(run_dir / "undo.json")) if run_dir else {}
+    end = as_dict(rd.json_file(run_dir / "end.json")).get("tree") if run_dir else None
+    undo = as_dict(rd.json_file(run_dir / "undo.json")) if run_dir else {}
     row = {"key": _digest(pid, "q" if qid else "run", qid or rid), "project": pid,
            "revision": _digest(rec, item, event, undone, end, undo, conflict, checkpoint),
            "source": "queue" if qid else "run", "checkpoint": checkpoint[1] if checkpoint else None,
@@ -253,7 +250,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=Non
     elif status == "asks":
         row.update(key=_digest(pid, "question", rid), question=viewdata.said(" ".join(asks(rec))), answer_with=needsyou.answer_line(rec))
     return Entry(root, row, rec, item, dropped=dropped, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
-                 after=_dict(undo.get("after")))
+                 after=as_dict(undo.get("after")))
 
 
 def thread_messages(es) -> list[dict]:
@@ -341,8 +338,8 @@ class Entry:
                  "text": _text(m.get("text"), viewdata.CONV_MSG_CHARS)} for m in messages],
                 "omitted": len(self.messages) - len(messages)}
         rec, item = self.record or {}, self.item or {}
-        result, review = _dict(rec.get("result")), review_of(rec)
-        check = _dict(rec.get("check"))
+        result, review = as_dict(rec.get("result")), review_of(rec)
+        check = as_dict(rec.get("check"))
         check = viewdata.check_view(check and {**check, "tail": viewdata.said(check.get("tail"))})         # before it is cut there
         verdict = self.verdict or {}
         related = []
@@ -355,7 +352,7 @@ class Entry:
         return {**self.row, "cwd": rec.get("cwd") or str(self.root), "kind": rec.get("kind"),
                 "review_gap": review_gap(rec), "acceptance_hint": leadview.acceptance_hint(rec),
                 "caller": rec.get("caller"), "session": rec.get("session_id"), "started": rec.get("ts"),
-                "retry_after": _text(_dict((rec.get("attempts") or [{}])[-1]).get("retry_after"), 150),
+                "retry_after": _text(as_dict((rec.get("attempts") or [{}])[-1]).get("retry_after"), 150),
                 "brief": _text(item.get("brief") or (viewdata.brief_of(rd.p.runs / rec["run_id"], rd) if rec else "")),
                 "summary": _text(result.get("summary") or rec.get("error") or item.get("summary"), 6000),
                 "next": _text(result.get("next_step") or item.get("why")),
@@ -374,7 +371,7 @@ class Entry:
                 "attempts": [{**{k: a.get(k) for k in ("agent", "model", "effort", "ae_usd", "usage_partial")},
                               "seconds": None if a.get("seconds_unknown") else a.get("seconds")}
                              for a in rec.get("attempts") or [] if isinstance(a, dict)],
-                "usage": _totals(rec), "chain": _dict(rec.get("cost_chain")) or None}
+                "usage": _totals(rec), "chain": as_dict(rec.get("cost_chain")) or None}
 
 
 def _bound_run(item):
@@ -437,7 +434,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             record = rd.json_file(f, stat=st)
             recent = st.st_mtime >= since
             if not recent:
-                old = _dict(record)
+                old = as_dict(record)
                 recent = old.get("state") == "running" and (_modified(d / "beat") or 0) >= since
                 if not recent and not (old.get("resumed_from") or old.get("review_of") or old.get("task")):
                     continue

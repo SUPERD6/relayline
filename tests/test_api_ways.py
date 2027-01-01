@@ -16,6 +16,7 @@ from unittest import mock
 
 from ccx import api, apispec, ui, viewdata
 from ccx.config import Paths
+from _api_answers import answer_faults
 from test_api_starts import Calls, recorded
 from test_api_writes import writes
 
@@ -36,7 +37,7 @@ class TestTheCommandLine(Calls):
         out = recorded(once)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         if name in SPEC["calls"]:
-            self.assertEqual(apispec.answer_faults(SPEC, name, out), [])
+            self.assertEqual(answer_faults(SPEC, name, out), [])
         return out.get("data") or out["error"]
 
     def test_from_a_wish_to_a_result_and_back(self):
@@ -114,7 +115,7 @@ class TestTheWebPage(Calls):
 
     def test_what_it_asks_and_does(self):
         out = self.post("look", {})
-        self.assertEqual((apispec.answer_faults(SPEC, "look", out), out["ok"], out["stage"]), ([], True, "trial"))
+        self.assertEqual((answer_faults(SPEC, "look", out), out["ok"], out["stage"]), ([], True, "trial"))
         plan = self.post("plan", {"wish": {"task": "add x " + "长" * 20000, "to": {"agent": "codex"}, "mode": "write"}, "project": self.pid})["data"]["plan"]
         with writes("a.py=x = 1"):
             jid = recorded(lambda: self.post("start", {"plan": plan["id"], "request_id": "1"}))["data"]["done"]["job"]["id"]
@@ -163,7 +164,7 @@ class TestTheWebPage(Calls):
             self.assertTrue(self.post("look", {})["ok"])
             for name in ("start", "go_on", "accept", "undo", "answer", "confirm"):
                 out = self.post(name, {})
-                self.assertEqual((out["error"]["code"], apispec.answer_faults(SPEC, name, out)), ("not_allowed", []))
+                self.assertEqual((out["error"]["code"], answer_faults(SPEC, name, out)), ("not_allowed", []))
             self.assertEqual(self.post("stop", {})["error"]["code"], "bad_request")               # stopping is never held up
 
 

@@ -10,9 +10,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from ccx import apispec, ledger, projects, ui
+from ccx import ledger, projects, ui
 from ccx.commands.ui import _interface
 from ccx.config import paths
+from _api_answers import answer_faults
 from test_adapters import AdapterEnv
 from test_api_reads import SPEC
 from test_available import claude_quota
@@ -39,7 +40,7 @@ def page(project, *, workbench=False):
 def read(srv, name, *, ok=True, **args):
     status, out = post(srv, "/api/v1/" + name, {"trial": True, **args})
     assert status == 200 and out["ok"] is ok, out
-    assert apispec.answer_faults(SPEC, name, out) == []
+    assert answer_faults(SPEC, name, out) == []
     return out["data"] if ok else out["error"]
 
 
@@ -50,7 +51,7 @@ class TestJobReads(JobsEnv):
 
     def job(self, rid, code=0):
         out = self.j("api", "v1", "job", json.dumps({"id": rid}), "--trial", code=code, env={"CCX_LEAD": "claude"})
-        assert apispec.answer_faults(SPEC, "job", out) == []
+        assert answer_faults(SPEC, "job", out) == []
         assert out["ok"] is (code == 0)
         return out["data"]["job"] if out["ok"] else out["error"]
 

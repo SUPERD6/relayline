@@ -287,14 +287,7 @@ def _shown(e: dict) -> dict:
 def readable(es: list[dict]) -> list[dict]:
     """Records as `ccx board` prints them (`_shown`): one without words or a recipient is left out, with one stderr
     line."""
-    out, bad = [], []
-    for e in es:
-        try:
-            out.append(_shown(e))
-        except (KeyError, TypeError) as err:
-            bad.append(type(err).__name__)
-    memory.say_skipped("board message", bad)
-    return out
+    return memory.readable(es, _shown, "board message")
 
 
 def post_run(root: Path, record: dict, phase: str, *, via: str = "ccx") -> dict:

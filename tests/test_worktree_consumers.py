@@ -71,24 +71,15 @@ def test_inside_l2_merge_keeps_the_existing_merge_gates(tmp_path, monkeypatch):
     assert "y2 = 2" in (repo / "a.py").read_text(encoding="utf-8")
 
 
-def test_recent_runs_includes_inside_worktrees_of_the_project(tmp_path):
-    import time
-    from ccx import handoff
-    from ccx.config import Paths
+def test_runs_in_worktrees_of_the_project_are_its_own(tmp_path):
+    from ccx.queueruns import _here
     from ccx.workspace import worktree_path
 
-    p = Paths(tmp_path / "hub")
     root = canonical(tmp_path / "app")
     other = canonical(tmp_path / "other")
-    for rid, repo, location in (("inside", root, "inside"), ("sibling", root, "sibling"),
-                                ("other-inside", other, "inside"), ("other-sibling", other, "sibling")):
-        rec = {"run_id": rid, "to": "codex", "cwd": str(worktree_path(repo, rid, location)),
-               "ts": time.time(), "attempts": [], "result": {"status": "done", "summary": rid}}
-        d = p.runs / rid
-        d.mkdir(parents=True)
-        ledger.write_record(d, rec)
-        ledger.append(p, rec)
-    assert {r["run_id"] for r in handoff._recent_runs(p, root)} == {"inside", "sibling"}
+    root.mkdir()
+    for repo, location, its in ((root, "inside", True), (root, "sibling", True), (other, "inside", False), (other, "sibling", False)):
+        assert _here(worktree_path(repo, "run-1", location), root) is its, (repo, location)
 
 
 @pytest.mark.parametrize("cwd", [
@@ -137,10 +128,7 @@ def test_subdirectory_weak_checks_keep_their_main_key_in_soft_verdicts(tmp_path)
 @pytest.mark.skipif(os.name != "nt", reason="Windows paths are case insensitive")
 @pytest.mark.parametrize("layout", [".CCX/WORKTREES", ".cCx/WoRkTrEeS", ".CCX-WORKTREES"])
 def test_windows_worktree_consumers_recognize_uppercase_layouts(tmp_path, layout):
-    import time
-    from ccx import handoff
     from ccx.queueruns import _here
-    from ccx.config import Paths
 
     tmp_path = canonical(tmp_path)
     root = tmp_path / "app"
@@ -152,14 +140,6 @@ def test_windows_worktree_consumers_recognize_uppercase_layouts(tmp_path, layout
     assert _here(wt, root)
     assert ui.project_root(str(wt)) == root
     assert ledger.check_key("check", str(wt)) == ledger.check_key("check", str(root))
-    p = Paths(tmp_path / "hub")
-    rec = {"run_id": "upper", "cwd": str(wt), "ts": time.time(), "attempts": [],
-           "to": "codex", "result": {"status": "done"}}
-    d = p.runs / "upper"
-    d.mkdir(parents=True)
-    ledger.write_record(d, rec)
-    ledger.append(p, rec)
-    assert [r["run_id"] for r in handoff._recent_runs(p, root)] == ["upper"]
 
 
 @pytest.fixture(params=["symlink", "short"])
@@ -192,10 +172,8 @@ def path_alias(tmp_path, request):
 
 @pytest.mark.parametrize("location", ["sibling", "inside"])
 def test_worktree_aliases_share_paths_and_project_keys(tmp_path, path_alias, location, monkeypatch):
-    import time
-    from ccx import handoff, queueruns, workspace
+    from ccx import queueruns, workspace
     from ccx.commands import workqueue
-    from ccx.config import Paths
 
     root = canonical(tmp_path) / "project-with-a-long-name"
     root.mkdir()
@@ -216,15 +194,8 @@ def test_worktree_aliases_share_paths_and_project_keys(tmp_path, path_alias, loc
     monkeypatch.setattr(workspace, "_git", lambda cwd, *args: (0, "ccx/run-with-a-long-name"))
     fields = workqueue._tree_fields({"cwd": str(alias_wt), "mode": "write"}, root)
     assert fields["worktree"] == str(wt)
-    p = Paths(tmp_path / "hub")
-    for rid, cwd in (("project", alias_root), ("subdir", alias_root / "src"), ("worktree", alias_wt)):
-        rec = {"run_id": rid, "cwd": str(cwd), "to": "codex", "ts": time.time(), "attempts": [],
-               "result": {"status": "done"}}
-        d = p.runs / rid
-        d.mkdir(parents=True)
-        ledger.write_record(d, rec)
-        ledger.append(p, rec)
-    assert {r["run_id"] for r in handoff._recent_runs(p, root)} == {"project", "subdir", "worktree"}
+    for cwd in (alias_root, alias_wt, alias_wt / "src"):
+        assert queueruns._here(cwd, root), cwd
 
 
 def test_demo_reads_config_only_after_isolating_its_hub(tmp_path, monkeypatch):

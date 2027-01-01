@@ -2291,6 +2291,493 @@ class _PersonCheckRefused(Exception):
             self.body["copy"] = copy
 
 
+class Handler(BaseHTTPRequestHandler):
+    """What the server answers. Each `UI` serves with a subclass of its own that names it in `ui`."""
+    ui: UI
+    server_version = "ccx-ui"
+    sys_version = ""
+
+    def log_message(self, *a):            # quiet: the terminal shows only the URL and the exit
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
+        self._drain()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", CSP)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _deny(self, why: str):
+        self._send(403, json.dumps({"error": why}).encode())
+
+    def _host_ok(self) -> bool:
+        port = self.server.server_address[1]
+        return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def _token_ok(self) -> bool:
+        return hmac.compare_digest(self.headers.get("X-CCX-Token", ""), self.ui.token)
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._deny("host")
+        path = urlsplit(self.path).path
+        if urlsplit(self.path).query.startswith("once="):
+            return self._first(urlsplit(self.path).query.removeprefix("once="))
+        if self.ui.chat:
+            return self._chat_page(path)
+        if self.ui.workbench:
+            name = {"/": "workbench.html", "/workbench": "workbench.html"}.get(path, path.lstrip("/"))
+            if name in WORKBENCH_TYPES:
+                return self._send(200, _static(name), WORKBENCH_TYPES[name])
+            if not path.startswith("/api/"):
+                return self._send(404, b'{"error":"not found"}')
+        if path == "/settings" or (path in ("/", "/index.html") and self.ui.agent_settings()["enabled"]):
+            return self._send(200, _static("agent.html"), TYPES["index.html"])
+        if path == "/agent-strings.json":
+            return self._send(200, _agent_strings(), TYPES["strings.json"])
+        name = {"/": "index.html"}.get(path, path.lstrip("/"))
+        if re.fullmatch(r"/runs(?:/[A-Za-z0-9_-]{1,64})?/?", path):
+            name = "index.html"
+        if name in TYPES:
+            return self._send(200, _static(name), TYPES[name])
+        if name in {"panels/shell.js", *(f"panels/{key}.js" for key in console.REGISTRY)}:
+            try:
+                return self._send(200, _static(name), TYPES["app.js"])
+            except FileNotFoundError:
+                return self._send(404, b'{"error":"not found"}')
+        if not path.startswith("/api/"):
+            return self._send(404, b'{"error":"not found"}')
+        if not self._token_ok():
+            return self._deny("token")
+        try:
+            if path == "/api/person-check":
+                status = _person_status()
+                if status.get("available") is True:
+                    status = {**status, "reply_copy_only": self.ui._person_gate(path, "say", probe=True) == "copy"}
+                return self._send(200, json.dumps(status).encode())
+            if self.ui.workbench:              # its own reads, read-only stream/health, and one run's recorded diff (/api/judge/)
+                if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
+                    out = self.ui.desk.snapshot() if path == "/api/workbench" else self.ui.desk.detail(path.rsplit("/", 1)[1])
+                    return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                if re.fullmatch(r"/api/workbench/stream/[A-Za-z0-9_-]{1,64}", path):
+                    from . import workbench_stream
+                    q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                    rid = path.rsplit("/", 1)[1]
+                    raw_after, raw_limit = q.get("after", "0"), q.get("limit", "120")
+                    if (len(raw_after) > 18 or len(raw_limit) > 10
+                            or not re.fullmatch(r"[0-9]+", raw_after)
+                            or not re.fullmatch(r"[0-9]+", raw_limit)):
+                        return self._send(400, b'{"error":"invalid_query"}')
+                    out = workbench_stream.read_stream(
+                        self.ui.p, rid, after=int(raw_after), limit=int(raw_limit),
+                    )
+                    return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                if re.fullmatch(r"/api/workbench/health/[0-9a-f]{32}", path):
+                    from . import workbench_stream
+                    pkey = path.rsplit("/", 1)[1]
+                    proot = self.ui.desk.project_root(pkey)
+                    out = workbench_stream.project_health(proot, self.ui.p)
+                    return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
+                    return self._send(404, b'{"error":"not found"}')
+            if path == "/api/agent-friendly":
+                return self._send(200, json.dumps(self.ui.agent_settings()).encode())
+            if path.startswith("/api/copy-project/"):
+                pid, sep, reply = path.removeprefix("/api/copy-project/").partition("/")
+                if not _PID.fullmatch(pid) or (sep and not re.fullmatch(r"[1-9][0-9]{0,15}", reply)):
+                    return self._send(404, b'{"error":"not found"}')
+                return self._send(200, json.dumps(self.ui.copy_project(pid, reply or None)).encode())
+            if path.startswith("/api/panel/"):
+                panel = path.removeprefix("/api/panel/")
+                if panel not in console.REGISTRY:
+                    return self._send(404, b'{"error":"not found"}')
+                out = console.run_panel(panel, self.ui.panels)
+                return self._send(200, json.dumps(out, allow_nan=False).encode())
+            if path == "/api/data":
+                with self.ui.lock, display_snapshot(self.ui.p, self.ui.reader.config.read(self.ui.p)[0]):
+                    data = collect(self.ui.p, self.ui.project, self.ui.days, self.ui.reader, quota_wait=False)
+                    self.ui.remember_boards(data)
+                return self._send(200, json.dumps(data, ensure_ascii=False, default=list).encode("utf-8"))
+            if path == "/api/quota":
+                with self.ui.lock, display_snapshot(self.ui.p, self.ui.reader.config.read(self.ui.p)[0]):
+                    out = {"quota": quota_view(self.ui.reader, wait=False)}
+                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+            if path == "/api/runs" or path.startswith("/api/runs/"):
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                with self.ui.lock:
+                    out = (runs_view(self.ui.reader, q.get("project", ""), q.get("status", ""),
+                                     q.get("date", ""), q.get("until", ""), int(q.get("page", "0")),
+                                     int(q.get("limit", "200"))) if path == "/api/runs" else
+                           full_run(self.ui.reader, path[len("/api/runs/"):], int(q.get("after", "0")), q.get("source", "")))
+                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+            if path.startswith("/api/chat/result/"):
+                with self.ui.lock:
+                    out = chat_result(self.ui.reader, path[len("/api/chat/result/"):])
+                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+            if path == "/api/ability":
+                from .ability import table
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                if q.get("role") or q.get("by_role") == "1":
+                    from .roles import ability_table
+                    data = ability_table(self.ui.p, role=q.get("role"), vendor=q.get("vendor"), task=q.get("task"))
+                else:
+                    data = table(self.ui.p, vendor=q.get("vendor"), task=q.get("task"), persist=False)
+                return self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+            if path == "/api/roles":
+                from .roles import table
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                root = self.ui.chat_root(q.get("project", ""))
+                data = table(self.ui.p, root)
+                return self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+            if path.startswith("/api/run/"):
+                return self._send(200, json.dumps(run_detail(self.ui.p, path[len("/api/run/"):]),
+                                                  ensure_ascii=False).encode("utf-8"))
+            if path.startswith("/api/judge/"):        # U1: read-only, one run's own records
+                return self._send(200, json.dumps(self.ui.judge(path[len("/api/judge/"):]),
+                                                  ensure_ascii=False).encode("utf-8"))
+            if path.startswith("/api/conv/"):         # U2: read-only, one project's board
+                return self._send(200, json.dumps(self.ui.conversation(path[len("/api/conv/"):]),
+                                                  ensure_ascii=False).encode("utf-8"))
+            if path in ("/api/tokens", "/api/leadcost"):  # B1: read-only, capped
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                out = (self.ui.token_flow(q.get("period", "7d"), q.get("project"), q.get("tests") == "1")
+                       if path == "/api/tokens" else self.ui.lead_cost(q.get("agent", ""), q.get("session", "")))
+                return self._send(200, json.dumps(out, ensure_ascii=False, default=list).encode("utf-8"))
+        except (FileNotFoundError, ValueError) as e:
+            if isinstance(e, OSError) and e.filename is not None:   # the system's own: its text is a local path
+                _log_failure(path)
+                return self._send(404, b'{"error":"not found"}')
+            return self._send(404, json.dumps({"error": str(e)[:200]}).encode())
+        except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
+            _log_failure(path)
+            return self._send(500, b'{"error":"the local server could not handle this request: '
+                                   b'see the output of ccx ui"}')
+        return self._send(404, b'{"error":"not found"}')
+
+    def _first(self, word: str):
+        """The address of `once`: the page, one time."""
+        if self.command == "HEAD":
+            return self._send(405, b"")
+        try:
+            self.ui.unused.remove(word)
+        except KeyError:
+            return self._send(410, USED.encode(), "text/html; charset=utf-8")
+        self._go(self.ui.url)
+
+    def do_POST(self):
+        if not self._host_ok():
+            return self._deny("host")
+        if not self._token_ok():
+            return self._deny("token")
+        try:
+            return self._post()
+        except _PersonCheckRefused as e:
+            return self._send(403, json.dumps(e.body).encode())
+
+    def _post(self):
+        if urlsplit(self.path).path == "/api/alive":
+            self.ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
+            return self._send(200, b'{"ok":true}')
+        itself = urlsplit(self.path).path.startswith("/api/v1/") and self.ui.api or urlsplit(self.path).path == "/api/attach" and self.ui.chat and not self.ui.inside
+        if not itself and (why := hub_away(self.ui.p)):               # (those two say so in their own words)
+            self._drain()
+            return self._send(409, json.dumps({"error": f"nothing was done: {why}", "away": True}).encode())
+        if self.ui.inside and not (urlsplit(self.path).path.startswith("/api/v1/") and self.ui.api):     # that one is told who asks (api.Caller)
+            self.ui._refuse_person(urlsplit(self.path).path, "page", "a sub-agent of ccx opened this page: open one of your own with ccx ui")
+        if self.ui.workbench:                  # its own writes only; the overview's buttons are not here
+            if urlsplit(self.path).path == "/api/workbench/seen":
+                return self._seen()
+            step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
+                urlsplit(self.path).path)
+            return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
+        if urlsplit(self.path).path.startswith("/api/v1/") and self.ui.api:
+            return self._v1(urlsplit(self.path).path.removeprefix("/api/v1/"))
+        if self.ui.chat:
+            return self._attach() if urlsplit(self.path).path == "/api/attach" else self._send(404, b'{"error":"not found"}')
+        if urlsplit(self.path).path == "/api/agent-friendly":
+            return self._agent_setting()
+        if urlsplit(self.path).path == "/api/suggestion":
+            return self._suggestion()
+        if urlsplit(self.path).path in ("/api/act/prepare", "/api/act/run"):
+            return self._act(urlsplit(self.path).path.rsplit("/", 1)[1])
+        if urlsplit(self.path).path in ("/api/say/prepare", "/api/say/run"):
+            return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], say=True)
+        if urlsplit(self.path).path in ("/api/chat/prepare", "/api/chat/run"):
+            return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], chat=True)
+        return self._send(404, b'{"error":"not found"}')
+
+    def _chat_page(self, path: str):
+        """The files of the chat page. What it asks goes to the shared interface, like any page's (_v1)."""
+        from .chatdesk import FILES
+        if path == "/overview" and self.ui._overview:
+            return self._to_overview()
+        name = "chat.html" if path == "/" else path.lstrip("/")
+        try:
+            kind = FILES[name]
+            return self._send(200, _static(name), kind)
+        except (KeyError, FileNotFoundError):                  # not one of its files, or the page was deleted
+            return self._send(404, b'{"error":"not found"}')
+
+    def _to_overview(self):
+        """Where the chat page's Overview link leads: to the overview, which is started for it. The page itself asks nothing here."""
+        given = parse_qs(urlsplit(self.path).query).get("k", [""])[0]
+        if self.command == "HEAD":
+            return self._send(405, b"")
+        if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin") or not hmac.compare_digest(given.encode("utf-8", "replace"), self.ui.token.encode()):
+            return self._send(403, NO_OVERVIEW["key"].encode(), "text/html; charset=utf-8")
+        if hub_away(self.ui.p):
+            return self._send(409, NO_OVERVIEW["away"].encode(), "text/html; charset=utf-8")
+        if self.ui.inside:
+            try:
+                self.ui._refuse_person("/overview", "page", "a sub-agent of ccx opened this page")
+            except _PersonCheckRefused:
+                return self._send(403, NO_OVERVIEW["inside"].encode(), "text/html; charset=utf-8")
+        try:
+            where = self.ui.open_overview()
+        except (OSError, RuntimeError):                            # no port, no thread
+            _log_failure("/overview")
+            return self._send(500, NO_OVERVIEW["failed"].encode(), "text/html; charset=utf-8")
+        self._go(where)
+
+    def _go(self, url: str):
+        self.send_response(303)
+        self.send_header("Location", url)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _drain(self):
+        """Read a POST body nobody read before answering: closing with unread data makes Windows reset the
+        connection, and the client sees ConnectionAbortedError instead of our 403 (a flaky CI test)."""
+        if self.command != "POST" or getattr(self, "_drained", False):
+            return
+        self._drained = True
+        n = int(self.headers.get("Content-Length") or 0)
+        if 0 < n <= 65536:
+            self.rfile.read(n)
+
+    def _body(self, limit: int = 4000):
+        n = int(self.headers.get("Content-Length") or 0)
+        self._drained = 0 < n <= limit
+        body = json.loads(self.rfile.read(n).decode("utf-8")) if 0 < n <= limit else None
+        if not isinstance(body, dict):
+            raise ValueError("a JSON object")
+        return body
+
+    def _attach(self):
+        """A file the person pasted into or dropped on the chat page; `name`, `lang` and `not_secret` in the address."""
+        from .chatdesk_files import FILE_MAX
+        if not self._same_origin():
+            return self._deny("origin")
+        n = int(self.headers.get("Content-Length") or 0)
+        if not 0 < n <= FILE_MAX:
+            return self._send(413, b'{"error":"size"}')
+        self._drained = True
+        data = self.rfile.read(n)
+        self.ui.beat(hidden=self.ui.hidden)
+        if not self.ui.made_up and (why := hub_away(self.ui.p)):
+            return self._cannot(why)
+        return self._send(200, json.dumps(self.ui.api.attach(dict(parse_qsl(urlsplit(self.path).query)), data)).encode())
+
+    def _cannot(self, why: str, call: str = ""):
+        """An answer of the shared interface that is given before it is asked."""
+        from .apispec import load
+        rule = load()["calls"].get(call)
+        self._send(200, json.dumps({"version": load()["version"], "at": round(time.time()), **({"stage": rule["stage"]} if rule else {}), "ok": False,
+                                    "error": {"code": "cannot", "say": why}}).encode())
+
+    def _v1(self, name: str):
+        """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""
+        if not self._same_origin():
+            return self._deny("origin")
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self._send(415, b'{"error":"json only"}')
+        try:
+            asked = self._body(API_BODY_MAX)
+        except (ValueError, TypeError, RecursionError):
+            return self._send(400, b'{"error":"bad_request"}')
+        self.ui.beat(hidden=self.ui.hidden)                  # a page that asks is open, whatever else it sends
+        if not self.ui.made_up and (why := hub_away(self.ui.p)):
+            return self._cannot(why, name)
+        try:
+            self.ui._person_gate("/api/v1/" + name[:40], self.ui.api.kind(name))
+            out = self.ui.api.call(name, asked)
+        except _PersonCheckRefused:
+            out = self.ui.api.not_you(name, asked)
+        except Exception:  # noqa: BLE001 - the interface itself never raises; what a page's server adds may
+            _log_failure("/api/v1/" + name[:40])
+            return self._send(500, b'{"error":"server"}')
+        self.ui.beat(hidden=self.ui.hidden)                  # `changes` may have waited for most of a minute
+        try:
+            return self._send(200, json.dumps(out).encode())
+        except ConnectionError:                    # the page was closed while `changes` waited: nobody to tell
+            self.close_connection = True
+
+    def _act(self, step: str, say: bool = False, chat: bool = False):
+        """K6, a button that runs a ccx command, in two requests. prepare {project, task, piece|null, btn,
+        fill}: the server finds that button in what it shows now, fills and checks the form values and
+        answers the exact command with a one-time nonce. run {nonce}: the page's second click (the person
+        read the command) runs it once. The page never sends a command, only which button.
+        say (I1): the person's reply to a board thread, the same two steps: prepare {project, thread,
+        reply_to|null, text} answers what will be written, run {nonce} writes it once (never runs it)."""
+        if not self._same_origin():
+            return self._deny("origin")
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self._send(415, b'{"error":"json only"}')
+        # Display capability only. A run still requires the nonce and a fresh person check.
+        preview = parse_qs(urlsplit(self.path).query).get("grant_preview") == ["1"]
+        if say:
+            self.ui._person_gate(urlsplit(self.path).path, "say")
+        try:
+            body = self._body(SAY_BODY_MAX if say or chat else 4000)
+            if chat and step == "run":
+                nonce = str(body.get("nonce") or "")
+                out = self.ui.run_chat(nonce, self.ui._chat_gate(nonce))
+            elif chat:
+                out = self.ui.prepare_chat(body, preview=preview)
+            elif say:
+                out = self.ui.prepare_say(body) if step == "prepare" else self.ui.run_say(str(body.get("nonce") or ""))
+            elif step == "prepare":
+                out = self.ui.prepare(body, preview=preview)
+            else:
+                out = self.ui.run_prepared(str(body.get("nonce") or ""))
+        except grants.Refused as e:
+            if chat and step == "run" and e.code == "changed":
+                return self._send(200, b'{"ok":false,"reason":"changed","grant_state":"refused"}')
+            if e.code == "outcome_unknown":
+                return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
+            no = {"canceled": True} if e.code == "not_verified" and e.info.get("answer") == "hello:Canceled" else {}
+            return self._send(403, json.dumps({"error": e.code, **no}).encode())
+        except (LookupError, FileNotFoundError, board.Busy) as e:     # #1526 Busy: nothing written, retry
+            return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
+        except (ValueError, TypeError, KeyError) as e:
+            return self._send(400, json.dumps({"error": str(e)[:300]}).encode())
+        try:
+            response = json.dumps(out, ensure_ascii=False).encode("utf-8")
+        except Exception:
+            if step != "run" or "grant_state" not in out:
+                raise
+            _log_failure("encoding grant receipt")
+            response = b'{"ok":false,"reason":"outcome_unknown"}'
+        return self._send(200, response)
+
+    def _desk(self, step: str):
+        """The workbench's reply / verdict, two requests: prepare {key, revision, action, text, reason}
+        answers what would be written with a one-time nonce; confirm {nonce} writes it once. The same checks
+        as the overview's buttons (Host, token, Origin, JSON only, a size cap) come first."""
+        from .workbench_actions import Invalid, Refused, Unconfirmed
+        if not self._same_origin():
+            return self._deny("origin")
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self._send(415, b'{"error":"json only"}')
+        try:
+            body = self._body(SAY_BODY_MAX)
+        except (ValueError, TypeError):
+            self.ui._person_gate(urlsplit(self.path).path, "accept")
+            return self._send(400, b'{"error":"bad_request"}')
+        self.ui._person_gate(urlsplit(self.path).path, "say" if body.get("action") == "reply" else "accept")
+        try:
+            out = self.ui.clerk.prepare(body) if step == "prepare" else self.ui.clerk.confirm(body)
+            code = 200
+        except Refused as e:
+            code, out = 409, {"error": e.code, **e.info}
+        except Invalid as e:
+            code, out = 400, {"error": e.code, **e.info}
+        except Unconfirmed as e:          # a write may have happened: the page says to look, never retries
+            code, out = 500, {"error": e.code, "detail": e.detail[:200], **e.info}
+        except Exception as e:  # noqa: BLE001 — prepare writes nothing: an odd record answers 500
+            code, out = 500, {"error": "server", "detail": f"{type(e).__name__}"[:200]}
+        return self._send(code, json.dumps(out, ensure_ascii=True, allow_nan=False, default=str).encode("utf-8"))
+
+    def _seen(self):
+        """#1257: "all seen" {generated}: moves this machine's last-seen position to what that snapshot showed."""
+        if not self._same_origin():
+            return self._deny("origin")
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self._send(415, b'{"error":"json only"}')
+        try:
+            body = self._body(1000)
+            project = body.get("project")
+            if project is not None and not isinstance(project, str):
+                raise ValueError("project")
+            out = {"ok": True, "marked": self.ui.desk.mark_seen(body.get("generated"), project)}
+            return self._send(200, json.dumps(out).encode())
+        except (ValueError, TypeError):
+            return self._send(400, b'{"error":"bad_request"}')
+        except LookupError:
+            return self._send(409, b'{"error":"changed"}')
+        except OSError:
+            return self._send(500, b'{"error":"seen_write"}')
+        except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
+            return self._send(500, b'{"error":"server"}')
+
+    def _same_origin(self) -> bool:
+        """Writes (a note's yes / no, a button's command) only from this page. A browser always sends Origin on a POST; it must be this
+        server's own, and Sec-Fetch-Site (when sent) same-origin. Host and token are checked before."""
+        port = self.server.server_address[1]
+        if self.headers.get("Origin", "") not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+            return False
+        return self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
+
+    def _agent_setting(self):
+        """One boolean only, using the same settings writer as ccx config set."""
+        from .oslock import Busy
+        from .settings import set_setting
+        if not self._same_origin():
+            return self._deny("origin")
+        if self.headers.get_content_type() != "application/json":
+            return self._send(415, b'{"error":"json only"}')
+        try:
+            body = self._body(128)
+            if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
+                return self._send(400, b'{"error":"bad_request"}')
+            with self.ui.settings_lock:
+                if self.ui._read_agent_mode():
+                    if body["enabled"]:
+                        return self._send(200, json.dumps(body).encode())
+                    return self._send(403, b'{"error":"off_from_terminal",'
+                                           b'"copy":"ccx config set ui.agent_friendly off"}')
+                set_setting(self.ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
+            return self._send(200, json.dumps(body).encode())
+        except (OSError, ValueError, TypeError, Busy):
+            return self._send(400, b'{"error":"af_save_error"}')
+
+    def _suggestion(self):
+        """The person's yes or no on a suggested note (H5): {"id": N, "accept": true|false}."""
+        if not self._same_origin():
+            return self._deny("origin")
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self._send(415, b'{"error":"json only"}')
+        try:
+            body = self._body(1000)
+            if body.get("accept") is True:
+                note = body.get("id")
+                copy = f"ccx mem accept {note}" if type(note) is int and note > 0 else None
+                self.ui._person_gate("/api/suggestion", "memory", copy=copy)
+            sid, accept = int(body["id"]), body["accept"]
+            if not isinstance(accept, bool):
+                raise ValueError("accept: true or false")
+        except (ValueError, TypeError, KeyError):
+            return self._send(400, b'{"error":"want {\\"id\\": N, \\"accept\\": true|false}"}')
+        from . import memory, memsuggest
+        try:
+            with self.ui.lock:
+                out = memsuggest.decide(self.ui.p, sid, accept)
+        except (ValueError, memory.Busy) as e:
+            return self._send(409, json.dumps({"error": str(e)[:200]}).encode())
+        return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+
+    do_HEAD = do_GET
+
+
 class UI:
     """The running server. `serve()` blocks until the page has been gone for IDLE_S (or stop())."""
 
@@ -2343,493 +2830,7 @@ class UI:
             seed_run_visibility(p)
         self.run_seen = {} if workbench or chat else {f.parent.name: "finished" for f in p.runs.glob("*/run.json")
                                               if (self.reader.json_file(f) or {}).get("state") != "running"}
-        ui = self
-
-        class Handler(BaseHTTPRequestHandler):
-            server_version = "ccx-ui"
-            sys_version = ""
-
-            def log_message(self, *a):            # quiet: the terminal shows only the URL and the exit
-                pass
-
-            def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
-                self._drain()
-                self.send_response(code)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
-                self.send_header("Content-Security-Policy", CSP)
-                self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(body)
-
-            def _deny(self, why: str):
-                self._send(403, json.dumps({"error": why}).encode())
-
-            def _host_ok(self) -> bool:
-                port = self.server.server_address[1]
-                return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
-
-            def _token_ok(self) -> bool:
-                return hmac.compare_digest(self.headers.get("X-CCX-Token", ""), ui.token)
-
-            def do_GET(self):
-                if not self._host_ok():
-                    return self._deny("host")
-                path = urlsplit(self.path).path
-                if urlsplit(self.path).query.startswith("once="):
-                    return self._first(urlsplit(self.path).query.removeprefix("once="))
-                if ui.chat:
-                    return self._chat_page(path)
-                if ui.workbench:
-                    name = {"/": "workbench.html", "/workbench": "workbench.html"}.get(path, path.lstrip("/"))
-                    if name in WORKBENCH_TYPES:
-                        return self._send(200, _static(name), WORKBENCH_TYPES[name])
-                    if not path.startswith("/api/"):
-                        return self._send(404, b'{"error":"not found"}')
-                if path == "/settings" or (path in ("/", "/index.html") and ui.agent_settings()["enabled"]):
-                    return self._send(200, _static("agent.html"), TYPES["index.html"])
-                if path == "/agent-strings.json":
-                    return self._send(200, _agent_strings(), TYPES["strings.json"])
-                name = {"/": "index.html"}.get(path, path.lstrip("/"))
-                if re.fullmatch(r"/runs(?:/[A-Za-z0-9_-]{1,64})?/?", path):
-                    name = "index.html"
-                if name in TYPES:
-                    return self._send(200, _static(name), TYPES[name])
-                if name in {"panels/shell.js", *(f"panels/{key}.js" for key in console.REGISTRY)}:
-                    try:
-                        return self._send(200, _static(name), TYPES["app.js"])
-                    except FileNotFoundError:
-                        return self._send(404, b'{"error":"not found"}')
-                if not path.startswith("/api/"):
-                    return self._send(404, b'{"error":"not found"}')
-                if not self._token_ok():
-                    return self._deny("token")
-                try:
-                    if path == "/api/person-check":
-                        status = _person_status()
-                        if status.get("available") is True:
-                            status = {**status, "reply_copy_only": ui._person_gate(path, "say", probe=True) == "copy"}
-                        return self._send(200, json.dumps(status).encode())
-                    if ui.workbench:              # its own reads, read-only stream/health, and one run's recorded diff (/api/judge/)
-                        if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
-                            out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
-                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
-                        if re.fullmatch(r"/api/workbench/stream/[A-Za-z0-9_-]{1,64}", path):
-                            from . import workbench_stream
-                            q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-                            rid = path.rsplit("/", 1)[1]
-                            raw_after, raw_limit = q.get("after", "0"), q.get("limit", "120")
-                            if (len(raw_after) > 18 or len(raw_limit) > 10
-                                    or not re.fullmatch(r"[0-9]+", raw_after)
-                                    or not re.fullmatch(r"[0-9]+", raw_limit)):
-                                return self._send(400, b'{"error":"invalid_query"}')
-                            out = workbench_stream.read_stream(
-                                ui.p, rid, after=int(raw_after), limit=int(raw_limit),
-                            )
-                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
-                        if re.fullmatch(r"/api/workbench/health/[0-9a-f]{32}", path):
-                            from . import workbench_stream
-                            pkey = path.rsplit("/", 1)[1]
-                            proot = ui.desk.project_root(pkey)
-                            out = workbench_stream.project_health(proot, ui.p)
-                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
-                        if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
-                            return self._send(404, b'{"error":"not found"}')
-                    if path == "/api/agent-friendly":
-                        return self._send(200, json.dumps(ui.agent_settings()).encode())
-                    if path.startswith("/api/copy-project/"):
-                        pid, sep, reply = path.removeprefix("/api/copy-project/").partition("/")
-                        if not _PID.fullmatch(pid) or (sep and not re.fullmatch(r"[1-9][0-9]{0,15}", reply)):
-                            return self._send(404, b'{"error":"not found"}')
-                        return self._send(200, json.dumps(ui.copy_project(pid, reply or None)).encode())
-                    if path.startswith("/api/panel/"):
-                        panel = path.removeprefix("/api/panel/")
-                        if panel not in console.REGISTRY:
-                            return self._send(404, b'{"error":"not found"}')
-                        out = console.run_panel(panel, ui.panels)
-                        return self._send(200, json.dumps(out, allow_nan=False).encode())
-                    if path == "/api/data":
-                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)[0]):
-                            data = collect(ui.p, ui.project, ui.days, ui.reader, quota_wait=False)
-                            ui.remember_boards(data)
-                        return self._send(200, json.dumps(data, ensure_ascii=False, default=list).encode("utf-8"))
-                    if path == "/api/quota":
-                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)[0]):
-                            out = {"quota": quota_view(ui.reader, wait=False)}
-                        return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
-                    if path == "/api/runs" or path.startswith("/api/runs/"):
-                        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-                        with ui.lock:
-                            out = (runs_view(ui.reader, q.get("project", ""), q.get("status", ""),
-                                             q.get("date", ""), q.get("until", ""), int(q.get("page", "0")),
-                                             int(q.get("limit", "200"))) if path == "/api/runs" else
-                                   full_run(ui.reader, path[len("/api/runs/"):], int(q.get("after", "0")), q.get("source", "")))
-                        return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
-                    if path.startswith("/api/chat/result/"):
-                        with ui.lock:
-                            out = chat_result(ui.reader, path[len("/api/chat/result/"):])
-                        return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
-                    if path == "/api/ability":
-                        from .ability import table
-                        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-                        if q.get("role") or q.get("by_role") == "1":
-                            from .roles import ability_table
-                            data = ability_table(ui.p, role=q.get("role"), vendor=q.get("vendor"), task=q.get("task"))
-                        else:
-                            data = table(ui.p, vendor=q.get("vendor"), task=q.get("task"), persist=False)
-                        return self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
-                    if path == "/api/roles":
-                        from .roles import table
-                        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-                        root = ui.chat_root(q.get("project", ""))
-                        data = table(ui.p, root)
-                        return self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
-                    if path.startswith("/api/run/"):
-                        return self._send(200, json.dumps(run_detail(ui.p, path[len("/api/run/"):]),
-                                                          ensure_ascii=False).encode("utf-8"))
-                    if path.startswith("/api/judge/"):        # U1: read-only, one run's own records
-                        return self._send(200, json.dumps(ui.judge(path[len("/api/judge/"):]),
-                                                          ensure_ascii=False).encode("utf-8"))
-                    if path.startswith("/api/conv/"):         # U2: read-only, one project's board
-                        return self._send(200, json.dumps(ui.conversation(path[len("/api/conv/"):]),
-                                                          ensure_ascii=False).encode("utf-8"))
-                    if path in ("/api/tokens", "/api/leadcost"):  # B1: read-only, capped
-                        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-                        out = (ui.token_flow(q.get("period", "7d"), q.get("project"), q.get("tests") == "1")
-                               if path == "/api/tokens" else ui.lead_cost(q.get("agent", ""), q.get("session", "")))
-                        return self._send(200, json.dumps(out, ensure_ascii=False, default=list).encode("utf-8"))
-                except (FileNotFoundError, ValueError) as e:
-                    if isinstance(e, OSError) and e.filename is not None:   # the system's own: its text is a local path
-                        _log_failure(path)
-                        return self._send(404, b'{"error":"not found"}')
-                    return self._send(404, json.dumps({"error": str(e)[:200]}).encode())
-                except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
-                    _log_failure(path)
-                    return self._send(500, b'{"error":"the local server could not handle this request: '
-                                           b'see the output of ccx ui"}')
-                return self._send(404, b'{"error":"not found"}')
-
-            def _first(self, word: str):
-                """The address of `once`: the page, one time."""
-                if self.command == "HEAD":
-                    return self._send(405, b"")
-                try:
-                    ui.unused.remove(word)
-                except KeyError:
-                    return self._send(410, USED.encode(), "text/html; charset=utf-8")
-                self._go(ui.url)
-
-            def do_POST(self):
-                if not self._host_ok():
-                    return self._deny("host")
-                if not self._token_ok():
-                    return self._deny("token")
-                try:
-                    return self._post()
-                except _PersonCheckRefused as e:
-                    return self._send(403, json.dumps(e.body).encode())
-
-            def _post(self):
-                if urlsplit(self.path).path == "/api/alive":
-                    ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
-                    return self._send(200, b'{"ok":true}')
-                itself = urlsplit(self.path).path.startswith("/api/v1/") and ui.api or urlsplit(self.path).path == "/api/attach" and ui.chat and not ui.inside
-                if not itself and (why := hub_away(ui.p)):               # (those two say so in their own words)
-                    self._drain()
-                    return self._send(409, json.dumps({"error": f"nothing was done: {why}", "away": True}).encode())
-                if ui.inside and not (urlsplit(self.path).path.startswith("/api/v1/") and ui.api):     # that one is told who asks (api.Caller)
-                    ui._refuse_person(urlsplit(self.path).path, "page", "a sub-agent of ccx opened this page: open one of your own with ccx ui")
-                if ui.workbench:                  # its own writes only; the overview's buttons are not here
-                    if urlsplit(self.path).path == "/api/workbench/seen":
-                        return self._seen()
-                    step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
-                        urlsplit(self.path).path)
-                    return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
-                if urlsplit(self.path).path.startswith("/api/v1/") and ui.api:
-                    return self._v1(urlsplit(self.path).path.removeprefix("/api/v1/"))
-                if ui.chat:
-                    return self._attach() if urlsplit(self.path).path == "/api/attach" else self._send(404, b'{"error":"not found"}')
-                if urlsplit(self.path).path == "/api/agent-friendly":
-                    return self._agent_setting()
-                if urlsplit(self.path).path == "/api/suggestion":
-                    return self._suggestion()
-                if urlsplit(self.path).path in ("/api/act/prepare", "/api/act/run"):
-                    return self._act(urlsplit(self.path).path.rsplit("/", 1)[1])
-                if urlsplit(self.path).path in ("/api/say/prepare", "/api/say/run"):
-                    return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], say=True)
-                if urlsplit(self.path).path in ("/api/chat/prepare", "/api/chat/run"):
-                    return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], chat=True)
-                return self._send(404, b'{"error":"not found"}')
-
-            def _chat_page(self, path: str):
-                """The files of the chat page. What it asks goes to the shared interface, like any page's (_v1)."""
-                from .chatdesk import FILES
-                if path == "/overview" and ui._overview:
-                    return self._to_overview()
-                name = "chat.html" if path == "/" else path.lstrip("/")
-                try:
-                    kind = FILES[name]
-                    return self._send(200, _static(name), kind)
-                except (KeyError, FileNotFoundError):                  # not one of its files, or the page was deleted
-                    return self._send(404, b'{"error":"not found"}')
-
-            def _to_overview(self):
-                """Where the chat page's Overview link leads: to the overview, which is started for it. The page itself asks nothing here."""
-                given = parse_qs(urlsplit(self.path).query).get("k", [""])[0]
-                if self.command == "HEAD":
-                    return self._send(405, b"")
-                if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin") or not hmac.compare_digest(given.encode("utf-8", "replace"), ui.token.encode()):
-                    return self._send(403, NO_OVERVIEW["key"].encode(), "text/html; charset=utf-8")
-                if hub_away(ui.p):
-                    return self._send(409, NO_OVERVIEW["away"].encode(), "text/html; charset=utf-8")
-                if ui.inside:
-                    try:
-                        ui._refuse_person("/overview", "page", "a sub-agent of ccx opened this page")
-                    except _PersonCheckRefused:
-                        return self._send(403, NO_OVERVIEW["inside"].encode(), "text/html; charset=utf-8")
-                try:
-                    where = ui.open_overview()
-                except (OSError, RuntimeError):                            # no port, no thread
-                    _log_failure("/overview")
-                    return self._send(500, NO_OVERVIEW["failed"].encode(), "text/html; charset=utf-8")
-                self._go(where)
-
-            def _go(self, url: str):
-                self.send_response(303)
-                self.send_header("Location", url)
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
-            def _drain(self):
-                """Read a POST body nobody read before answering: closing with unread data makes Windows reset the
-                connection, and the client sees ConnectionAbortedError instead of our 403 (a flaky CI test)."""
-                if self.command != "POST" or getattr(self, "_drained", False):
-                    return
-                self._drained = True
-                n = int(self.headers.get("Content-Length") or 0)
-                if 0 < n <= 65536:
-                    self.rfile.read(n)
-
-            def _body(self, limit: int = 4000):
-                n = int(self.headers.get("Content-Length") or 0)
-                self._drained = 0 < n <= limit
-                body = json.loads(self.rfile.read(n).decode("utf-8")) if 0 < n <= limit else None
-                if not isinstance(body, dict):
-                    raise ValueError("a JSON object")
-                return body
-
-            def _attach(self):
-                """A file the person pasted into or dropped on the chat page; `name`, `lang` and `not_secret` in the address."""
-                from .chatdesk_files import FILE_MAX
-                if not self._same_origin():
-                    return self._deny("origin")
-                n = int(self.headers.get("Content-Length") or 0)
-                if not 0 < n <= FILE_MAX:
-                    return self._send(413, b'{"error":"size"}')
-                self._drained = True
-                data = self.rfile.read(n)
-                ui.beat(hidden=ui.hidden)
-                if not ui.made_up and (why := hub_away(ui.p)):
-                    return self._cannot(why)
-                return self._send(200, json.dumps(ui.api.attach(dict(parse_qsl(urlsplit(self.path).query)), data)).encode())
-
-            def _cannot(self, why: str, call: str = ""):
-                """An answer of the shared interface that is given before it is asked."""
-                from .apispec import load
-                rule = load()["calls"].get(call)
-                self._send(200, json.dumps({"version": load()["version"], "at": round(time.time()), **({"stage": rule["stage"]} if rule else {}), "ok": False,
-                                            "error": {"code": "cannot", "say": why}}).encode())
-
-            def _v1(self, name: str):
-                """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    asked = self._body(API_BODY_MAX)
-                except (ValueError, TypeError, RecursionError):
-                    return self._send(400, b'{"error":"bad_request"}')
-                ui.beat(hidden=ui.hidden)                  # a page that asks is open, whatever else it sends
-                if not ui.made_up and (why := hub_away(ui.p)):
-                    return self._cannot(why, name)
-                try:
-                    ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
-                    out = ui.api.call(name, asked)
-                except _PersonCheckRefused:
-                    out = ui.api.not_you(name, asked)
-                except Exception:  # noqa: BLE001 - the interface itself never raises; what a page's server adds may
-                    _log_failure("/api/v1/" + name[:40])
-                    return self._send(500, b'{"error":"server"}')
-                ui.beat(hidden=ui.hidden)                  # `changes` may have waited for most of a minute
-                try:
-                    return self._send(200, json.dumps(out).encode())
-                except ConnectionError:                    # the page was closed while `changes` waited: nobody to tell
-                    self.close_connection = True
-
-            def _act(self, step: str, say: bool = False, chat: bool = False):
-                """K6, a button that runs a ccx command, in two requests. prepare {project, task, piece|null, btn,
-                fill}: the server finds that button in what it shows now, fills and checks the form values and
-                answers the exact command with a one-time nonce. run {nonce}: the page's second click (the person
-                read the command) runs it once. The page never sends a command, only which button.
-                say (I1): the person's reply to a board thread, the same two steps: prepare {project, thread,
-                reply_to|null, text} answers what will be written, run {nonce} writes it once (never runs it)."""
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                # Display capability only. A run still requires the nonce and a fresh person check.
-                preview = parse_qs(urlsplit(self.path).query).get("grant_preview") == ["1"]
-                if say:
-                    ui._person_gate(urlsplit(self.path).path, "say")
-                try:
-                    body = self._body(SAY_BODY_MAX if say or chat else 4000)
-                    if chat and step == "run":
-                        nonce = str(body.get("nonce") or "")
-                        out = ui.run_chat(nonce, ui._chat_gate(nonce))
-                    elif chat:
-                        out = ui.prepare_chat(body, preview=preview)
-                    elif say:
-                        out = ui.prepare_say(body) if step == "prepare" else ui.run_say(str(body.get("nonce") or ""))
-                    elif step == "prepare":
-                        out = ui.prepare(body, preview=preview)
-                    else:
-                        out = ui.run_prepared(str(body.get("nonce") or ""))
-                except grants.Refused as e:
-                    if chat and step == "run" and e.code == "changed":
-                        return self._send(200, b'{"ok":false,"reason":"changed","grant_state":"refused"}')
-                    if e.code == "outcome_unknown":
-                        return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
-                    no = {"canceled": True} if e.code == "not_verified" and e.info.get("answer") == "hello:Canceled" else {}
-                    return self._send(403, json.dumps({"error": e.code, **no}).encode())
-                except (LookupError, FileNotFoundError, board.Busy) as e:     # #1526 Busy: nothing written, retry
-                    return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
-                except (ValueError, TypeError, KeyError) as e:
-                    return self._send(400, json.dumps({"error": str(e)[:300]}).encode())
-                try:
-                    response = json.dumps(out, ensure_ascii=False).encode("utf-8")
-                except Exception:
-                    if step != "run" or "grant_state" not in out:
-                        raise
-                    _log_failure("encoding grant receipt")
-                    response = b'{"ok":false,"reason":"outcome_unknown"}'
-                return self._send(200, response)
-
-            def _desk(self, step: str):
-                """The workbench's reply / verdict, two requests: prepare {key, revision, action, text, reason}
-                answers what would be written with a one-time nonce; confirm {nonce} writes it once. The same checks
-                as the overview's buttons (Host, token, Origin, JSON only, a size cap) come first."""
-                from .workbench_actions import Invalid, Refused, Unconfirmed
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    body = self._body(SAY_BODY_MAX)
-                except (ValueError, TypeError):
-                    ui._person_gate(urlsplit(self.path).path, "accept")
-                    return self._send(400, b'{"error":"bad_request"}')
-                ui._person_gate(urlsplit(self.path).path, "say" if body.get("action") == "reply" else "accept")
-                try:
-                    out = ui.clerk.prepare(body) if step == "prepare" else ui.clerk.confirm(body)
-                    code = 200
-                except Refused as e:
-                    code, out = 409, {"error": e.code, **e.info}
-                except Invalid as e:
-                    code, out = 400, {"error": e.code, **e.info}
-                except Unconfirmed as e:          # a write may have happened: the page says to look, never retries
-                    code, out = 500, {"error": e.code, "detail": e.detail[:200], **e.info}
-                except Exception as e:  # noqa: BLE001 — prepare writes nothing: an odd record answers 500
-                    code, out = 500, {"error": "server", "detail": f"{type(e).__name__}"[:200]}
-                return self._send(code, json.dumps(out, ensure_ascii=True, allow_nan=False, default=str).encode("utf-8"))
-
-            def _seen(self):
-                """#1257: "all seen" {generated}: moves this machine's last-seen position to what that snapshot showed."""
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    body = self._body(1000)
-                    project = body.get("project")
-                    if project is not None and not isinstance(project, str):
-                        raise ValueError("project")
-                    out = {"ok": True, "marked": ui.desk.mark_seen(body.get("generated"), project)}
-                    return self._send(200, json.dumps(out).encode())
-                except (ValueError, TypeError):
-                    return self._send(400, b'{"error":"bad_request"}')
-                except LookupError:
-                    return self._send(409, b'{"error":"changed"}')
-                except OSError:
-                    return self._send(500, b'{"error":"seen_write"}')
-                except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
-                    return self._send(500, b'{"error":"server"}')
-
-            def _same_origin(self) -> bool:
-                """Writes (a note's yes / no, a button's command) only from this page. A browser always sends Origin on a POST; it must be this
-                server's own, and Sec-Fetch-Site (when sent) same-origin. Host and token are checked before."""
-                port = self.server.server_address[1]
-                if self.headers.get("Origin", "") not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
-                    return False
-                return self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
-
-            def _agent_setting(self):
-                """One boolean only, using the same settings writer as ccx config set."""
-                from .oslock import Busy
-                from .settings import set_setting
-                if not self._same_origin():
-                    return self._deny("origin")
-                if self.headers.get_content_type() != "application/json":
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    body = self._body(128)
-                    if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
-                        return self._send(400, b'{"error":"bad_request"}')
-                    with ui.settings_lock:
-                        if ui._read_agent_mode():
-                            if body["enabled"]:
-                                return self._send(200, json.dumps(body).encode())
-                            return self._send(403, b'{"error":"off_from_terminal",'
-                                                   b'"copy":"ccx config set ui.agent_friendly off"}')
-                        set_setting(ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
-                    return self._send(200, json.dumps(body).encode())
-                except (OSError, ValueError, TypeError, Busy):
-                    return self._send(400, b'{"error":"af_save_error"}')
-
-            def _suggestion(self):
-                """The person's yes or no on a suggested note (H5): {"id": N, "accept": true|false}."""
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    body = self._body(1000)
-                    if body.get("accept") is True:
-                        note = body.get("id")
-                        copy = f"ccx mem accept {note}" if type(note) is int and note > 0 else None
-                        ui._person_gate("/api/suggestion", "memory", copy=copy)
-                    sid, accept = int(body["id"]), body["accept"]
-                    if not isinstance(accept, bool):
-                        raise ValueError("accept: true or false")
-                except (ValueError, TypeError, KeyError):
-                    return self._send(400, b'{"error":"want {\\"id\\": N, \\"accept\\": true|false}"}')
-                from . import memory, memsuggest
-                try:
-                    with ui.lock:
-                        out = memsuggest.decide(ui.p, sid, accept)
-                except (ValueError, memory.Busy) as e:
-                    return self._send(409, json.dumps({"error": str(e)[:200]}).encode())
-                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
-
-            do_HEAD = do_GET
-
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), type("Handler", (Handler,), {"ui": self}))
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
 

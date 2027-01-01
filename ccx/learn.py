@@ -765,11 +765,6 @@ def kind_history(state: dict, agents: list[str], kind: str | None) -> dict | Non
     def mine(rung) -> bool:
         return str(rung).split(":", 1)[0] in agents
 
-    def n(v) -> int:
-        try:
-            return max(0, int(v or 0))
-        except (TypeError, ValueError):
-            return 0
     by_kind = state.get("kind_counts") if isinstance(state.get("kind_counts"), dict) else {}
     same = other = unknown = 0
     per_rung: dict[str, int] = {}
@@ -778,14 +773,14 @@ def kind_history(state: dict, agents: list[str], kind: str | None) -> dict | Non
             continue
         for rung, c in rungs.items():
             if mine(rung):
-                per_rung[rung] = per_rung.get(rung, 0) + n(c)
+                per_rung[rung] = per_rung.get(rung, 0) + _num(c)
                 if k == kind:
-                    same += n(c)
+                    same += _num(c)
                 else:
-                    other += n(c)
+                    other += _num(c)
     for rung, c in (state.get("counts") or {}).items():
         if mine(rung):
-            unknown += max(0, n(c) - per_rung.get(rung, 0))
+            unknown += max(0, _num(c) - per_rung.get(rung, 0))
     return {"kind": same, "other": other, "unknown": unknown}
 
 
