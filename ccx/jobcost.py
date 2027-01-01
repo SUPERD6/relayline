@@ -550,9 +550,9 @@ def _by_hand(named: dict | None) -> bool:
 
 
 def _share(p, q: dict, it: dict) -> float | None:
-    """What a part of a split piece may cost in all now, as `ccx q run` would start it."""
+    """What a part of a split piece may cost in all now, as `ccx q run` would start it (0 typed there: no limit)."""
     from .queue import may_cost
-    return may_cost(q, it, from_settings(load_config(p)))
+    return usd(may_cost(q, it, from_settings(load_config(p))))
 
 
 def over_usual(p, req) -> list[str]:

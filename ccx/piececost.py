@@ -64,14 +64,16 @@ def pieces_of(p, record: dict, first=lambda root: None):
     names the piece. None of a new task in the piece's conversation, of a message answered there, or of a run that was only
     accepted into a list. `first(folder)` is called before that list is read."""
     at, seen = record, set()
-    while p and not str(at.get("label") or "").startswith("q:"):
+    while p and not queue_piece(at):                        # back to the run that the list began: a later one keeps its label
+        if at.get("continued") or is_side(at):
+            return
         seen.add(at.get("run_id"))
-        up = None if at.get("continued") or is_side(at) else went_on_from(at)
+        up = went_on_from(at)
         before = ledger.look_record(p.runs / up / "run.json")[0] if is_run_id(up) and up not in seen else None
         if not before:
-            return
+            break
         at = before
-    if not at.get("cwd") or not queue_piece(at) and (at.get("continued") or is_side(at)):
+    if not at.get("cwd") or not str(at.get("label") or "").startswith("q:"):
         return
     given_out_in, began = canonical(at.get("asked_in") or at["cwd"]), at.get("ts")
     for root, item_id in queues_of(at):

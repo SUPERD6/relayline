@@ -987,7 +987,7 @@ class Jobs:
         from . import jobcost
         found = jobcost.runs(self.p, last)[0] if last else {}
         theirs = jobcost.named_last({rid: r for rid, r in found.items() if not self._started_here(rid)}, "max_usd") or {}
-        return theirs.get("max_usd_cap")
+        return None if jobcost.queue_piece(theirs) else theirs.get("max_usd_cap")      # a list's: jobcost.take_over knows what it is now
 
     def _place(self) -> list[str]:
         """The bound project: by its catalog entry when it has one, so that the job is told about it."""
