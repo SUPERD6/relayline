@@ -1367,6 +1367,177 @@ def cost_of(runs: list[dict], req: Request | None = None) -> dict:
             **({"used": tokens([a.get("usage") for a in attempts])} if req and (req.max_usd is not None or req.max_tokens is not None) else {})}
 
 
+class _Change(NamedTuple):
+    """What a review is about: the change as it was read, and what is known of its tests."""
+    cwd: Path
+    snap: dict | None
+    actual: list
+    diff: str
+    there: list           # files in the second folder of the job
+    edited: list          # tests from before that it changed
+    before: list          # the same, by the conversation it carries on
+
+
+def _nothing_seen(req: Request, record: dict, rc: dict, mode: str, snap, failed: list[str]) -> None:
+    """A review was asked for and there is no change to look at: said in the record."""
+    from . import review_tests
+    # #1558: a review that was asked for never drops out without a word
+    asked = "asked" if mode == "on" else f"risk {req.risk}"
+    cause = failed[0] if failed else NO_CHANGE_SEEN if snap else NO_GIT
+    if review_tests.mode(rc) == "tests":
+        record["review_test_mode"] = "tests"
+        record["review"] = review_tests.unknown(cause, reason=asked)
+    else:
+        record["review"] = {"verdict": "not-run", "reason": asked, "error": cause}
+
+
+def _due(p: Paths, cfg: dict, record: dict, rc: dict, mode: str, it: _Change, why: str) -> tuple:
+    """Why this change is reviewed ('' = it is not), whether that is only for weak evidence, whether its check ran nothing but its own
+    tests, and what the check covers."""
+    from .coverage import on_self_checked, self_checked
+    rv = sys.modules[__name__]
+    weak = False
+    chk = record.get("check") or {}
+    covers = chk.get("covers")
+    # P0-8: a check that passed only on tests this run wrote or changed: reviewed against the task text whatever
+    # the daily cap or `weak` say ([escalate] on_self_checked = review | rung; off = only the label). `--review off`
+    # and [review] mode = off still win: then no review runs at all
+    selfc = False
+    if chk.get("passed") and it.actual and on_self_checked(cfg) != "off":
+        covers = covers or _covers(chk, it.cwd, it.snap, it.edited, it.diff)
+        selfc = self_checked(covers)
+    if not why and mode == "auto" and it.actual and selfc:
+        why, weak = "check basis self-authored: every test it ran was written or changed by the sub-agent", True
+    elif why and selfc:
+        why += "; check basis self-authored"
+    if not why and mode == "auto" and (it.actual or it.there):
+        why = rv.weak_reason(p, rc, record, cwd=it.cwd, actual=it.actual, diff=it.diff, edited=it.edited, before=it.before)
+        weak = bool(why)
+    return why, weak, selfc, covers
+
+
+def _clean(req: Request, record: dict, rc: dict, mode: str, it: _Change, selfc: bool, why: str) -> bool:
+    """[review] skip_when_clean: whether nothing in this run asks for a look; what does is in record["review_skip"]."""
+    rv = sys.modules[__name__]
+    res = record.get("result") or {}
+    from . import walk
+    from .workspace import commit_state
+    try:
+        cs = commit_state(it.cwd, it.snap)
+        if cs is not None:
+            committed = bool(cs.get("committed"))
+        else:                     # not a ccx worktree: HEAD moved since the run's snapshot = it committed
+            head = rv._git(it.cwd, "rev-parse", "HEAD").strip()
+            committed = not head or bool((it.snap or {}).get("head") and head != it.snap["head"])
+    except Exception:  # noqa: BLE001 — git cannot answer: not shown clean, so reviewed
+        committed = True
+    miss, clean_text = rv.clean_skip(rc, mode=mode, risk=req.risk, result=res, check=record.get("check"),
+                                     actual=it.actual, diff=it.diff, edited=it.edited or it.before, self_checked=selfc,
+                                     committed=committed, claimed=res.get("files_changed") or [],
+                                     unread=rv.unreadable((it.snap or {}).get("repo"), it.actual, it.diff),
+                                     status=rv.name_status(it.cwd, it.snap, it.actual))
+    if it.there:
+        miss.append("a second folder changed")
+    if not walk.clean(record.get("walk")):
+        miss.append("going through the page left something to look into")
+    record["review_skip"] = {"unmet": miss}
+    if not miss:
+        record["review"] = {"verdict": "skipped", "reason": why, "skipped": clean_text}
+    return not miss
+
+
+def _cap_reached(record: dict, rc: dict, why: str, edited: list) -> None:
+    """The cap of the job leaves nothing for a review that was due."""
+    from . import review_tests
+    from .livecap import flag
+    said = f"budget cap reached ({flag(record['max_usd'])})"
+    if review_tests.mode(rc) == "tests":
+        record["review_test_mode"] = "tests"
+        record["review"] = review_tests.unknown(said, reason=why)
+        return
+    record["review"] = {"verdict": "not-run", "reason": why, "error": said}
+    if edited:
+        record["review"]["edited_tests"] = edited
+
+
+def _of_the_same_vendor(p: Paths, cfg: dict, req: Request, record: dict, writers: list, passed_over: list[str]) -> list:
+    """A fresh session of a company that wrote the change; who cannot, and why, is added to `passed_over`."""
+    from .agents import find_bin
+    from .metering import attempts_of
+    own: list[str] = []
+    for writer in writers:
+        used = next((a["model"] for a in reversed(attempts_of(record))
+                     if a.get("model") and a.get("agent", writers[0].agent) == writer.agent
+                     and a.get("vendor", writer.vendor) == writer.vendor), req.model)
+        cands = at_full_effort(p, cfg, same_vendor_reviewers(cfg, writer, find_bin, own, worker_model=used, p=p))
+        if cands:
+            break
+    else:
+        passed_over += _left_out(own, [], "--reviewer")
+    return cands
+
+
+def _names_looked_up(req: Request, cfg: dict, record: dict, it: _Change) -> dict | None:
+    from . import namecheck as nck
+    nc = record.get("namecheck")
+    if nc is None and nck.mode(req, cfg) != "off":      # a review started before the run's own namecheck
+        try:
+            nc = nck.scan(it.cwd, it.snap, it.actual, it.diff)
+        except Exception:  # noqa: BLE001 — weak evidence only; never stops the review
+            nc = None
+    return nc
+
+
+def _only_the_fix(p: Paths, req: Request, rc: dict, it: _Change) -> dict | None:
+    """[review] fix_rereview = focus: the points of the last round and what the fix changed, for a second look at those alone."""
+    focus = None
+    if req.review_round and req.prior_issues and not req.continued and not it.there and fix_rereview(rc) == "focus":
+        from .workspace import fix_delta
+        try:
+            delta = fix_delta(p, req.resume_run, it.cwd, (it.snap or {}).get("base"))
+        except Exception:  # noqa: BLE001 — without the fix alone the review is the full one
+            delta = None
+        if delta is not None:
+            first = (ledger.look_record(p.runs / str(req.resume_run) / "run.json")[0] or {}).get("review") or {}
+            focus = {"issues": list(req.prior_issues), "delta": delta, "seen": first.get("not_opened") == []}
+    return focus
+
+
+def _hold_to_a_repro(p: Paths, cfg: dict, req: Request, record: dict, rc: dict, v: dict, text: str, *, mode: str, writers: list, tried: list[str],
+                     runs: list[dict], ask: Callable, cancel) -> tuple:
+    """[must] findings without a way to show them: with `confirm` a stronger reviewer settles them once; what still has none
+    starts no fix round. Gives the verdict, that reviewer's run and receipt (None: it is the first one's), and the note of this."""
+    from .agents import find_bin
+    rv = sys.modules[__name__]
+    reviewed, adopted = None, None
+    repro_note = {"mode": mode, "without_repro": len(rv.without_repro(v))}
+    if mode == "confirm" and len(rv.without_repro(v)) == len(rv._musts(v)):
+        # every [must] lacks a repro: the next stronger reviewer settles them once (not after a downgrade)
+        # a stronger reviewer: one of [review] also (the costlier fall-backs), never one already asked
+        also = {str(x) for x in (rc.get("also") or [])}
+        others = [] if req.reviewer else rv.reviewers(cfg, writers[0], find_bin, p, coauthors=writers[1:])
+        others = [c for c in with_room_first(p, cfg, others)[0] if ":".join(c) in also]
+        more = next(((c, within) for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
+                     for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, cost_of(runs)["usd"])] if not nothing_left), None)
+        if more and not (cancel is not None and cancel.is_set()):
+            (agent, model, effort), within = more
+            items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
+            head, sep, tail = text.rpartition("\n## Answer\n")
+            ctext = head + rv.CONFIRM.format(items=items) + sep + tail
+            crev = ask(agent, model, effort, ctext, within)
+            cv = rv._review_answer(crev)
+            confirmation = reviewer_receipt(tried[-1], crev)
+            repro_note.update(confirm_run=crev["run_id"], confirm_verdict=cv["verdict"],
+                              **{f"confirm_{k}": value for k, value in confirmation.items()})
+            if cv["verdict"] in ("issues", "pass"):
+                v = cv
+                reviewed = crev
+                adopted = confirmation
+    v = rv.downgrade(v)               # whatever still has no repro does not start a fix round
+    repro_note["downgraded"] = v.get("downgraded", 0)
+    return v, reviewed, adopted, repro_note
+
+
 def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None, *,
                run_agent: Callable[[Request, Paths], dict], saved: Saved | None = None) -> None:
     """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
@@ -1374,7 +1545,6 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer.
     `run_agent` starts an agent on a request and waits for it (delegate.run). With `[review] late` (and for `saved`)
     a review nobody can give now is owed (ccx/owed.py), instead of one by the company that did the work."""
-    from .metering import attempts_of
     from .agents import find_bin, vendor
     from .rungs import split_rung
     from .transcript import cut
@@ -1400,78 +1570,25 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         record["review"] = {"verdict": "not-run", "reason": "the change could not be read", "error": failed[0]}
         return
     if not actual and not there and (mode == "on" or mode != "off" and req.risk in ("visible", "critical")):
-        # #1558: a review that was asked for never drops out without a word
-        asked = "asked" if mode == "on" else f"risk {req.risk}"
-        cause = failed[0] if failed else NO_CHANGE_SEEN if snap else NO_GIT
-        if review_tests.mode(rc) == "tests":
-            record["review_test_mode"] = "tests"
-            record["review"] = review_tests.unknown(cause, reason=asked)
-        else:
-            record["review"] = {"verdict": "not-run", "reason": asked, "error": cause}
-        return
+        return _nothing_seen(req, record, rc, mode, snap, failed)
     res = record.get("result") or {}
-    from .coverage import edited_here, on_self_checked, self_checked
+    from .coverage import edited_here
     edited = edited_here(diff, (record.get("check") or {}).get("cmd") or req.check, cwd, Path((snap or {}).get("repo") or cwd))
     before = edited_before(record)            # by the conversation it carries on: as little to go by as its own
     if edited:                                # shown to the lead even when no review runs (e.g. `weak = false`)
         record["edited_tests"] = edited
     why = rv.reason(mode, req.risk, res, res.get("files_changed") or [], actual + there, rv.code_lines(diff) + rv.code_lines(diff_there),
                     int(rc.get("min_lines", 50)))
-    weak = False
     chk = record.get("check") or {}
-    covers = chk.get("covers")
-    # P0-8: a check that passed only on tests this run wrote or changed: reviewed against the task text whatever
-    # the daily cap or `weak` say ([escalate] on_self_checked = review | rung; off = only the label). `--review off`
-    # and [review] mode = off still win: then no review runs at all
-    selfc = False
-    if chk.get("passed") and actual and on_self_checked(cfg) != "off":
-        covers = covers or _covers(chk, cwd, snap, edited, diff)
-        selfc = self_checked(covers)
-    if not why and mode == "auto" and actual and selfc:
-        why, weak = "check basis self-authored: every test it ran was written or changed by the sub-agent", True
-    elif why and selfc:
-        why += "; check basis self-authored"
-    if not why and mode == "auto" and (actual or there):
-        why = rv.weak_reason(p, rc, record, cwd=cwd, actual=actual, diff=diff, edited=edited, before=before)
-        weak = bool(why)
+    it = _Change(cwd, snap, actual, diff, there, edited, before)
+    why, weak, selfc, covers = _due(p, cfg, record, rc, mode, it, why)
     if not why:
         return
-    if rv.skip_when_clean(rc):        # #427, default off: a clean run's automatic review is not started
-        from . import walk
-        from .workspace import commit_state
-        try:
-            cs = commit_state(cwd, snap)
-            if cs is not None:
-                committed = bool(cs.get("committed"))
-            else:                     # not a ccx worktree: HEAD moved since the run's snapshot = it committed
-                head = rv._git(cwd, "rev-parse", "HEAD").strip()
-                committed = not head or bool((snap or {}).get("head") and head != snap["head"])
-        except Exception:  # noqa: BLE001 — git cannot answer: not shown clean, so reviewed
-            committed = True
-        miss, clean_text = rv.clean_skip(rc, mode=mode, risk=req.risk, result=res, check=record.get("check"),
-                                         actual=actual, diff=diff, edited=edited or before, self_checked=selfc,
-                                         committed=committed, claimed=res.get("files_changed") or [],
-                                         unread=rv.unreadable((snap or {}).get("repo"), actual, diff),
-                                         status=rv.name_status(cwd, snap, actual))
-        if there:
-            miss.append("a second folder changed")
-        if not walk.clean(record.get("walk")):
-            miss.append("going through the page left something to look into")
-        record["review_skip"] = {"unmet": miss}
-        if not miss:
-            record["review"] = {"verdict": "skipped", "reason": why, "skipped": clean_text}
-            return
-    if _capped(req, record, "review"):            # P0-15 --max-usd: a review was due; the lead does it instead
-        from .livecap import flag
-        said = f"budget cap reached ({flag(record['max_usd'])})"
-        if review_tests.mode(rc) == "tests":
-            record["review_test_mode"] = "tests"
-            record["review"] = review_tests.unknown(said, reason=why)
-            return
-        record["review"] = {"verdict": "not-run", "reason": why, "error": said}
-        if edited:
-            record["review"]["edited_tests"] = edited
+    # #427, default off: a clean run's automatic review is not started
+    if rv.skip_when_clean(rc) and _clean(req, record, rc, mode, it, selfc, why):
         return
+    if _capped(req, record, "review"):            # P0-15 --max-usd: a review was due; the lead does it instead
+        return _cap_reached(record, rc, why, edited)
     # a weak-evidence review is the routine one (most write runs): only the other vendors' cheapest rung
     unlisted: list[str] = []
     writers = implementation_writers(req, record, cfg)
@@ -1548,16 +1665,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             record["review"]["passed_over"] = passed_over
         return
     if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
-        own: list[str] = []
-        for writer in writers:
-            used = next((a["model"] for a in reversed(attempts_of(record))
-                         if a.get("model") and a.get("agent", worker.agent) == writer.agent
-                         and a.get("vendor", writer.vendor) == writer.vendor), req.model)
-            cands = at_full_effort(p, cfg, same_vendor_reviewers(cfg, writer, find_bin, own, worker_model=used, p=p))
-            if cands:
-                break
-        else:
-            passed_over += _left_out(own, [], "--reviewer")
+        cands = _of_the_same_vendor(p, cfg, req, record, writers, passed_over)
 
     def not_run(error: str) -> None:
         passed_over = not_asked()
@@ -1568,22 +1676,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if not cands:
         return not_run(nobody)
     from . import namecheck as nck, walk
-    nc = record.get("namecheck")
-    if nc is None and nck.mode(req, cfg) != "off":      # a review started before the run's own namecheck
-        try:
-            nc = nck.scan(cwd, snap, actual, diff)
-        except Exception:  # noqa: BLE001 — weak evidence only; never stops the review
-            nc = None
-    focus = None
-    if req.review_round and req.prior_issues and not req.continued and not there and fix_rereview(rc) == "focus":
-        from .workspace import fix_delta
-        try:
-            delta = fix_delta(p, req.resume_run, cwd, (snap or {}).get("base"))
-        except Exception:  # noqa: BLE001 — without the fix alone the review is the full one
-            delta = None
-        if delta is not None:
-            first = (ledger.look_record(p.runs / str(req.resume_run) / "run.json")[0] or {}).get("review") or {}
-            focus = {"issues": list(req.prior_issues), "delta": delta, "seen": first.get("not_opened") == []}
+    nc = _names_looked_up(req, cfg, record, it)
+    focus = _only_the_fix(p, req, rc, it)
     # P1-10: only when ccx's own check passed (the review of a run whose check failed does not count anyway)
     # off where a passed check is weak evidence: edited pre-existing tests, a command that passed wrong work before,
     # or a check on the agent's own tests only (P0-8)
@@ -1606,6 +1700,16 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     runs: list[dict] = []                     # the reviewers' own runs, for what the review cost
     tried: list[str] = []
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
+
+    def ask(agent: str, model: str, effort: str, brief: str, within: dict) -> dict:
+        rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=brief,
+                          caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
+                          **within, pinned=bool(req.reviewer), ephemeral=True, pictures=seen_by_it, private=record.get("shared_notes") == "left out",
+                          label=f"review:{record['run_id']}"), p)
+        runs.append(rev)
+        tried.append(f"{agent}:{model}:{effort}")
+        return rev
+
     stopped, no_money = "none could be", []
     for agent, model, effort in cands:
         if len(tried) == 3 or len(tried) == 2 and not per_token(cfg, agent):
@@ -1620,12 +1724,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             unusable[f"{agent}:{model}:{effort}"] = nothing_left
             no_money.append(agent)
             continue
-        rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
-                          caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
-                          **within, pinned=bool(req.reviewer), ephemeral=True, pictures=seen_by_it, private=record.get("shared_notes") == "left out",
-                          label=f"review:{record['run_id']}"), p)
-        runs.append(rev)
-        tried.append(f"{agent}:{model}:{effort}")
+        rev = ask(agent, model, effort, text, within)
         if rev.get("kind") == "max_usd" and within and not (rev.get("max_usd") or {}).get("day"):        # its own words name --max-usd, which nobody may have set
             rev["error"] = f"stopped at what a review by {agent} could still cost: ${within['max_usd']:.4f}"
         v = rv._review_answer(rev)
@@ -1653,39 +1752,11 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                            quota=bool(spent)))
     repro_note, adopted = None, None
     first = reviewer_receipt(tried[-1], rev)
-    reviewer, reviewed = agent, rev
+    reviewed = rev
     if repro_mode != "off" and v["verdict"] == "issues" and rv.without_repro(v):
-        repro_note = {"mode": repro_mode, "without_repro": len(rv.without_repro(v))}
-        if repro_mode == "confirm" and len(rv.without_repro(v)) == len(rv._musts(v)):
-            # every [must] lacks a repro: the next stronger reviewer settles them once (not after a downgrade)
-            # a stronger reviewer: one of [review] also (the costlier fall-backs), never one already asked
-            also = {str(x) for x in (rc.get("also") or [])}
-            others = [] if req.reviewer else rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
-            others = [c for c in with_room_first(p, cfg, others)[0] if ":".join(c) in also]
-            more = next(((c, within) for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
-                         for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, cost_of(runs)["usd"])] if not nothing_left), None)
-            if more and not (cancel is not None and cancel.is_set()):
-                (agent, model, effort), within = more
-                items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
-                head, sep, tail = text.rpartition("\n## Answer\n")
-                ctext = head + rv.CONFIRM.format(items=items) + sep + tail
-                crev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
-                                   brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
-                                   **within, pictures=seen_by_it,
-                                   allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
-                                   label=f"review:{record['run_id']}"), p)
-                runs.append(crev)
-                tried.append(f"{agent}:{model}:{effort}")
-                cv = rv._review_answer(crev)
-                confirmation = reviewer_receipt(tried[-1], crev)
-                repro_note.update(confirm_run=crev["run_id"], confirm_verdict=cv["verdict"],
-                                  **{f"confirm_{k}": value for k, value in confirmation.items()})
-                if cv["verdict"] in ("issues", "pass"):
-                    v = cv
-                    reviewer, reviewed = agent, crev
-                    adopted = confirmation
-        v = rv.downgrade(v)               # whatever still has no repro does not start a fix round
-        repro_note["downgraded"] = v.get("downgraded", 0)
+        v, second, adopted, repro_note = _hold_to_a_repro(p, cfg, req, record, rc, v, text, mode=repro_mode, writers=writers, tried=tried,
+                                                          runs=runs, ask=ask, cancel=cancel)
+        reviewed = second or rev
     record["review"] = {**v, "reason": why, **(adopted or first), "run_id": reviewed["run_id"], **cost_of(runs, req)}
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     for said in filter(None, (pictures.not_seen(reviewed), task_unread)):     # beside the reviewer's own notes: the receipt and the page show those
