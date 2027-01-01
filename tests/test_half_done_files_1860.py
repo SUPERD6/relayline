@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from ccx import leadview, receipt
+from ccx import beside, leadview, receipt
 from ccx.config import Paths
 from ccx.timeouts import FILES, before_takeover, not_said
 from ccx.unsaid import left_unsaid
@@ -143,6 +143,36 @@ def test_a_renamed_file_is_told_by_its_new_name(tmp_path):
     rec = {"result": {"files_changed": ["new.py"]}, "attempts": TWO[:1], "cwd": str(tmp_path)}
     assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py"]
     assert left_unsaid(Paths(tmp_path / "hub"), {**rec, "result": {"files_changed": []}}, snap) == ["gone.py", "new.py", "old.py"]
+    (tmp_path / "new.py").write_text((tmp_path / "new.py").read_text(encoding="utf-8") + "one more\n", encoding="utf-8")
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py"]                  # and edited a little
+    (tmp_path / "new.py").write_text("another text\n", encoding="utf-8")
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py", "old.py"]
+
+
+def test_a_folder_moved_whole_is_told_by_its_new_names(tmp_path):
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)  # noqa: E731
+    git("init", "-q")
+    (tmp_path / "old").mkdir()
+    names = [f"m{n}.py" for n in range(40)]
+    for name in names:
+        (tmp_path / "old" / name).write_text(f"{name}\n" if name != "m0.py" else "", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "x")
+    snap = undo_snapshot(tmp_path)
+    (tmp_path / "old").rename(tmp_path / "new")
+    for said in ([f"new/{n}" for n in names], ["new/", "old"]):
+        rec = {"result": {"files_changed": said}, "attempts": TWO[:1], "cwd": str(tmp_path)}
+        assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == []
+    before = {f for f in (tmp_path / ".git" / "objects").rglob("*")}
+    left_unsaid(Paths(tmp_path / "hub"), {**rec, "result": {"files_changed": ["new/m1.py"]}}, snap)
+    assert {f for f in (tmp_path / ".git" / "objects").rglob("*")} == before
+
+
+@pytest.mark.parametrize("said, left", [(["sub/"], ["b.py"]), (["sub"], ["b.py"]), (["."], BOTH), (["b.py/inner.c", "su"], BOTH[1:])])
+def test_a_folder_named_whole(snap, tmp_path, said, left):
+    """The last: a file in a repository inside this one, of which git only gives the folder."""
+    rec = {"result": {"files_changed": said}, "attempts": TWO[:1], "cwd": snap["repo"]}
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == left
 
 
 def test_an_earlier_list_counts_only_where_its_changes_do(snap, tmp_path_factory):
@@ -152,7 +182,12 @@ def test_an_earlier_list_counts_only_where_its_changes_do(snap, tmp_path_factory
     (p.runs / first / "run.json").write_text(json.dumps({"run_id": first, "result": {"files_changed": ["b.py"]}}), encoding="utf-8")
     rec = {"result": {"files_changed": ["sub/__init__.py"]}, "attempts": TWO[:1], "cwd": snap["repo"], "resumed_from": first}
     assert left_unsaid(p, rec, {**snap, "chain_from": first}) == []
-    assert left_unsaid(p, rec, snap) == ["b.py"]                    # the lead committed in between: counted from this run's start
+    assert left_unsaid(p, {**rec, "run_id": "20270101-000000-bbbbbb"}, snap) == ["b.py"]                    # the lead committed in between: counted from this run's start
+
+
+def test_a_run_told_of_its_second_folder_does_not_name_files_of_the_first():
+    rec = {"run_id": "x", "changed_not_said": {"files": ["b.py"]}, beside.KEY: {"cwd": "/two"}}
+    assert "changed_not_said" not in beside.record(rec)
 
 
 def test_the_recap_names_five_of_them():

@@ -275,7 +275,7 @@ prints, and left out where that does not show it and while ccx checks or reviews
 task. Sessions do not count, since the one asking is always newer, and neither does a running checkpoint.
 Nothing is rewritten.
 A line says of a run only what a person can use: `check passed, no review`, `check failed`. What is as it should be, has not
-come yet or is not known is left out; `--json` has every fact (`facts`). One that did not get done ends with `why:`, in the
+come yet or is not known is left out; `--json` has every fact (`facts`). One that did not get done has a `why:`, in the
 words of its AI or of ccx, cut to 160 characters (JSON: `why`), unless the line says it already (`check failed`).
 
 **Sessions in this folder** covers local main sessions in this directory or its project root whose files

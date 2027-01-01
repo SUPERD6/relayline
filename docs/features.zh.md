@@ -229,7 +229,7 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 会写“N runs or PRs updated since its last entry: may be out of date”（JSON 里是 `later`）。这些派活和 PR
 不一定是同一件事。会话不算在内，因为发起查询的会话总是更新；正在跑的断点也不标。不会改写任何东西。
 每行只写人用得上的：`check passed, no review`（检查过了、没人审）、`check failed`（检查没过）。一切正常的、还没轮到的、没法知道的不写，
-全部状态在 `--json` 的 `facts` 里。没做成的，行尾用 `why:` 写原因，用的是 AI 或 ccx 的原话，最多 160 个字符（JSON 里是 `why`）；行里已经说清的（如 `check failed`）不再写。
+全部状态在 `--json` 的 `facts` 里。没做成的，用 `why:` 写原因，用的是 AI 或 ccx 的原话，最多 160 个字符（JSON 里是 `why`）；行里已经说清的（如 `check failed`）不再写。
 
 “Sessions in this folder” 涵盖当前目录或项目根目录下最近 24 小时内写过记录的本机主会话。本机看不到云端会话。
 短卡用一行显示各工具的会话数和最近活动时间，优先展示待验收的交付。用 `--all` 时，会话组排在 “Running” 后面，

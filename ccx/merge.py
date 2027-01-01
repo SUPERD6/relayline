@@ -310,10 +310,14 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     runs = Path(getattr(p, "runs", "."))
     asked_of: dict = {}                                 # the piece whose check runs
 
+    def from_here(changed: list[str]) -> dict[str, str]:
+        """{the name as seen from the run's folder, as a piece's own paths are: the one git gives}"""
+        top, folder = Path(run_snapshot(p, rec)["repo"]).resolve(), cwd.resolve()
+        return {os.path.relpath(top / f, folder): f for f in changed}
+
     def its_own(changed: list[str]) -> list[str]:
         """Of the changed files, those of that piece: what its check is asked to test. None when it named no files."""
-        top, folder, others = Path(run_snapshot(p, rec)["repo"]).resolve(), cwd.resolve(), [f for n, t in enumerate(tasks) if n != asked_of["n"] for f in _files(t)]
-        here = {os.path.relpath(top / f, folder): f for f in changed}
+        here, others = from_here(changed), [f for n, t in enumerate(tasks) if n != asked_of["n"] for f in _files(t)]
         return [here[f] for f in restrict(list(here), sorted(_files(tasks[asked_of["n"]])), others)]
 
     def check_of(n: int, before: list[dict]) -> dict:
@@ -472,8 +476,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             x["state"] = "not_run"
     changed = list(base.get("files_changed") or [])
     declared = set().union(*[_files(t) for t in tasks]) if tasks else set()
-    unsaid = list(base.get("changed_not_said") or [])
-    unattributed = [f for f in [*changed, *unsaid] if declared and not _under(_norm(f), declared)]
+    unsaid = from_here(base["changed_not_said"]) if base.get("changed_not_said") else {}
+    unattributed = [f for f, name in [*((f, f) for f in changed), *((f, here) for here, f in unsaid.items())]
+                    if declared and not _under(_norm(name), declared)]
     rows = []
     for x in pieces:                       # run.json keeps the verdicts, not the checks' output
         row = {k: v for k, v in x.items() if k != "check"}
@@ -543,8 +548,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         out.update(label=x["id"], ok=x["ok"], piece_state=x["state"], merged_run=rec["run_id"], merged_with=ids,
                    files_changed=files if files is not None else changed, status=x["state"])
         if files is not None and unsaid:         # each piece names its own
-            out.pop("changed_not_said_more", None)
-            out["changed_not_said"] = _piece_files(t, unsaid, [x for x in tasks if x is not t])
+            out["changed_not_said"] = [unsaid[x] for x in _piece_files(t, list(unsaid), [x for x in tasks if x is not t])]
             if not out["changed_not_said"]:
                 del out["changed_not_said"]
         if files is None:

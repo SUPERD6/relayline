@@ -35,7 +35,8 @@ SAID = {"execution": {"running": "", "finished": "", "unknown": "", "stopped": "
 # Why it did not get done, where nobody wrote a sentence of it: by the run's `kind`, or the queue's word for it.
 ENDED = {"no_changes": "it says it is done, but changed nothing", "no_answer": "it gave no answer",
          "check_baseline_failed": "its check fails without its change too", "names": "it uses names that are defined nowhere",
-         "gone": "it ended before it wrote anything down"}
+         "gone": "it ended before it wrote anything down", "cut": "its ccx is no longer there: it was cut off",
+         "silent": "it has written nothing for a while: it may be stuck", "lost": "it was started, and no run of it is recorded"}
 CODES = {"partial": "", "stopped": "it was stopped", "stale_receipt": ""}
 
 
@@ -141,11 +142,22 @@ def _work(entries, reader=None):
 def _why(row, item, rec):
     """The reason a person can read: a sentence of ccx or the agent before a word for the kind of end."""
     result, hit, why = as_dict(rec.get("result")), as_dict(item.get("cap_hit")), str(item.get("why") or "")
-    kind = str(rec.get("kind") or "") if rec else "gone" if row["source"] == "run" else ""
-    if not kind or kind == "ok":
-        kind = "names" if as_dict(rec.get("namecheck")).get("hits") else ""
-    return (hit.get("said") or (why if why not in CODES else "") or rec.get("error")
-            or (result.get("summary") if result.get("status") != "done" else None) or ENDED.get(kind) or CODES.get(why))
+    kind = str(rec.get("kind") or "")
+    if row["status"] == "stale" and not rec:
+        kind = "gone" if row["source"] == "run" else "lost"
+    elif row["status"] == "stale" and rec.get("state") == "running":
+        kind = "cut" if row.get("owner_alive") is False else "silent"
+    elif kind in ("", "ok") and as_dict(rec.get("namecheck")).get("hits"):
+        kind = "names"
+    said, own = result.get("summary"), item.get("summary")          # the queue keeps the agent's words, or why it did not start
+    return (hit.get("said") or (why if why not in CODES else "") or (own if own and _short(own) != _short(said or "") else "")
+            or rec.get("error") or (said if result.get("status") != "done" else None) or ENDED.get(kind) or CODES.get(why))
+
+
+def _next(row) -> str:
+    """What to do next, if that is no word of the queue and the line has not said it."""
+    said = str(row.get("next") or "")
+    return "" if said in CODES or (row.get("why") or "").startswith(said.rstrip("…")) else _short(said)
 
 
 def _asked(asks):
@@ -278,7 +290,7 @@ def _short(value, size=60):
 
 def _evidence(row) -> list[str]:
     facts = row.get("facts") or {}
-    if facts.get("execution") == facts.get("check") == "unknown":            # no record of it yet (assess(None))
+    if all(facts.get(k) == "unknown" for k in SAID):            # no record of it yet (assess(None))
         return []
     words = {k: SAID[k].get(facts[k], f"{k} {_short(facts[k], 24)}") for k in SAID if k in facts and facts[k] != row["status"]}
     if row["group"] == "delivered" and "check" in words:             # handed over: what nobody did is said as well
@@ -319,8 +331,8 @@ def _line(row):
         parts.append(row["doing"])
     if row.get("why"):
         parts.append("why: " + row["why"])
-    if row.get("next") and row["next"] not in CODES and not (row.get("why") or "").startswith(row["next"].rstrip("…")):        # the same words
-        parts.append("next: " + _short(row["next"]))
+    if said := _next(row):
+        parts.append("next: " + said)
     if n := row.get("later"):
         parts.append(f"{n} run{'s' if n != 1 else ''} or PR{'s' if n != 1 else ''} updated since its last entry: "
                      "may be out of date")

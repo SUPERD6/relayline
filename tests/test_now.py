@@ -99,7 +99,12 @@ def test_a_run_without_a_record_yet_has_nothing_to_say():
     """`ccx run --bg` a moment ago: its row has the facts of no record (workbench)."""
     for status, group in (("queued", "queued"), ("stale", "stuck")):
         assert card._evidence({"group": group, "status": status, "facts": assessment.assess(None)}) == []
+    assert card._evidence({"group": "stuck", "status": "rework", "facts": {**assessment.assess(None), "review": "issues"}}) == ["its check did not finish, review found problems"]
     assert card._why(_row("run", "stale"), {}, {}) == "it ended before it wrote anything down"
+    assert "no run of it" in card._why(_row("queue", "stale"), {"status": "doing"}, {})
+    going = {"state": "running"}
+    assert card._why({**_row("run", "stale"), "owner_alive": False}, {}, going).endswith("it was cut off")
+    assert card._why(_row("run", "stale"), {}, going).endswith("it may be stuck")
     assert not card._why(_row(), {}, {})
 
 
@@ -110,9 +115,21 @@ def test_a_run_without_a_record_yet_has_nothing_to_say():
     ({}, {"kind": "no_changes", "result": {"status": "done", "summary": "all done"}}, "it says it is done, but changed nothing"),
     ({}, {"kind": "no_answer", "result": {"status": "done"}}, "it gave no answer"),
     ({}, {"kind": "ok", "namecheck": {"hits": [{"name": "x"}]}, "result": {"status": "done"}}, "it uses names that are defined nowhere"),
+    ({"summary": "no such branch"}, {}, "no such branch"),                       # it was not started
+    ({"summary": "its budget is used up"}, {"kind": "check_failed", "result": {"status": "done", "summary": "all done"}}, "its budget is used up"),
+    ({"summary": "all done"}, {"kind": "check_failed", "result": {"status": "done", "summary": "all done"}}, ""),
     ({"why": ["odd"]}, {"kind": ["odd"]}, "['odd']")])
 def test_the_reason_is_a_sentence_and_not_a_word_of_the_queue(item, rec, why):
-    assert card._why(_row(), item, rec) == why
+    assert (card._why(_row(), item, rec) or "") == why
+
+
+def test_the_hook_s_line_says_why_and_repeats_nothing():
+    from ccx import now_hook
+    row = {"source": "run", "run_id": "r1", "group": "stuck", "title": "Port", "status": "blocked", "worker": "codex"}
+    assert now_hook._line({**row, "why": "exit 7", "next": "exit 7"}).endswith("blocked by unknown · next: exit 7")
+    assert now_hook._line({**row, "why": "half", "next": "partial"}).endswith("· next: unknown · why: half")
+    assert now_hook._line({**row, "why": "half", "next": "do the rest"}).endswith("· next: do the rest · why: half")
+    assert now_hook._line(row).endswith("· next: unknown")
 
 
 def test_a_queue_piece_done_in_part_says_what_its_agent_said(project):

@@ -265,13 +265,17 @@ def not_said(record: dict, snap: dict | None, prev: dict | None = None) -> list[
         return []
 
 
-def unnamed(snap: dict, cwd: str, said: list) -> tuple[list[str], list[str]]:
-    """(the files changed since the snapshot that `said` does not name, the names in `said` that are none of them)."""
-    def key(folder: str, name: str) -> str:
-        """Only the folder is looked at: a link is a file of its own, and a name from an agent (`//host/x`) is not opened."""
-        real = os.path.realpath(folder)
-        full, given = (os.path.normcase(os.path.normpath(x)) for x in (os.path.join(real, name), folder))
-        return os.path.normcase(real) + full[len(given):] if full.startswith(given + os.sep) else full
+def key(folder: str, name: str) -> str:
+    """One file, one key. Only the folder is looked at: a link is a file of its own, and a name from an agent (`//host/x`) is not
+    opened."""
+    real = os.path.realpath(folder)
+    full, given = (os.path.normcase(os.path.normpath(x)) for x in (os.path.join(real, name), folder))
+    return os.path.normcase(real) + full[len(given):] if full.startswith(given + os.sep) else full
+
+
+def unnamed(snap: dict, cwd: str, said: list) -> tuple[list[str], list[str], list[str]]:
+    """(the files changed since the snapshot that `said` does not name, the ones it names, the names in `said` that are none of
+    them)."""
     top, idle = str(snap["repo"]), []
     names, seen = {key(top, f): f for f in since(snap)}, set()
     for x in map(str, said):                            # as seen from its folder, else from the top
@@ -281,7 +285,7 @@ def unnamed(snap: dict, cwd: str, said: list) -> tuple[list[str], list[str]]:
             seen.add(at)
         else:
             idle.append(x)
-    return [f for k, f in names.items() if k not in seen], idle
+    return [f for k, f in names.items() if k not in seen], [names[k] for k in seen], idle
 
 
 def timeout_context(agent: str, stdout: str, snap: dict | None) -> dict:

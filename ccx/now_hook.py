@@ -86,7 +86,7 @@ def _ref(row):
 
 
 def _line(row):
-    from .now import _short
+    from .now import CODES, _short
     label = f"{row['group']} · {_ref(row)}"
     if row.get("later"):     # #1550, early and short: a turn's card has 300 characters and cuts a long line
         label += " · may be out of date (newer runs or PRs)"
@@ -100,9 +100,13 @@ def _line(row):
     if row["source"] == "github":
         return f"{label} · CI {row['facts']['ci']} · review {_short(row['facts']['review'] or 'none')}"
     blocked = ", ".join(map(str, row.get("blocked_by") or []))
+    why, said = row.get("why") or "", str(row.get("next") or "")
+    if said in CODES:
+        said = ""
+    again = bool(said) and why.startswith(said.rstrip("…"))
     return (f"{label} · worker {_short(row.get('worker') or 'unknown', 32)}"
-            f" · blocked by {_short(blocked or 'unknown')} · next: {_short(row.get('next') or 'unknown')}"
-            + (f" · why: {_short(row['why'])}" if row.get("why") else ""))
+            f" · blocked by {_short(blocked or 'unknown')} · next: {_short(said or 'unknown')}"
+            + (f" · why: {_short(why)}" if why and not again else ""))
 
 
 def _changes(items, old, session_keys):
