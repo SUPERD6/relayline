@@ -719,7 +719,9 @@ def _unfinished_next(u: dict) -> str:
         return f'{name}: inspect first, then if no longer needed `git worktree remove {printed.folder(u["worktree"])}`'
     masked = "" if name == branch else " (other characters show as ?, the worktree has the exact name)"
     where = f"its work is on branch {name}{masked} (worktree {u['worktree']})"
-    if u.get("why") in (PARTIAL, wq.STOPPED):
+    if u.get("why") == wq.STOPPED:                          # not committed while it can go on there (_commit)
+        return f"its work is in the worktree {u['worktree']} (branch {name}{masked})"
+    if u.get("why") == PARTIAL:
         return where
     wt = printed.folder(u["worktree"])
     if u.get("status") in ("todo", "dep_blocked"):
@@ -892,9 +894,9 @@ def _tree_fields(rec: dict, root: Path) -> dict:
 
 def _commit(rec: dict, fields: dict) -> str | None:
     """The one commit of a piece in its copy. Not yet when ccx goes on with it there, in the same session, by what `fields` say
-    (after a limit, an answer, or with the rest of it): the review and the undo of the whole piece begin where it began, which a
-    commit in between would end (workspace.chain_snapshot)."""
-    if fields.get("status") == "todo" and fields.get("resume"):
+    (after a limit, an answer, or with the rest of it; once somebody asks for that, if it was stopped): the review, whether one is
+    due, and the undo count the whole piece from where it began, which a commit in between would end (workspace.chain_snapshot)."""
+    if fields.get("status") in ("todo", "blocked") and fields.get("resume"):
         rec["goes_on_here"] = True                        # for a lane, which commits after each piece (lanes.commit_block)
         return None
     return lanes.commit_block(rec) if fields.get("worktree") else None

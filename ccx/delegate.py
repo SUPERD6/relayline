@@ -61,7 +61,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       is_policy_line, review_permission, still_asked)
 from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
-from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_status
+from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_gap, review_status, reviews_off, unverified_write
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
@@ -1637,13 +1637,28 @@ def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict, asides=()) 
     between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
     earlier one wrote down may have been committed or accepted since, or be missing. `asides`: wholejob.apart. What ccx itself
     committed after a run in a copy of its own is there too, unless a review saw it. `unseen`, when reviews of those runs saw
-    some of it: the rest, {} when that is nothing."""
+    some of it: the rest, {} when that is nothing. `undecided`, when of some of that rest it was settled that it needs no
+    review (_needs_none): what is left then, {} as well."""
     from .timeouts import told
     top, seen = str(snap["repo"]), set()
     left = _left_by_each(p, runs, top, bool(snap.get("chain_from")), seen=seen)
     left += [x for group in asides for x in _left_by_each(p, group, top, False, aside=True, seen=seen)]
-    found = told(left)
-    return {**found, "unseen": told([x for x in left if x[0] not in seen]) or {}} if found and seen & {x[0] for x in left if x[1]} else found
+    found, ids = told(left), {x[0] for x in left if x[1]}
+    if not found:
+        return found
+    if seen & ids:
+        found["unseen"] = told([x for x in left if x[0] not in seen]) or {}
+    if fine := {r["run_id"] for r in runs if r.get("run_id") in ids - seen and _needs_none(r)}:
+        found["undecided"] = told([x for x in left if x[0] not in seen | fine]) or {}
+    return found
+
+
+def _needs_none(run: dict) -> bool:
+    """It ended done and checked, and ccx started no review as none was due: a small change. Not one that was cut off or
+    stopped, or whose review was due and did not come: whether it needs one was never settled."""
+    said = assess(run)
+    return (said["execution"] == "finished" and said["delivery"] == "done" and said["decision"] != "rejected" and not unverified_write(run)
+            and own_review(run) in ("missing", "skipped") and not review_gap(run) and not reviews_off(run))
 
 
 def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool, aside: bool = False, *, seen: set) -> list[tuple[str, set[str], bool]]:
@@ -2958,6 +2973,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None,
                     reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record), second=side.at)) if req.mode == "write" else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
+    from .review_tests import trigger
+    if want_review and req.review == "auto" and trigger(cfg.get("review") or {}) == "off":
+        record["review_off"] = True                  # by the settings: nothing waits for a look that nobody wants (assessment.reviews_off)
     fix_round = bool(prev and req.review_round and not cont)
     stays = takeover.stays(req, prev, cfg)
     # who goes on only when nobody else can: the reviewer named, and who reviewed the run resumed or fixed
@@ -3016,7 +3034,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # whatever the check says (--review on, a fix round, risk visible / critical, [review] mode = "on") keeps it
     # beside the check
     from .review import skip_when_clean
-    from .review_tests import trigger
     rcfg = cfg.get("review") or {}
     could_skip = (skip_when_clean(rcfg) and checks.sensitivity != "off" and req.review == "auto"
                   and not req.review_round and req.risk not in ("visible", "critical") and trigger(rcfg) == "auto")

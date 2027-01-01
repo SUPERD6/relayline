@@ -264,15 +264,27 @@ def files_before(record: dict) -> dict | None:
 
 
 def unseen_before(record: dict) -> dict | None:
-    """files_before of a run in a copy of its own whose review passed, or was made by the companies that wrote it for each other,
-    without what runs before it had left there that their own reviews did not see either ("files" is empty when that could not be told). Its piece waits for the person:
-    accepting takes the whole copy, and they would take all of it for reviewed."""
-    if review_status(record) not in ("part", "mutual") or worktree_repo(record.get("cwd")) is None:
+    """files_before of a run in a copy of its own, without what the reviews of the runs before it saw: nobody has looked at that,
+    whatever the review of this one says ("files" is empty when it could not be told). When this one had none as none was due, also
+    without what earlier ones left that needed none either. None when reviews are switched off. Its piece waits for the person: accepting
+    takes the whole copy, and they would take all of it for reviewed."""
+    if reviews_off(record) or worktree_repo(record.get("cwd")) is None:
         return None
     left = files_before(record)
     if left is None or record.get("files_before_error"):
         return left or ({"run": None, "files": []} if record.get("files_before_error") else None)
-    return left if left.get("unseen") is None else left["unseen"] or None
+    keys = ("undecided", "unseen") if none_due(record) else ("unseen",)
+    return next((left[k] or None for k in keys if left.get(k) is not None), left)
+
+
+def reviews_off(record: dict) -> bool:
+    """For this run, or in the settings it ran under (delegate.run)."""
+    return not record.get("review") and (record.get("review_mode") == "off" or record.get("review_off") is True)
+
+
+def none_due(record: dict) -> bool:
+    """ccx made no review of what this run changed, as by the rules of [review] it needs none."""
+    return own_review(record) == "skipped" or own_review(record) == "missing" and not record.get("review")
 
 
 def review_status(record: object) -> str:

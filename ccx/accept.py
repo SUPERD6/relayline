@@ -28,7 +28,7 @@ from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
                printed, queue as wq, staging, stillthere, testcmd, unfinished, wholejob)
-from .assessment import EACH_OTHER, assess, each_by_another, late_problems, not_seen_to_run, open_issues, review_status, unseen_before
+from .assessment import EACH_OTHER, assess, each_by_another, late_problems, none_due, not_seen_to_run, open_issues, review_status, unseen_before
 from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
@@ -85,13 +85,14 @@ def by_each_other(p, it: dict) -> str:
 
 def begins_later(p, it: dict) -> str:
     """What to say of a piece whose review did not see what an earlier run of it had changed; "" for any other."""
-    if not (left := unseen_before(_rec(p, wq.run_that_counts(it)) or {})):
+    if not (left := unseen_before(rec := _rec(p, wq.run_that_counts(it)) or {})):
         return ""
+    none = none_due(rec)
     if not left["files"]:
-        return "ccx could not tell what the runs before its last one changed; the review saw only that last one"
+        return f"ccx could not tell what the runs before its last one changed; {'no review was due for' if none else 'the review saw only'} that last one"
     names, more = left["files"][:3], len(left["files"]) - 3 + (left.get("more") or 0)
     return printed.one_line(f"nobody reviewed what run {left.get('run')} changed before: {', '.join(map(printed.file_name, names))}"
-                            + (f" and {more} more" if more > 0 else "") + "; the review saw only what came after that", 400)
+                            + (f" and {more} more" if more > 0 else "") + ("; no review was due for what came after that" if none else "; the review saw only what came after that"), 400)
 
 
 def how_reviewed(p, it: dict) -> str:
