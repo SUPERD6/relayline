@@ -35,6 +35,7 @@ if sys.version_info >= (3, 11):
 
 from . import backup, bashname, memory, synced, waitlist
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
+from .gitpaths import is_link_or_reparse
 from .marked import BEGIN, END, block_of, upsert_block
 from .agents import all_adapters, bin_argv, find_bin, get
 from .childenv import for_questions
@@ -1177,20 +1178,14 @@ def uninstall(p: Paths, apply: bool, before: tuple[dict[Path, bytes], list[Path]
                 "and a file of these that is empty then, if ccx has no copy of one from before it")
     bashname.remove(p, plan)
     from . import archive
-    if archive.dsh_left()[1]:
-
-        def write():
-            if said := archive.dsh_flush().removeprefix("ok"):
-                plan.warnings.append(f"the DeepSeek app's list: {said}")
-        plan.do("write what waits to be written into the DeepSeek app's list of hidden conversations, unless that app is open", write)
     at = archive.shelf()
-    if at.is_dir() and not at.is_symlink() and not any(x.is_symlink() or not x.is_dir() for x in at.rglob("*")):
+    if at.is_dir() and not is_link_or_reparse(at) and archive.shelved() == []:
 
         def drop():
-            with contextlib.suppress(OSError):               # one is in use, or has something in it again
-                for x in [*sorted(at.rglob("*"), reverse=True), at]:
-                    x.rmdir()
-        plan.do(f"remove {at}: the conversations ccx had put there are all back", drop)
+            with contextlib.suppress(OSError):               # one is in use, or has something in it again: it stays
+                for x, *_ in os.walk(at, topdown=False):
+                    os.rmdir(x)
+        plan.do(f"remove {at}: nothing is in it, ccx had put conversations there", drop)
     if waitlist.left(p):
         plan.do("remove the Windows alarm for work that goes on by itself", lambda: waitlist.clear(p))
     if not plan.actions:

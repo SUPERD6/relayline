@@ -211,12 +211,13 @@ def _not_from_ccx(e: Entry, noted: dict) -> list[str]:
     o = e.options
     if synced.mark(["mcp", e.raw]) in noted:
         return []
-    return [*_extra(e.raw), *sorted(set(e.raw.get("env") or {}) - {"CCX_HUB"}), *(["--tasks"] if o.tasks else []),
+    found = [*_extra(e.raw), *sorted(set(e.raw.get("env") or {}) - {"CCX_HUB"}), *(["--tasks"] if o.tasks else []),
             *(["--rules-ok"] if o.rules_ok else []), *(["--write"] if o.write else []),
             *([f"--wait-limit {o.wait_limit}"] if o.wait_limit not in (None, LONG_WAIT, SHORT_WAIT) else []),
             *([f"--max-usd {o.max_usd:g}"] if o.max_usd is not None else []), *(f"--check {name}={command}" for name, command in o.check),
             *([f"the program {e.raw.get('command')}"] if e.raw.get("command") != sys.executable else []),
             *(["that it is switched off"] if _off(e.raw) else [])]
+    return found or ["something in it that is not as ccx noted it, unless an older ccx wrote it"]
 
 
 def _run(agent: str, args: list[str], cwd: Path, name: str) -> None:
@@ -316,7 +317,7 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
                        "every conversation there sees it, in any folder; it works on this project only") + ")", write)
             with contextlib.suppress(ValueError):                # not to be read just now: not noted, an old copy of it stays
                 new = _find(p, agent, room) if apply and not o.tasks and not o.rules_ok else None
-                if new and all(want.get(k) == v for k, v in new.raw.items()):              # as the tool wrote it down
+                if new and _equal(new.raw, want) and not _extra(new.raw) and not _off(new.raw):       # as the tool wrote it down
                     synced.note_parts(p, ["mcp", new.raw])
             plan.levels.add(o.jobs)
             plan.wrote.add(agent)

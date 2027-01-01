@@ -21,6 +21,7 @@ from .osproc import which
 from .sync import plugin_tools, tool_files
 
 HUB_PARTS = {"ccx", "memory", "skills", "mcp", "modules"}       # what ccx makes in a hub, or tells the person to put there
+MEMORY = re.compile(r"MEMORY\.md|scenes\.md|journal(\.archive|-meta)?\.jsonl(\.\d+\.tmp)?")      # what ccx writes in hub/memory
 MADE_BY_THE_SYSTEM = {".DS_Store", "Thumbs.db", "desktop.ini"}
 UNREADABLE = (OSError, ValueError, RuntimeError)
 
@@ -50,23 +51,25 @@ def _at_work(p: Paths) -> Iterator[str]:
 
 def _conversations() -> Iterator[str]:
     """Before the hub: `ccx archive --restore` needs its record."""
-    at, live = archive.shelf(), claude_home() / "projects"
-    if (there := _names(at)) is None:
-        yield f"{at}: conversations of jobs Claude Code did, which ccx moved out of its list; it cannot be looked at now"
-    elif there:
-        n = len(list(at.glob("*/*.jsonl")))
+    at, live, there = archive.shelf(), claude_home() / "projects", archive.shelved()
+    if there is None:
+        yield f"{at}: conversations of jobs Claude Code did, which ccx moved out of its list; not all of it can be looked at now"
+    elif n := sum(x.suffix == ".jsonl" for x in there):
         yield (f"{at}: {n} conversation{'' if n == 1 else 's'} of jobs Claude Code did, which ccx moved out of its list. To have one back, `ccx archive "
                f"--restore` with the name of its job, before you delete the hub or the program; later, move its file by hand into the folder "
-               f"of the same name in {live}. Delete {at} if you want none of them")
+               f"of the same name in {live} (make that folder if it is gone). Delete {at} if you want none of them")
+    elif there:
+        yield f"{at}: no conversations any more, but something else: {_all(set(there))}. Look at it, then delete that folder"
     if old := archive.kept_originals():
-        yield f"copies of such conversations as they were before ccx moved them; delete them if you want none: {_all(set(old))}"
+        yield (f"conversations from which ccx made a copy when it moved them; they may say more than the copy if something was still writing in them. "
+               f"Look, then delete them: {_all(set(old))}")
 
 
 def _dsh() -> Iterator[str]:
     copy, waiting = archive.dsh_left()
     if waiting:
-        yield (f"{waiting}: which conversations the DeepSeek app should hide or show again; ccx could not write it while the app was open. Delete it, "
-               "or quit the app (also in the tray) and run `ccx uninstall --apply` again: that writes it")
+        yield (f"{waiting}: conversations ccx wanted to hide or show in the DeepSeek app, and could not write down there yet. Without ccx it does "
+               "nothing: delete it, and hide or show them in the app itself")
     if copy:
         yield f"{copy}: the DeepSeek app's own file as it was before ccx last changed its list of hidden conversations. Delete it once the app is as you want it"
 
@@ -158,7 +161,7 @@ def _own(hub: Path) -> set[Path]:
     aside, here = hub / "ccx" / "skill-backups", hub.resolve() / "skills"
     return ({x for x in (aside, hub / "modules", *([hub / "skills"] if _names(here) is None else [])) if _names(x) != []}
             | {hub / "mcp" / x for x in _names(hub / "mcp") or () if not x.startswith("servers.json")}
-            | {hub / "memory" / x for x in _names(hub / "memory") or () if not x.startswith(("MEMORY.md", "journal", "scenes.md"))}
+            | {hub / "memory" / x for x in _names(hub / "memory") or () if not MEMORY.fullmatch(x)}
             | {hub / "skills" / x for x in _names(here) or () if (here / x).resolve() == here / x})      # no link
 
 
@@ -170,11 +173,11 @@ def _records(p: Paths, hub: Path) -> str:
             + " with the copies `ccx undo` needs, and ccx's settings")
     first = f"Skills, modules or other things of your own are in {_all(own)}: take out what you want to keep. Then delete" if own else "Delete"
     if shared:
-        return (f"{state}: {kept}. {first} that folder if you want none of it; it cannot be brought back. The folder it is in, {hub}, "
+        return (f"{state}: {kept}. {first} that folder if you want none of it, with your conversations with the AI tools closed; it cannot be brought back. The folder it is in, {hub}, "
                 + (f"holds more than ccx's own things ({', '.join(others[:5])}{', ...' if len(others) > 5 else ''})" if others else
                    "may hold more than ccx's own things") + ": do not delete that one whole")
     return (f"{hub}{f' (a link to {hub.resolve()}, where the data is)' if is_link_or_reparse(hub) else ''}: {kept}; also the shared memory, and the "
-            f"skills and MCP servers listed there. {first} the folder if you want none of it; it cannot be brought back")
+            f"skills and MCP servers listed there. {first} the folder if you want none of it, with your conversations with the AI tools closed; it cannot be brought back")
 
 
 def _settings() -> Iterator[str]:

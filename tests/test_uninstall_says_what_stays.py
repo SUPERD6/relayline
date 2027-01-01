@@ -173,7 +173,7 @@ def test_what_was_added_to_a_server_of_ccx_s_is_in_a_copy(machine, edit, tmp_pat
 
 
 def test_conversations_ccx_put_aside_are_named(machine, capsys):
-    at, kept = machine / ".claude" / "ccx-archive" / "-code", machine / ".claude" / "projects" / "-code" / "a.jsonl.x1.bak"
+    at, kept = machine / ".claude" / "ccx-archive" / "-code", machine / ".claude" / "projects" / "-code" / "a.jsonl.x1_abcde.bak"
     assert archive.shelf() == at.parent and not [x for x in leftover.left(hub(machine)) if "ccx-archive" in x]
     at.mkdir(parents=True)
     (at / "a.jsonl").write_text("{}", encoding="utf-8")
@@ -186,24 +186,39 @@ def test_conversations_ccx_put_aside_are_named(machine, capsys):
     assert out.index(str(at.parent)) < out.index("the record of ")                             # its way back needs the hub
     (at / "a.jsonl").unlink()
     kept.unlink()
+    (kept.parent / "mine.jsonl.old.bak").write_text("", encoding="utf-8")
     assert cli.main(["uninstall"]) == 0
-    assert at.is_dir() and f"remove {at.parent}: " in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert at.is_dir() and f"remove {at.parent}: " in out and "onversations of jobs" not in out and "mine.jsonl" not in out
+    (at / "x").write_text("", encoding="utf-8")
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert str(at / "x") in said(machine, "no conversations any more") and f"remove {at.parent}: " not in capsys.readouterr().out
+    (at / "x").unlink()
     assert cli.main(["uninstall", "--apply"]) == 0
     assert not at.parent.exists() and "conversations of jobs" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("app", ("open", "closed"))
-def test_what_waits_for_the_deepseek_app(machine, monkeypatch, capsys, app):
+def test_a_shelf_that_cannot_be_looked_at_is_not_called_empty(machine, monkeypatch, capsys):
+    (archive.shelf() / "-code").mkdir(parents=True)
+    real = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda at=".": (_ for _ in ()).throw(PermissionError(13, "no")) if str(at).endswith("-code") else real(at))
+    assert cli.main(["uninstall", "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert f"{archive.shelf()}: conversations" in out and f"remove {archive.shelf()}" not in out
+
+
+def test_what_ccx_keeps_beside_the_deepseek_app_is_named(machine, monkeypatch):
     f = machine / ".dsh" / "storages" / "workspace.json"
     f.parent.mkdir()
     f.write_text('{"global": {"archivedSessionIds": []}}', encoding="utf-8")
-    monkeypatch.setenv("CCX_DSH_DESKTOP", "open")
-    assert archive.dsh_mark("s1", True)[0]
-    monkeypatch.setenv("CCX_DSH_DESKTOP", app)
+    for app, name in (("closed", "workspace.json.ccx-backup"), ("open", "workspace.json.ccx-pending.json")):
+        monkeypatch.setenv("CCX_DSH_DESKTOP", app)
+        assert not [x for x in leftover.left(hub(machine)) if name in x]
+        assert archive.dsh_mark(app, True)[0]
+        assert said(machine, name).startswith(f"{f.with_name(name)}: ")
+    now = f.read_bytes()
     assert cli.main(["uninstall", "--apply"]) == 0
-    out = capsys.readouterr().out.partition("is still there")[2]
-    assert ("workspace.json.ccx-pending.json: " in out) is (app == "open") is not ("workspace.json.ccx-backup: " in out)
-    assert json.loads(f.read_text(encoding="utf-8"))["global"]["archivedSessionIds"] == ([] if app == "open" else ["s1"])
+    assert f.read_bytes() == now
 
 
 def test_no_copies_stay_when_one_could_not_be_made(machine, monkeypatch):

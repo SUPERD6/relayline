@@ -142,7 +142,7 @@ def test_uninstall_takes_the_connections_out_too(home):
     assert "nothing to remove" in home.ccx("uninstall")
 
 
-@pytest.mark.parametrize("edit", ("none", "--wait-limit 300", "--max-usd 7", "--check tests=pytest -q", "the program my-python"))
+@pytest.mark.parametrize("edit", ("none", "--wait-limit 300", "--max-usd 7", "--check tests=pytest -q", "the program my-python", "something --jobs"))
 def test_uninstall_names_what_was_changed_by_hand(home, edit):
     """In the file of Claude Code, which ccx makes no copies of."""
     home.ccx("mcp", "add", "--only", "claude", "--apply")
@@ -152,13 +152,15 @@ def test_uninstall_names_what_was_changed_by_hand(home, edit):
     option, _, value = edit.partition(" ")
     if option in entry["args"]:
         entry["args"][entry["args"].index(option) + 1] = value
+    elif option == "something":
+        entry["args"][entry["args"].index(value) + 1] = "write"
     elif option == "the":
         entry["command"] = "my-python"
     elif value:
         entry["args"] += [option, value]
     f.write_text(json.dumps(data), encoding="utf-8")
     out = home.ccx("uninstall")
-    assert ("goes with it" in out) is (edit != "none") and (edit == "none" or f"goes with it: {edit}\n" in out), out
+    assert ("goes with it" in out) is (edit != "none") and (edit == "none" or f"goes with it: {edit.removesuffix(' --jobs')}" in out), out
 
 
 def test_status_tells_a_broken_connection(home):

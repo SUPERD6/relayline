@@ -26,6 +26,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -40,6 +41,7 @@ from .config import Paths, claude_home, load_config
 from .memory import append_separator, loads_line, log_lines, read_log_text
 from .newname import rename_new as _posix_rename_new
 from .agents import bin_argv
+from .gitpaths import is_link_or_reparse
 from .runners import exe_path, group_flags, kill_tree
 from .sessionguard import guarded, running_sessions
 
@@ -325,9 +327,23 @@ def _archive_path(original: Path) -> Path:
     return shelf() / original.parent.name / original.name
 
 
+def shelved() -> list[Path] | None:
+    """Every file and link on the shelf; None when not all of it can be looked at."""
+    def fail(e: OSError):
+        raise e
+    try:
+        return [x for at, folders, files in os.walk(shelf(), onerror=fail) for name in (*files, *folders)
+                if (x := Path(at, name)) and (name in files or is_link_or_reparse(x))]
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+
+
 def kept_originals() -> list[Path]:
     """What `_retain_transcript` put beside a conversation."""
-    return sorted(f for top in (shelf(), claude_home() / "projects") for f in top.glob("*/*.jsonl.*.bak"))
+    return sorted(f for top in (shelf(), claude_home() / "projects") for f in top.glob("*/*.jsonl.*.bak")
+                  if re.search(r"\.jsonl\.[a-z0-9_]{8}\.bak\Z", f.name))
 
 
 def _left_archived(sid: str) -> list[Path]:
