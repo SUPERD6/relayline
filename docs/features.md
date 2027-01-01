@@ -1775,10 +1775,11 @@ a quota fallback or as a reviewer on their own; automatic routing leaves them ou
 as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration
 and prices); the others need `--provider` / `--to` until they are calibrated.
 
-`[run] max_usd` and `[run] max_tokens` take a plain number, 0 for no limit. Anything else (`"$5"`, `"5 USD"`, `[]`, `true`, a
-negative number) stops every job that has no `--max-usd` / `--max-tokens` of its own before an agent starts, and `ccx doctor` names the setting. So does
-a file whose `[run]` is no table, as long as no later file names a `max_usd`. An AI that puts another amount in the place of one that cannot
-be read asks you first, as for a higher cap.
+`[run] max_usd` takes a plain number, 0 for no limit. With anything else (`"$5"`, `"5 USD"`, `[]`, `true`, `false`, an empty text, a
+negative number) no job starts, and `ccx doctor` and `ccx config get run.max_usd` say so. Only a new `ccx run` or `ccx way --preset`
+with a `--max-usd` of its own still does; a queue and a job that goes on wait until the setting is right. The same holds where
+a file's `[run]` is no table, as long as no later file names a `max_usd`. `[run] max_tokens` is read the same way by what uses it (`ccx run`, `ccx resume`).
+An AI that puts another amount in the place of one that cannot be read asks you first, as for a higher cap.
 
 If the shared daily cap is invalid, `ccx config get run.paid_daily_usd` reports the error. `ccx config list` keeps
 the other settings visible and adds `error` to the affected entries. `ccx agents --now` marks affected tools

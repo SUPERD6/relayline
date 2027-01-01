@@ -505,14 +505,14 @@ def day_money_row(p: Paths) -> tuple[str, str] | None:
 
 
 def job_caps_row(p: Paths) -> tuple[str, str] | None:
-    """A cap of every job that is written wrong: none starts without one of its own until it is right. None: both are."""
+    """A cap of every job (`max_tokens`: of `ccx run` and `ccx resume`) that is written wrong: it stops them. None: both are right."""
     cfg, said = load_config(p), []
-    for key in ("max_usd", "max_tokens"):
+    for key, what in (("max_usd", "a queue or `ccx resume`"), ("max_tokens", "`ccx resume`")):
         try:
             usual_cap(cfg, key)
         except LimitWrong as e:
-            said.append(str(e))
-    return ("FAIL", "; ".join(dict.fromkeys(said)) + ". Until then a job starts only with one of its own on the command line") if said else None
+            said.append(f"{e}. Until then a new `ccx run` starts only with a --{key.replace('_', '-')} of its own, {what} not at all")
+    return ("FAIL", "; ".join(said)) if said else None
 
 
 def worktree_row(p: Paths) -> tuple[str, str]:
