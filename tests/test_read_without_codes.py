@@ -80,5 +80,6 @@ def test_where_ccx_asks_whether_there_is_a_key(tmp_path):
 def test_many_colours_take_no_time():
     text = "\x1b[32mok\x1b[0m line of a log\n" * 20_000
     began = time.monotonic()
-    assert without_keys(text) == text
-    assert time.monotonic() - began < 10
+    for long in (text, "\\" * 200_000, "\\" * 200_000 + "\x1b[0m", "\x1b" * 200_000, "\x1b[" * 100_000, "\x1b]" * 100_000):
+        assert without_keys(long) == long
+    assert time.monotonic() - began < 20
