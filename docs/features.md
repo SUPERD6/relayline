@@ -2850,6 +2850,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   (`ccx/own_files.py` says which files), the result does not count (`check_broken`, `check.own_files_changed` names
   the file); the work need not be done again, only the check run once more; approvals added meanwhile are pointed
   out (`check.own_files_longer`). This notices a change, it does not prevent one ([threat model](threat-model.md)).
+  The same files, the main branch here and the records of earlier jobs are compared around the whole job too (`changed_outside`, [what ccx looks at](threat-model.md#what-only-you-decide)).
   For a check that is not pytest / unittest the receipt names the files the sub-agent wrote or changed that it may
   have run: those the command names, a `Makefile` or `package.json` behind it, and tests.
 - Native Codex also gets what `env_key` / `env_http_headers` of any provider in your Codex `config.toml` (in
