@@ -156,7 +156,7 @@ desktop.
   the tighter of that ceiling and the current default until a dollar cap is explicitly set for the job.
   When it changes something else that may be spent (a cap above your `[run]` caps for a new job, too), what AIs may do or start, a setting
   for checks and reviews, for safety, for what goes to GitHub or for whether a start reports in full
-  (`lead.slim_context`, `hooks.antigravity_start`, `hooks.timeout_s`) or whether Antigravity reads ccx's skill (`skills.antigravity`), names another AI or model for the work or its review
+  (`lead.slim_context`, `hooks.antigravity_start`, `hooks.timeout_s`), names another AI or model for the work or its review
   (`ccx roles set`, `ccx models use`), or lands work in a protected branch, the next
   session's start says so once. On Windows 11 you can have ccx ask for your PIN, fingerprint or face before these, but
   for naming another AI or model

@@ -284,7 +284,6 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `backup.before_upgrade`（`true`） | ccx 换了版本后，第一条命令先把 ccx 自己的数据打一包再写东西；ccx 从不自动删这些包（[backup.zh.md](backup.zh.md)） | 实验性（从一个真的旧版本试过，Linux、假 Claude；没在真电脑上试） |
 | `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 实验性（真实钩子超时未验证） |
 | `hooks.antigravity_start`（`false`） | `ccx sync` 往 Antigravity 的 `~/.gemini/config/hooks.json` 里加 ccx 自己的开工钩子组，新开的 Antigravity 对话会被告知哪里的活停在半路（设回 `false` 再同步或 `ccx uninstall` 就拿掉；#610） | 实验性（没在真的 Antigravity 上跑过） |
-| `skills.antigravity`（`false`） | `ccx sync` 把 agent-delegate 技能链接进 Antigravity 的 `~/.gemini/config/skills`，在那里说一句「让 Claude 做」，它就用 ccx 派出去（[怎么用](install.zh.md#在-antigravity-里派活)）；技能的介绍每轮多占约 100 token（设回 `false` 再同步或 `ccx uninstall` 就拿掉链接；#611） | 实验性（Linux 上真的 `agy` 1.6.7 接假模型；没在 Windows、桌面应用和 IDE 里跑过） |
 | `hooks.takeover`（`true`） | 开场时提示一次：另一家在这个工作区的会话，或这一家自己的上一段对话（#1693），断在半路；回到旧对话时也说一次，你上次在那里说话之后别家在这里干了什么（#1829）（`false` 只关这两条自动提示） | 实验性（收尾标记在一台机器的真实会话上核对过，#1201） |
 
 ### 提示、上下文和记忆

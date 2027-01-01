@@ -73,14 +73,17 @@ def cmd_sync(a) -> int:
     parts = a.only.split(",") if a.only else ["skills", "memory", "hooks", "mcp", "command"]
     if a.apply:
         keep_hub_words()
-    plan = sync_all(paths(), apply=a.apply, parts=parts)
+    return _show_plan(sync_all(paths(), apply=a.apply, parts=parts))
+
+
+def _show_plan(plan) -> int:
     for x in plan.actions:
         print(x)
     for w in plan.warnings:
         print("WARN", w)
     if not plan.actions:
         print("nothing to do")
-    if not a.apply and plan.actions:
+    if not plan.apply and plan.actions:
         print("\n(dry run — re-run with --apply to make these changes)")
     return 0
 
@@ -151,6 +154,12 @@ def cmd_skills(a) -> int:
     p = paths()
     if a.skills_cmd == "install":
         return _skills_install(p, a.replace, a.apply)
+    if a.skills_cmd == "antigravity":
+        from ..sync import Plan, sync_antigravity_skill
+        if a.apply:
+            keep_hub_words(p)
+        sync_antigravity_skill(p, plan := Plan(apply=a.apply), on=a.switch == "on")
+        return _show_plan(plan)
     if a.skills_cmd == "stats":
         from .. import skillstats
         from ..config import claude_home, codex_home
@@ -399,6 +408,10 @@ def register(sub) -> None:
     ski = sks.add_parser("install", help="link this repo's skills into the hub (git pull = upgrade)")
     ski.add_argument("--replace", action="store_true", help="back up existing copies and link instead")
     ski.add_argument("--apply", action="store_true", help="make the changes (default: dry run)")
+    ska = sks.add_parser("antigravity", help="experimental: on links the agent-delegate skill into Antigravity's own skills folder, so "
+                         "that it gives work out with ccx when you say so there; off takes the link out")
+    ska.add_argument("switch", choices=["on", "off"])
+    ska.add_argument("--apply", action="store_true", help="make the change (default: dry run)")
     sks_ = sks.add_parser("stats", help="how often each shared skill was loaded in Claude Code and Codex, the ones "
                           "never loaded and the estimated tokens their descriptions take each turn (read only)")
     sks_.add_argument("--days", type=float, default=30)

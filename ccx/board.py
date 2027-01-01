@@ -181,6 +181,13 @@ def norm(who: str, allow_all: bool = False) -> str:
     return f"{v}:{rest}" if rest else v
 
 
+def answers_go_to(sender: str) -> str:
+    """The board is for the agents: an answer to what the person wrote there goes to all of them, and so does one to the
+    job of a tool that does not read it."""
+    who = vendor_of(sender)
+    return "all" if who == "user" or outside(who) else sender
+
+
 def read_entry(line: str) -> dict | None:
     """One board line, the only place that knows its shape (#1567): a record, or None when it is blank, damaged or has
     no place in the order (not an object, no numeric id)."""

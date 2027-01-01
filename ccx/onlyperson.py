@@ -38,11 +38,11 @@ CAPS = ("run.", "billing.", "policy.", "review.late", "routing.auto_paid", "quot
 RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.", "review.", "escalate.on_self_checked",
           "codex_subagent.", "claude_subagent.", "modules.", "acp.agents", "defaults.crash_fallback",
           "defaults.capacity_fallback", "wake.trust_socket", "ui.agent_friendly", "hooks.antigravity_start",
-          "hooks.timeout_s", "skills.antigravity", "lead.slim_context", "board.github", "intake.github", "report.publish_dir")
+          "hooks.timeout_s", "lead.slim_context", "board.github", "intake.github", "report.publish_dir")
 # Of these the next start tells too, and yet they come back with a backup as any other: they loosen no limit and no right,
 # and do not decide who reviews or what counts. Every other one, a new one too, is held to what is set here (`a_yes`).
 TOLD_ONLY = {"defaults.tradeoff", "ui.agent_friendly", "hooks.antigravity_start", "hooks.timeout_s", "lead.slim_context",
-             "skills.antigravity", "review.cache_ttl", "review.contract_diag"}
+             "review.cache_ttl", "review.contract_diag"}
 
 
 def _setting(a) -> str:
@@ -90,7 +90,7 @@ TABLE = {
     **{x: (lambda a: "settings", TOLD) for x in (("roles", "set"), ("roles", "unset"), ("models", "use"), ("models", "back"))},
     ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),      # what it asks at the end: setup.ask_paid
     ("init", None): (lambda a: _hub(a) and "settings", True),
-    ("skills", "install"): (lambda a: a.apply and "settings", False),
+    **{("skills", x): (lambda a: a.apply and "settings", False) for x in ("install", "antigravity")},
     ("mcp", "add"): (lambda a: a.apply and _connects(a), lambda a: _connects(a) != "settings"),
     ("mcp", "remove"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run

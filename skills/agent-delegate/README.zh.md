@@ -15,7 +15,7 @@
 
 **主导是 DeepSeek 时**：ccx 从环境判断谁在当主导，不用 `--from`。Windows 上的 dsh 用的是 Windows PowerShell 5.1：用 `& "<python>" "<ccx.py>" run ...` 调用，超过一行的简报写进文件（`--brief-file`）。dsh 要用 `DSH_PERMISSION_MODE=danger-full-access` 运行（否则 ccx 写不了运行记录）；这会让每条命令都带上用户的权限，开口要之前先说明。
 
-**你是 Antigravity 时**（实验性）：每条 `ccx` 命令单独跑，不用 `&&`、`;`、`|` 和别的连在一起，文件夹用 `--cwd` 写明。命令在沙箱里跑时，ccx 写不了记录，也连不到另一家：只给这一条命令设 `BypassSandbox: true` 并说明原因；会问用户，用户说不就是不（别去设置里关沙箱，也别多要）。长的活在后台接着跑，跑完会通知你，那时再读它打印的结果或 `ccx show <run_id>`，不要反复去查。没有钩子告诉你别的运行怎样了，用 `ccx show`、`ccx q ls` 自己看。留言板不归你用。
+**主导是 Antigravity 时**（实验性）：每条 `ccx` 命令单独跑，不用 `&&`、`;`、`|` 和别的连在一起。`ccx run`、`ccx propose`、`ccx q` 用 `--cwd` 写明文件夹；`ccx show`、`verify`、`resume`、`stop` 只认运行编号，不带 `--cwd`。命令在沙箱里跑时，ccx 写不了记录，也连不到另一家：只给这一条命令设 `BypassSandbox: true` 并说明原因。Antigravity 接着会问用户还是直接放行，看用户选的权限模式。用户说不就是不；没有问到用户不等于用户同意，ccx 停下来等用户点头的地方照样停。不要为这个去改 Antigravity 的权限或沙箱设置。长的活交给你自己的命令工具，不加 `--bg`：它会转到后台，跑完通知你。用了 `--bg` 就没有人告诉你结果，要自己跑 `ccx show <run_id> --wait`。没有钩子告诉你别的运行怎样了（`ccx q ls` 能看到），留言板不归你用。
 
 ## 步骤
 

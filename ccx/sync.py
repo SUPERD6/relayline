@@ -699,6 +699,7 @@ def sync_skills(p: Paths, plan: Plan) -> None:
 
 
 AGY_SKILL = "agent-delegate"
+AGY_SKILL_ON = "ccx skills antigravity on --apply"
 
 
 def agy_skill_link() -> Path:
@@ -708,41 +709,52 @@ def agy_skill_link() -> Path:
     return agy_home() / "config" / "skills" / AGY_SKILL
 
 
-def agy_skill_on(p: Paths) -> bool:
-    from .config import load_config
-    return (load_config(p).get("skills") or {}).get("antigravity", False) is True
+def _agy_here() -> bool:
+    """Its command line, or the folder the app or the command line keeps its own data in (Gemini CLI uses ~/.gemini too)."""
+    from .agents.now_sessions import AGY_STORES, agy_home
+    return bool(find_bin("antigravity")) or any((agy_home() / store).is_dir() for store in AGY_STORES)
 
 
-def agy_skill_offer(p: Paths) -> str:
-    """How to turn it on, for who has Antigravity and has not: `ccx setup` and `ccx doctor` say it."""
-    if not find_bin("antigravity") or agy_skill_on(p):
-        return ""
-    return ("to give work out from Antigravity as well (experimental, off): `ccx config set skills.antigravity true`, then "
-            "`ccx sync --apply`")
+def agy_skill_state(p: Paths) -> tuple[str, str]:
+    """("" | ok | missing | info, what to say) for `ccx doctor` and the end of `ccx setup`."""
+    link = agy_skill_link()
+    if (link / "SKILL.md").exists():
+        return "ok", str(link.parent)
+    if _is_link(link):
+        return "missing", f"{link} leads nowhere: `ccx sync --apply` puts it right, if ccx made it"
+    return ("info", f"to give work out from Antigravity as well (experimental): `{AGY_SKILL_ON}`") if _agy_here() else ("", "")
 
 
-def sync_antigravity_skill(p: Paths, plan: Plan) -> None:
+def sync_antigravity_skill(p: Paths, plan: Plan, on: bool | None = None) -> None:
     """#611, experimental: the skill that says how work is given out, for Antigravity. Only that one, as the description of each
-    costs tokens in every turn there, and only with `skills.antigravity = true`; false takes the link out again, if it still
-    leads where ccx made it. A folder or link that is there already is never replaced."""
+    costs tokens in every turn there, and only when the person asks (`ccx skills antigravity on`, `off`). on=None is a sync: it
+    makes no link, and points the one ccx made to where ccx stands by now. What ccx did not make is never touched."""
     link, src = agy_skill_link(), data_dir("skills") / AGY_SKILL
-    made = synced.record(p)[0]["links"].get(str(link))
+    rec, why = synced.record(p)
+    made, there = rec["links"].get(str(link)), link.exists() or _is_link(link)
     ours = _is_link(link) and bool(made) and _norm(_target(link)) == _norm(Path(made))
-    if not agy_skill_on(p):
+    yours = (f"{link} is there and ccx has no record that it made it" + (f" ({p.state / synced.NAME} cannot be read: {why})" if why else "")
+             + "; left as it is")
+
+    def make(old: bool = False) -> None:
+        if old:
+            _unlink(link)
+        _link(src, link)
+        synced.note(p, "links", str(link), value=str(src))
+    if on is False:
         if ours:
-            plan.do(f"remove skill link {link} (skills.antigravity is false)",
-                    lambda: (_unlink(link), synced.note(p, "links", str(link), value=None)))
-        return
-    if not (find_bin("antigravity") or link.parents[2].is_dir()):
-        plan.actions.append("(skip) Antigravity skill: Antigravity is not installed")
-        return
-    if ours and _norm(Path(made)) != _norm(src):                # ccx stands elsewhere by now
-        plan.do(f"point skill link {link} to {src}", lambda: (_unlink(link), _link(src, link), synced.note(p, "links", str(link), value=str(src))))
-    elif not (link.exists() or _is_link(link)):
-        plan.do(f"link skill {AGY_SKILL}: {link} -> {src} (experimental: Antigravity gives work out with ccx)",
-                lambda: (_link(src, link), synced.note(p, "links", str(link), value=str(src))))
-    elif not (_is_link(link) and link.exists() and link.resolve() == src.resolve()):
-        plan.warnings.append(f"{link} is there already and is not ccx's; left unchanged, so Antigravity goes by that one")
+            plan.do(f"remove skill link {link}", lambda: (_unlink(link), synced.note(p, "links", str(link), value=None)))
+        elif there:
+            plan.warnings.append(f"{yours}: remove it yourself if Antigravity should not read it")
+    elif ours:
+        if _norm(Path(made)) != _norm(src):                # ccx stands elsewhere by now
+            plan.do(f"point skill link {link} to {src}", lambda: make(old=True))
+    elif on and there:
+        plan.warnings.append(f"{yours}, so Antigravity goes by that one")
+    elif on and not _agy_here():
+        plan.warnings.append("Antigravity is not installed here: nothing to link the skill into")
+    elif on:
+        plan.do(f"link skill {AGY_SKILL}: {link} -> {src}", make)
 
 
 # ------------------------------------------------------------ MCP
@@ -910,7 +922,7 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
         p.state.mkdir(parents=True, exist_ok=True)
     external = bool(p.layout.get("external_sync"))
     if "skills" in parts:
-        sync_antigravity_skill(p, plan)     # also where a script of the person's links the others: it is asked for by a setting
+        sync_antigravity_skill(p, plan)     # also where a script of the person's links the others: that one knows nothing of it
     if external and ("skills" in parts or "mcp" in parts):
         run_external_sync(p, plan)          # it owns skill links + MCP registration; don't duplicate
         parts = [x for x in parts if x not in ("skills", "mcp")]

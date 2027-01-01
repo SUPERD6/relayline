@@ -30,12 +30,14 @@ brief longer than a line in a file (`--brief-file`). dsh needs `DSH_PERMISSION_M
 `workspace-write` ccx cannot write its run records; 0.2.1-rc.3, real run). That gives every command the person's
 rights: say so before asking for it.
 
-**If you are Antigravity:** run each `ccx` command alone, not joined to others with `&&`, `;` or `|`, and name the folder with
-`--cwd`. When your commands run in the sandbox, ccx can neither write its records nor reach the other agent: set
-`BypassSandbox: true` for that one command and say why; the person is asked, and a no is a no (never turn the sandbox off in the
-settings, nor ask for more than that command). A long run goes on in the background and you are told when it ends; read
-what it printed then, or `ccx show <run_id>`, and do not ask again and again. No hook tells you of other runs: look with
-`ccx show` and `ccx q ls`. The board is not for you. Experimental.
+**If you are Antigravity** (experimental): run each `ccx` command alone, not joined to others with `&&`, `;` or `|`. Name the
+folder with `--cwd` on `ccx run`, `ccx propose` and `ccx q`; `ccx show`, `verify`, `resume` and `stop` take the run id and no `--cwd`. In
+the sandbox ccx can neither write its records nor reach the other agent: set `BypassSandbox: true` for that one command
+and say why. Antigravity then asks the person or lets it through, as the mode they chose says. A no is a no; that nobody
+was asked is not the person's yes, so where ccx stops for one, stop. Never change Antigravity's permissions or its
+sandbox for this. Leave a long run to your own command tool, without `--bg`: it goes on in the background and you are told
+when it ends. After `--bg` no line reaches you: run `ccx show <run_id> --wait`. No hook tells you of other runs (`ccx q ls`
+shows them), and the board is not for you.
 
 ## 0. Offer it; the person decides
 

@@ -125,7 +125,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   每次续做都按旧上限和当前默认值中更严的那个算，直到有人给这件活明确指定美元上限。
   它改了别的能花多少（新活的上限高过 `[run]` 里设的，也算）、AI 能做
   什么或能自己开什么，改了验收和审查、安全、往 GitHub 发什么、开工那几行说不说全（`lead.slim_context`、
-  `hooks.antigravity_start`、`hooks.timeout_s`）、Antigravity 读不读 ccx 的技能（`skills.antigravity`）这几类设置，换了谁来做、谁来审（`ccx roles set`、`ccx models use`），
+  `hooks.antigravity_start`、`hooks.timeout_s`）这几类设置，换了谁来做、谁来审（`ccx roles set`、`ccx models use`），
   或把活放进受保护的分支，下次开工会说一次。
   Windows 11 上可以让 ccx 在办这几件之前（换谁来做、谁来审的除外）先核对 PIN、指纹或人脸（[本人验证](grants.zh.md#本人验证windows-hello)，实验功能，默认关闭）。
   那个窗口没人理的，AI 想做的事照上面那样列进「等你处理」。它用 `ccx autonomy merge --apply` 要求合进受保护的分支也一样列进去，这条命令自己从来不合。

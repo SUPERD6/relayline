@@ -5,137 +5,164 @@ from __future__ import annotations
 import json
 import os
 import sys
-import unittest
 from pathlib import Path
 
 import pytest
 
-from ccx import board, sync
-from ccx.commands.board import _answers_go_to
-from test_ccx import ROOT, Env
+from ccx import board, sync, viewdata
+from test_ccx import FAKES, ROOT, Env
 
-ON, OFF = ("config", "set", "skills.antigravity", "true"), ("config", "set", "skills.antigravity", "false")
+ON, OFF = ("skills", "antigravity", "on"), ("skills", "antigravity", "off")
+OURS = ROOT / "skills" / "agent-delegate"
 
 
 class TestSkill(Env):
     def setUp(self):
         super().setUp()
         self.agy = Path(self.tmp.name) / "gemini"
-        self.agy.mkdir()
+        (self.agy / "antigravity-cli").mkdir(parents=True)
         self.env["CCX_AGY_HOME"] = str(self.agy)
         self.skills = self.agy / "config" / "skills"
         self.link = self.skills / "agent-delegate"
+        self.record = self.hub / "ccx" / "sync-made.json"
 
     def run_ok(self, *args: str) -> str:
         r = self.ccx(*args)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r.stdout + r.stderr
 
-    def sync(self, *args: str) -> str:
-        return self.run_ok("sync", "--only", "skills", "--apply", *args)
-
     def noted(self) -> list[str]:
-        f = self.hub / "ccx" / "sync-made.json"
-        return [k for k in (json.loads(f.read_text(encoding="utf-8"))["links"] if f.exists() else {}) if str(self.agy) in k]
+        links = json.loads(self.record.read_text(encoding="utf-8"))["links"] if self.record.exists() else {}
+        return [k for k in links if str(self.agy) in k]
 
-    def test_off_by_default(self):
-        self.sync()
+    def assertOurs(self):
+        self.assertEqual(self.link.resolve(), OURS.resolve())
+        self.assertTrue((OURS / "SKILL.md").is_file())
+
+    def assertGone(self):
+        self.assertFalse(os.path.lexists(self.link))
+        self.assertEqual(self.noted(), [])
+        self.assertTrue((OURS / "SKILL.md").is_file())                     # the link went, not what it led to
+
+    def test_a_sync_alone_links_nothing(self):
+        self.run_ok("sync", "--only", "skills", "--apply")
         self.assertFalse(self.skills.exists())
 
     def test_on_links_the_one_skill_and_off_takes_it_out(self):
-        self.run_ok(*ON)
-        self.assertIn("agent-delegate", self.run_ok("sync", "--only", "skills"))
-        self.assertFalse(self.link.exists())                               # without --apply nothing is made
-        self.sync()
+        self.assertIn("dry run", self.run_ok(*ON))
+        self.assertFalse(self.link.exists())
+        self.run_ok(*ON, "--apply")
         self.assertEqual([d.name for d in self.skills.iterdir()], ["agent-delegate"])
-        self.assertEqual(self.link.resolve(), (ROOT / "skills" / "agent-delegate").resolve())
+        self.assertOurs()
         self.assertIn("If you are Antigravity", (self.link / "SKILL.md").read_text(encoding="utf-8"))
         self.assertEqual(self.noted(), [str(self.link)])
-        self.assertNotIn(str(self.link), self.sync())                      # there already: nothing to do
-        self.run_ok(*OFF)
-        self.sync()
-        self.assertFalse(os.path.lexists(self.link))
-        self.assertEqual(self.noted(), [])
-        self.assertTrue((ROOT / "skills" / "agent-delegate" / "SKILL.md").is_file())
+        self.assertIn("nothing to do", self.run_ok(*ON, "--apply"))
+        self.assertNotIn(str(self.link), self.run_ok("sync", "--only", "skills", "--apply"))
+        self.assertIn("dry run", self.run_ok(*OFF))
+        self.assertOurs()
+        self.run_ok(*OFF, "--apply")
+        self.assertGone()
 
-    def test_uninstall_takes_it_out(self):
-        self.run_ok(*ON)
-        self.sync()
-        self.assertTrue(self.link.exists())
+    def test_from_the_install_to_an_accepted_job_and_out_again(self):
+        """What someone does, with a made-up Claude: the skill, a job from a command of Antigravity's, its verdict, uninstall."""
+        self.run_ok(*ON, "--apply")
+        self.env.update(ANTIGRAVITY_AGENT="1", ANTIGRAVITY_CONVERSATION_ID="c-1", CCX_CLAUDE_BIN=str(FAKES / "fake_claude.py"))
+        r = self.ccx("run", "--to", "claude", "--mode", "read", "--cwd", str(self.work), "Say what this folder is for")
+        run = json.loads(r.stdout)["run_id"]
+        self.run_ok("verify", run, "--ok", "1")
+        said = self.ccx("show", run, "--full").stdout                       # the record, then lines for a person
+        rec = json.JSONDecoder().raw_decode(said)[0]
+        self.assertEqual((rec["caller"], rec["lead_session"], rec["to"]), ("antigravity", "c-1", "claude"))
+        self.assertIn("judged right by an AI (antigravity)", said)
+        for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"):
+            del self.env[k]
         self.run_ok("uninstall", "--apply")
-        self.assertFalse(os.path.lexists(self.link))
-        self.assertTrue((ROOT / "skills" / "agent-delegate" / "SKILL.md").is_file())
+        self.assertGone()
 
     def test_a_folder_of_the_persons_own_is_left(self):
         self.link.mkdir(parents=True)
         (self.link / "SKILL.md").write_text("mine", encoding="utf-8")
-        self.run_ok(*ON)
-        self.assertIn("is not ccx's", self.sync())
-        self.run_ok(*OFF)
-        self.sync()
+        for what in (ON, OFF):
+            self.assertIn("no record that it made it", self.run_ok(*what, "--apply"))
         self.run_ok("uninstall", "--apply")
         self.assertEqual((self.link / "SKILL.md").read_text(encoding="utf-8"), "mine")
 
     def test_a_link_the_person_turned_elsewhere_is_left(self):
-        self.run_ok(*ON)
-        self.sync()
+        self.run_ok(*ON, "--apply")
         mine = Path(self.tmp.name) / "mine"
         mine.mkdir()
         sync._unlink(self.link)
         sync._link(mine, self.link)
-        self.run_ok(*OFF)
-        self.sync()
+        self.run_ok("sync", "--only", "skills", "--apply")
+        self.assertIn("left as it is", self.run_ok(*OFF, "--apply"))
         self.run_ok("uninstall", "--apply")
         self.assertEqual(self.link.resolve(), mine.resolve())
 
-    def test_ccx_moved_and_the_link_goes_with_it(self):
-        self.run_ok(*ON)
-        self.sync()
+    def test_a_record_that_cannot_be_read_is_said_when_it_is_turned_off(self):
+        self.run_ok(*ON, "--apply")
+        self.record.write_text("{ not json", encoding="utf-8")
+        said = self.run_ok(*OFF, "--apply")
+        self.assertIn("cannot be read", said)
+        self.assertIn("remove it yourself", said)
+        self.assertOurs()
+
+    def moved(self) -> None:
+        """ccx stood elsewhere when it made the link, and that copy is gone."""
+        self.run_ok(*ON, "--apply")
         old = Path(self.tmp.name) / "old ccx" / "agent-delegate"
         old.mkdir(parents=True)
         sync._unlink(self.link)
         sync._link(old, self.link)
-        f = self.hub / "ccx" / "sync-made.json"
-        got = json.loads(f.read_text(encoding="utf-8"))
+        got = json.loads(self.record.read_text(encoding="utf-8"))
         got["links"][str(self.link)] = str(old)
-        f.write_text(json.dumps(got), encoding="utf-8")
-        old.rmdir()                                                         # the old copy is gone: the link leads nowhere
-        self.sync()
-        self.assertEqual(self.link.resolve(), (ROOT / "skills" / "agent-delegate").resolve())
+        self.record.write_text(json.dumps(got), encoding="utf-8")
+        old.rmdir()
+
+    def test_ccx_moved_and_a_sync_of_the_skills_takes_the_link_along(self):
+        self.moved()
+        self.assertRegex(self.ccx("doctor").stdout, r"antigravity has agent-delegate\s+missing .*ccx sync --apply")
+        self.run_ok("sync", "--only", "hooks", "--apply")
+        self.assertFalse(self.link.exists())                                # not asked for the skills
+        self.run_ok("sync", "--only", "skills", "--apply")
+        self.assertOurs()
+        self.run_ok(*OFF, "--apply")
+        self.assertGone()
+
+    def test_also_where_the_persons_own_script_links_the_other_skills(self):
+        self.run_ok("init", "--external-sync", f'"{sys.executable}" --version', "--force")
+        self.moved()
+        self.run_ok("sync", "--only", "skills", "--apply")
+        self.assertOurs()
 
     def test_not_installed_makes_no_folder(self):
-        self.agy.rmdir()
+        (self.agy / "antigravity-cli").rmdir()                              # ~/.gemini alone may be Gemini CLI's
         self.env["CCX_ANTIGRAVITY_BIN"] = "none"
-        self.run_ok(*ON)
-        self.assertIn("not installed", self.sync())
-        self.assertFalse(self.agy.exists())
+        self.assertIn("not installed", self.run_ok(*ON, "--apply"))
+        self.assertFalse(self.skills.exists())
+        self.assertNotIn("antigravity has", self.ccx("doctor").stdout)
 
     def test_setup_and_doctor_say_how_until_it_is_on(self):
-        self.env["CCX_ANTIGRAVITY_BIN"] = sys.executable
-        offer = "ccx config set skills.antigravity true"
-        self.assertIn(offer, self.ccx("doctor").stdout)
-        self.assertIn(offer, self.ccx("setup").stdout)
-        self.run_ok(*ON)
-        said = self.ccx("doctor").stdout
-        self.assertNotIn(offer, said)
-        self.assertRegex(said, r"antigravity has agent-delegate\s+missing")
-        self.sync()
+        for has in ({"CCX_ANTIGRAVITY_BIN": "none"}, {"CCX_ANTIGRAVITY_BIN": sys.executable}):      # the desktop app alone; agy
+            self.env.update(has)
+            self.assertIn(sync.AGY_SKILL_ON, self.ccx("doctor").stdout)
+            self.assertIn(sync.AGY_SKILL_ON, self.ccx("setup").stdout)
+        self.run_ok(*ON, "--apply")
         self.assertRegex(self.ccx("doctor").stdout, r"antigravity has agent-delegate\s+ok")
-        self.assertNotIn(offer, self.ccx("setup").stdout)
+        self.assertNotIn(sync.AGY_SKILL_ON, self.ccx("setup").stdout)
 
 
 def test_its_jobs_on_the_board_are_its_own(tmp_path):
     said = board.post_run(tmp_path, {"run_id": "r1", "caller": "antigravity", "to": "claude", "label": "x"}, "started")
     assert said["from"] == "antigravity" and said["text"].startswith("antigravity → claude")
-    assert _answers_go_to(said["from"]) == "all"
     assert board.entries(tmp_path)[0]["from"] == "antigravity"
     assert board.post_run(tmp_path, {"run_id": "r2", "caller": "nobody", "to": "claude"}, "started")["from"] == "user"
+
+
+@pytest.mark.parametrize("sender, to", [("antigravity:c-1", "all"), ("user", "all"), ("codex:s", "codex:s"), ("dsh", "dsh")])
+def test_an_answer_goes_where_someone_reads_it(sender, to):
+    assert board.answers_go_to(sender) == viewdata._reply_address({"from": sender}) == to
 
 
 def test_it_is_told_that_the_board_is_not_for_it():
     with pytest.raises(ValueError, match="not on the board.*ccx board --all"):
         board.norm("antigravity:abc")
-
-
-if __name__ == "__main__":
-    unittest.main()

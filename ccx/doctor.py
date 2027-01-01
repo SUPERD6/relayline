@@ -785,11 +785,10 @@ def _doctor(p: Paths, unread: list[Path], codex_lead: bool, verbose: bool) -> bo
             state = "ok" if (d / skill / "SKILL.md").exists() else "missing" if d.parent.is_dir() else _absent(tool)
             add(f"{tool} has {skill}", state, str(d))
 
-    if find_bin("antigravity"):
-        from .sync import agy_skill_link, agy_skill_offer
-        link, offer = agy_skill_link(), agy_skill_offer(p)
-        there = (link / "SKILL.md").exists()
-        add(f"antigravity has {skill}", "ok" if there else "info" if offer else "missing", str(link.parent) if there else offer or str(link.parent))
+    from .sync import agy_skill_state
+    state, detail = agy_skill_state(p)
+    if state:
+        add(f"antigravity has {skill}", state, detail)
 
     show = shown_rows(rows, verbose)
     w = max(len(r[0]) for r in show)

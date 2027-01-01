@@ -87,6 +87,8 @@ To use the latest code that has not been released yet: `pipx install git+https:/
 
 The `ccx run` example is read-only. Run it from a project folder containing `README.md` (a git repository for the README's `--check` version).
 
+<a id="first-edit-in-a-new-project"></a>
+
 **First edit in a new project.** Before the first job that can change files, `ccx run` asks for your permission
 and remembers your approval for this project. In your own terminal it asks `[y/N]` even with `--bg`, or uses Windows Hello
 if enabled. If an AI or background script cannot get your confirmation, the job does not start. Check the
@@ -295,27 +297,29 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 
 <a id="give-work-out-from-antigravity"></a>
 
-**Give work out from Antigravity** (experimental, off by default): with this on, "let Claude do it", said in Antigravity, goes
-out through ccx, as it does in Claude Code and Codex.
+**Give work out from Antigravity** (experimental, only when you ask for it): with this on, "let Claude do it", said in
+Antigravity, goes out through ccx, as it does in Claude Code and Codex.
 
 ```bash
-ccx config set skills.antigravity true
-ccx sync                 # shows what it would do
-ccx sync --apply         # links the agent-delegate skill into ~/.gemini/config/skills, where the app, agy and the IDE look
+ccx skills antigravity on             # shows what it would do
+ccx skills antigravity on --apply     # links the agent-delegate skill into ~/.gemini/config/skills, where the app, agy and the IDE look
 ```
 
 Then open a new conversation in Antigravity (or type `/skills reload`); `/skills` lists `agent-delegate`. On Windows it takes
 `agy` 1.6.2 or later: before that it did not follow the kind of link ccx makes there ([its changelog](https://antigravity.google/changelog)).
 
-- Antigravity asks you before it runs a command. In its sandbox ccx cannot write its records or reach the other agent, so
-  Antigravity asks to run that one command outside it.
-- A yes that only you can give (a higher spending limit, a first change in someone else's repository) you still type in a terminal
-  of your own.
-- Off again: `ccx config set skills.antigravity false`, then `ccx sync --apply`; `ccx uninstall --apply` takes the link out too.
-  A folder or link of that name that ccx did not make is never touched.
+- **Whether you are asked** before Antigravity runs a command, and before it runs one outside its sandbox (ccx has to: in there it
+  cannot write its records or reach the other agent), depends on the permission mode you chose in Antigravity: some let it
+  through without a question. To see each job before it goes out, choose one that asks, and allow it this once, not always.
+- What ccx asks you yourself, such as the [first time AIs may change a project](#first-edit-in-a-new-project) or a higher spending limit, you still type in a terminal of your own.
+- The skill's description takes about 100 tokens of every turn in Antigravity.
+- Off again: `ccx skills antigravity off --apply`; `ccx uninstall --apply` takes the link out too. A folder or link of that name that
+  ccx did not make, or has no record of, is named and left.
+- After ccx moved or was updated by a new install, run `ccx sync --apply` once, with the ccx of your terminal: the link then leads to
+  that copy. `ccx doctor` says when it leads nowhere.
 
-Tried with the real `agy` 1.6.7 on Linux and a stand-in for the model; not on Windows, nor in the desktop app or the IDE. Where
-skills go: [Antigravity's own page](https://antigravity.google/docs/skills), read 2027-01-01.
+Tried with the real `agy` 1.6.7 on Linux, a stand-in for its model and a stand-in for Claude; not on Windows, nor in the desktop app
+or the IDE. Where skills go: [Antigravity's own page](https://antigravity.google/docs/skills), read 2027-01-01.
 
 **From a clone** (to develop, or to let `git pull` upgrade the skills linked into your hub):
 
@@ -513,6 +517,7 @@ ccx peek codex|claude|deepseek        # shared work context: what another tool's
 ccx run --context auto|on|off ...     # attach the lead's recent work to a delegated task (auto: write tasks only)
 ccx config set board.github owner/repo   # optional: mirror the board to a PRIVATE repo of yours (ccx board --sync)
 ccx skills find pdf table             # search the shared skill library before writing a new skill
+ccx skills antigravity on|off [--apply]    # experimental: the agent-delegate skill for Antigravity (see above)
 ccx skills install [--replace] [--apply]   # link this repo's skills into the hub (dry run first), so `git pull` upgrades them
 ccx improve add <skill> "concrete problem" --fix "what to change"   # not recommended: file a GitHub issue instead
 ccx mem add "one sentence" --by claude    # shared memory

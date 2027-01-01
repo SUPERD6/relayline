@@ -25,7 +25,7 @@ window whether it is you:
 
 - **In a terminal,** before a command that [the next start would tell you of](threat-model.md#what-only-you-decide): changing what may
   be spent, what AIs may do, or a setting for checks and reviews, for safety, for what goes to GitHub or for whether a start
-  reports in full (`lead.slim_context`, `hooks.antigravity_start`, `hooks.timeout_s`), for whether Antigravity reads ccx's skill (`skills.antigravity`), or landing work in a protected branch. It is the same whether you or an AI at your
+  reports in full (`lead.slim_context`, `hooks.antigravity_start`, `hooks.timeout_s`), or landing work in a protected branch. It is the same whether you or an AI at your
   terminal typed it. Naming another AI or model for the work or its review (`ccx roles set`, `ccx models use`) is told, not
   asked. Your answer to what `ccx setup --advanced` asks at its end about going on past your plan changes what may be spent,
   so it is asked too. The window asks in one sentence, then shows the whole command and the folder (a long one

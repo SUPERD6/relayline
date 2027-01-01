@@ -475,9 +475,6 @@ SETTINGS = {
     "hooks.antigravity_start": (_bool, "true | false: `ccx sync` puts ccx's SessionStart group into Antigravity's "
                                        "~/.gemini/config/hooks.json, so Antigravity is told where another tool "
                                        "stopped mid-task (experimental, default false; false takes it out again)"),
-    "skills.antigravity": (_bool, "true | false: `ccx sync` links the agent-delegate skill into Antigravity's "
-                                  "~/.gemini/config/skills, so that it gives work out with ccx when you say so "
-                                  "(experimental, default false; false takes the link out again)"),
     "backup.before_upgrade": (_bool, "true | false: the first command of another ccx version packs ccx's own data before "
                                      "it does anything (default true; docs/backup.md)"),
     "ui.lang": Setting(str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "

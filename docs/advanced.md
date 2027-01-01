@@ -57,7 +57,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `project` | the project layer (`.ccx/`): `init`, `status`, `compact` | Shipped |
 | `fresh` | hand a long conversation to a fresh one of the same tool: `--as`, `--session`, `--note`, `--no-model`, `--max-chars`, `--launch`; `--minutes`, `--b`, `--risk` only with `lead.model_by_task` | Shipped; the model-by-task part is Measured, not recommended (Unknown) |
 | `inbox` | not recommended (give the session the file's path instead): keep a file or an email the user gave you in `.ccx/inbox` with one journal line: `--file`, `--name`, `--by` | Shipped |
-| `skills` | `find` (search the shared library), `install` (`--apply`, `--replace`), `stats` | Shipped |
+| `skills` | `find` (search the shared library), `install` (`--apply`, `--replace`), `stats`; `antigravity on`, `off` (`--apply`): [the skill for Antigravity](install.md#give-work-out-from-antigravity) | Shipped; `antigravity` Experimental (real `agy` on Linux with stand-in models) |
 
 ### Accounting and reports
 
@@ -313,7 +313,6 @@ say why.
 | `backup.before_upgrade` (`true`) | the first command after ccx changed its version packs ccx's own data before it writes anything; packs are never deleted by ccx ([backup.md](backup.md)) | Experimental (tried from one real older version on Linux with a stand-in Claude; not on a real computer) |
 | `hooks.timeout_s` (2.0) | seconds a session hook may run | Experimental (the live hook timeout is not verified) |
 | `hooks.antigravity_start` (`false`) | `ccx sync` puts ccx's SessionStart group into Antigravity's `~/.gemini/config/hooks.json`, so a new Antigravity conversation is told where work stopped mid-task (`false` plus a sync, or `ccx uninstall`, takes it out; #610) | Experimental (not run by a real Antigravity) |
-| `skills.antigravity` (`false`) | `ccx sync` links the agent-delegate skill into Antigravity's `~/.gemini/config/skills`, so that Antigravity gives work out with ccx when you say "let Claude do it" there ([how](install.md#give-work-out-from-antigravity)); its description takes about 100 tokens of every turn (`false` plus a sync, or `ccx uninstall`, takes the link out; #611) | Experimental (real `agy` 1.6.7 on Linux with a stand-in model; not run on Windows, nor in the desktop app or the IDE) |
 | `hooks.takeover` (`true`) | at session start, say once that another tool's session in this workspace, or this tool's own earlier conversation (#1693), stopped mid-task; and in an old conversation, once, what another tool did here since you last wrote in it (#1829) (`false` turns off only these automatic notices) | Experimental (stop marks checked on one machine's real sessions, #1201) |
 
 ### Prompt, context and memory
