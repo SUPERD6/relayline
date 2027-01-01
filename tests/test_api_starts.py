@@ -99,7 +99,8 @@ class TestRecorded(unittest.TestCase):
             with self.subTest(late["error"]["say"]), mock.patch("time.sleep"):
                 self.assertEqual(self.asked(late, awaited, awaited, ok), (ok, 4))
                 self.assertEqual(self.asked(awaited, ok), (awaited, 1))             # nothing was started just now
-                for code, say in (("unsure", "the store is in use"), ("cannot", late["error"]["say"]), ("unreadable", "a damaged record")):
+                for code, say in (("unsure", "the store is in use"), ("cannot", late["error"]["say"]), ("unreadable", "a damaged record"),
+                                  *(("unreadable", viewdata.BackgroundStart(None, 0, True).title(lang)) for lang in table())):      # its process is gone
                     other = {"ok": False, "error": {"code": code, "say": say}}
                     self.assertEqual(self.asked(other, ok), (other, 1))
                     self.assertEqual(self.asked(late, other, ok), (other, 2))

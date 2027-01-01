@@ -30,7 +30,8 @@ class TestTheCommandLine(Calls):
             nonlocal r
             r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "api", "v1", name, *([args] if args is not None else []), *["--trial"] * trial],
                                cwd=self.work, env={**self.env, **TERMINAL, **env}, capture_output=True, input=stdin if stdin is None else stdin.encode("utf-8", "surrogatepass"))
-            return json.loads(r.stdout.decode("utf-8") or "{}")
+            self.assertEqual(r.stdout.strip()[:1], b"{", r.stdout + r.stderr)
+            return json.loads(r.stdout.decode("utf-8"))
         r = None
         out = recorded(once)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
