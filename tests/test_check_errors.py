@@ -239,13 +239,20 @@ def test_a_name_is_only_put_on_its_own_error():
     assert got.startswith("test_x (t.T)\nValueError: bad") and got.count("test_x") == 1
 
 
-def test_a_huge_log_or_line_does_not_hold_a_run_up():
-    t0 = time.perf_counter()
-    for log in ("a" * 3_000_000, "a.b" * 1_000_000 + "\nError: x", ("w" * 300 + "\n") * 10_000, "'" * 2_000_000, "\n" * 300_000 + "x",
-                "".join(f"ERROR: test_{n} (a.b)\nerror: timeout\n" for n in range(100_000)) + "." * 500,
-                "    a_test.go:1: x\n" * 100_000, "● Console\n" * 100_000, "not ok 1 - x # todo\n" * 50_000):
-        picked(log)
-    assert time.perf_counter() - t0 < 10
+@pytest.mark.parametrize("log", [
+    lambda n: "a" * 300 * n, lambda n: "a.b" * 100 * n + "\nError: x", lambda n: ("w" * 300 + "\n") * n, lambda n: "'" * 200 * n,
+    lambda n: "\n" * 30 * n + "x", lambda n: "".join(f"ERROR: test_{i} (a.b)\nerror: timeout\n" for i in range(10 * n)) + "." * 500,
+    lambda n: "    a_test.go:1: x\n" * 10 * n, lambda n: "● Console\n" * 10 * n, lambda n: "not ok 1 - x # todo\n" * 5 * n],
+    ids=["a_line", "dots", "lines", "quotes", "blank", "errors", "go", "jest", "tap"])
+def test_a_huge_log_or_line_does_not_hold_a_run_up(log):
+    """Four times as much takes about four times as long; sixteen times would be a pattern that goes back over what it read. In time
+    of this process: a clock on the wall also counts what else the machine does."""
+    def took(text):
+        began = time.process_time()
+        picked(text)
+        return time.process_time() - began
+    few, many = log(2_500), log(10_000)
+    assert took(many) < 9 * took(few) + 0.2
 
 
 def test_the_check_records_its_errors_and_keeps_its_tail(tmp_path):
