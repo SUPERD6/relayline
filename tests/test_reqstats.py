@@ -150,7 +150,7 @@ def test_run_fields_sum_requests_and_weigh_the_mean_input_by_requests():
     assert reqstats.run_fields(atts) == {"requests": 5, "prefix_tokens": 30, "first_input": 10, "first_cached": 4,
                                          "repaid_tokens": 7_000}
     # malformed attempts are skipped, never an error: ledger.append must not fail a run
-    bad = [{"requests": "x"}, {"requests": 2, "request_inputs": [None, 3]}, {"requests": 1, "input_per_request": 7}]
+    bad = [{"requests": "x"}, {"requests": 2, "request_inputs": [None, 3]}, {"requests": 1, "input_per_request": 7, "repaid_tokens": 9}]
     assert reqstats.run_fields(bad) == {"requests": 1, "prefix_tokens": 7, "first_input": None}
 
 

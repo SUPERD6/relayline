@@ -314,7 +314,7 @@ def _sent_before(sid: str | None, cwd: Path | str | None, since: float, home: Pa
     last, sent = 0.0, None
     try:
         for t, line in _transcript(sid, cwd, home):
-            if t is not None and last <= t < since and (got := claude_inputs([line])):   # a helper's row is no request of it
+            if t is not None and last <= t < since and any(got := claude_inputs([line])):   # a helper's row is no request of it
                 last, sent = t, got[0]
     except Exception:  # noqa: BLE001 - as attempt_lines: an odd transcript cannot tell, and costs the run nothing else
         return None
@@ -376,8 +376,8 @@ def fields(inputs: list[int], fresh_session: bool = True) -> dict:
 def run_fields(attempts: list[dict]) -> dict:
     """The ledger row's numbers: requests (all attempts), prefix_tokens (mean input per request over every request,
     weighted by each attempt's count), first_input (the first attempt that started a session), and where recorded its
-    first_cached and the sum of the attempts' repaid_tokens, left out when one of them does not have it. {} when no attempt recorded requests; a malformed attempt is
-    skipped, never an error (ledger.append must not fail a run)."""
+    first_cached and the sum of the attempts' repaid_tokens, left out when one of them does not have it. {} when no attempt
+    recorded requests; a malformed attempt is skipped, never an error (ledger.append must not fail a run)."""
     reqs, total, first = 0, 0, None
     cache: dict = {}
     again: list = []
@@ -398,6 +398,7 @@ def run_fields(attempts: list[dict]) -> dict:
                     cache["first_cached"] = int(a["first_cached"])
             again.append(None if a.get("repaid_tokens") is None else int(a["repaid_tokens"]))
         except (TypeError, ValueError):
+            again.append(None)
             continue
     if not reqs:
         return {}
