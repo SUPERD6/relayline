@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import beside, childenv, gitconfig, learn, ledger, livecap, owed, own_files, pictures, printed, remotemain, staging, wholejob, worktree_files
-from .assessment import assess, files_before, not_seen_to_run, not_verified, open_issues, receipt_ok, review_of, review_word
+from .assessment import assess, failed_anyway, files_before, not_seen_to_run, not_verified, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
 from .config import load_config
@@ -541,7 +541,7 @@ def _check(out: dict, record: dict) -> None:
         out["check_baseline"] = record["check_baseline"]
     if "check_sensitivity_mode" in record and "check_baseline_seconds" in record:
         out["check_baseline_seconds"] = record["check_baseline_seconds"]
-    for key in ("check_sensitivity", "check_sensitivity_mode", "pieces_not_tested"):
+    for key in ("check_sensitivity", "check_sensitivity_mode", "pieces_not_tested", "pieces_failed_anyway"):
         if key in record:
             out[key] = record[key]
     if record.get("check"):
@@ -868,7 +868,7 @@ def human_summary(record: dict, res: dict) -> list[str]:
         head = ("done, but" if status == "done" else head + ";") + (
             " its check is not independent: every test it ran was written or changed by the sub-agent")
     if not_verified(record):
-        head += (";" if head != "done" else ", but") + " not verified: its check passes without this change too"
+        head += (";" if head != "done" else ", but") + " not verified: " + ("its check reports a failed test" if failed_anyway(record) else "its check passes without this change too")
     if notes:
         head += "; " + "; ".join(notes)
     cost = f"Cost: {cost_text(record, res)} on {res.get('agent')} {res.get('model')}"

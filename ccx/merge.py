@@ -38,12 +38,11 @@ import re
 from pathlib import Path
 
 from . import check_reach, checkerrors, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
-from .assessment import NOT_TESTED, assess, misses_the_change
+from .assessment import assess, hides_a_failure, misses_the_change, what_it_lacks
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .config import LimitWrong
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
 from .plan import NoRungLeft
-from .testsran import hides_a_failure
 from .verdicts import NOT_COUNTED, evidence, shows_nothing
 
 DEFAULTS = {"default": False, "max_pieces": 5, "piece_minutes": 5.0, "total_minutes": 15.0}
@@ -340,8 +339,8 @@ def _look_again(p, rec: dict, pieces: list[dict], spun: dict[int, dict], git_hel
                 ledger.write_record(p.runs / own["run_id"], {**kept, "check_not_run": own["check_not_run"]})
 
 
-def _write_down(p, rec: dict, first: str, fix_id, pieces: list[dict], merged: dict, baseline_held: bool, not_tested: list) -> None:
-    """`pieces` and `merged` in the records of the runs, and the `merge` line of the ledger."""
+def _write_down(p, rec: dict, first: str, fix_id, pieces: list[dict], merged: dict, baseline_held: bool, lacks: dict) -> None:
+    """`pieces`, `merged` and `lacks` in the records of the runs, and the `merge` line of the ledger."""
     import time
     from . import ledger
     rows = []
@@ -351,14 +350,13 @@ def _write_down(p, rec: dict, first: str, fix_id, pieces: list[dict], merged: di
             row["check"] = {k: x["check"].get(k) for k in ("cmd", "passed", "exit", *(("reached",) if x["check"].get("reached") else ()))}
             row["check"].update(log_fields(x["check"]))
         rows.append(row)
-    if not_tested and fix_id:                            # the last run of the job is the one that is shown for it
+    if lacks and fix_id:                            # the last run of the job is the one that is shown for it
         with contextlib.suppress(Exception):
-            ledger.write_record(p.runs / fix_id, {**ledger.load_run(p, fix_id), "pieces_not_tested": not_tested})
+            ledger.write_record(p.runs / fix_id, {**ledger.load_run(p, fix_id), **lacks})
     for rid in dict.fromkeys([rec["run_id"], first]):
         try:
             d = ledger.load_run(p, rid)
-            d.update({"pieces_not_tested": not_tested} if not_tested else {})
-            d.update(pieces=rows, merged=merged)
+            d.update(pieces=rows, merged=merged, **lacks)
             if baseline_held:
                 d["kind"] = BASELINE_FAILED
             d.update({k: rec[k] for k in ("checks", "check_baseline", "check_baselines", "check_baseline_seconds",
@@ -571,7 +569,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             x["ok"], x["state"] = False, held
         elif stop_kind and x["state"] == UNVERIFIED and x.get("plain_reply"):
             continue  # keep both the provisional state and the stop, even if a review came back as it stopped
-        elif x["state"] == UNVERIFIED and seen:
+        elif x["state"] == UNVERIFIED and seen and not hides_a_failure(x.get("check")):
             x["ok"], x["state"] = True, "done"
         elif stop_kind and not x["ok"]:
             x["state"] = "not_run"
@@ -585,8 +583,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
               **({"held": held} if held else {})}
     baseline_held = (not (stop_kind or held) and any(x["state"] == BASELINE_FAILED for x in pieces)
                      and all(x["ok"] or x["state"] == BASELINE_FAILED for x in pieces))
-    not_tested = [x["id"] for x in pieces if misses_the_change(x.get("check")) and not x.get("spun_off")]       # one with a run of its own: that says it
-    _write_down(p, rec, first, fix_id, pieces, merged, baseline_held, not_tested)
+    lacks = {key: ids for key, says in (("pieces_not_tested", misses_the_change), ("pieces_failed_anyway", hides_a_failure))
+             if (ids := [x["id"] for x in pieces if says(x.get("check")) and not x.get("spun_off")])}       # one with a run of its own: that says it
+    _write_down(p, rec, first, fix_id, pieces, merged, baseline_held, lacks)
     results = []
     unbegun = f"nothing more was started for it: {no_more}" if no_more else ""
     asked = fix_id and no_net != fix_id         # the follow-up asked for what nobody had reported; no run of its own does
@@ -612,9 +611,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         if x.get("check"):
             c = x["check"]
             out["check"] = {"cmd": c["cmd"], "passed": c["passed"], "exit": c["exit"],
-                            **{k: c[k] for k in ("weak", "note", "reached", "reached_why") if c.get(k) and c.get("reached")}}
-            if misses_the_change(c) and not held:                 # held: the review said no to all of it
-                out["needs_lead"] = "; ".join(filter(None, (out.get("needs_lead"), "not_tested: " + NOT_TESTED.format(run=fix_id or rec["run_id"]) + " (that accepts all pieces of this run)")))
+                            **{k: c[k] for k in ("weak", "note", "reached", "reached_why") if c.get(k) and (c.get("reached") or hides_a_failure(c))}}
+            if (misses_the_change(c) or hides_a_failure(c)) and not held:                 # held: the review said no to all of it
+                out["needs_lead"] = "; ".join(filter(None, (out.get("needs_lead"), "not_tested: " + what_it_lacks({"check": c}, fix_id or rec["run_id"]) + " (that accepts all pieces of this run)")))
             out["check"].update(log_fields(c))
             if x["check_cmd"] in checks.baselines:
                 out["check_baseline"] = checks.baselines[x["check_cmd"]]

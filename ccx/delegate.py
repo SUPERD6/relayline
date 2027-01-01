@@ -61,7 +61,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       is_policy_line, review_permission, still_asked)
 from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
-from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_status
+from .assessment import assess, files_before, hides_a_failure, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_status
 from . import checkerrors
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
@@ -1580,7 +1580,9 @@ def _settled(run: dict) -> bool:
     decision = assess(run)["decision"]
     if misses_the_change(run.get("check")):               # not verified, but looked at: as without [check] sensitivity
         run = {**run, "check": {k: v for k, v in run["check"].items() if k != "reached" and v not in (check_reach.WEAK, check_reach.NOTE)}}
-    run = {**run, "pieces_not_tested": None} if run.get("pieces_not_tested") else run
+    if hides_a_failure(run.get("check")):
+        run = {**run, "check": {k: v for k, v in run["check"].items() if k != "note"}}
+    run = {**run, "pieces_not_tested": None, "pieces_failed_anyway": None}
     return decision == "accepted" or decision != "rejected" and review_status(run) == "passed" and record_headline(run) == "DONE"
 
 

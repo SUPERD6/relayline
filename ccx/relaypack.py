@@ -13,10 +13,9 @@ import subprocess
 from pathlib import Path
 
 from . import checkerrors, ledger
-from .assessment import review_of, review_word
+from .assessment import hides_a_failure, review_of, review_word
 from .config import Paths
 from .safely import as_dict
-from .testsran import hides_a_failure
 from .takeover_run import still_left
 from .wholejob import said as judged, whole, works_of
 

@@ -1224,7 +1224,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out.update(status="check_broken", broken=PYTEST_BROKEN[code] + "; fix the check (ccx resume <run_id> "
                    "--check \"...\"), not the code")
     if out["passed"]:
-        from .testsran import hides_a_failure, looked_at
+        from .assessment import hides_a_failure
+        from .testsran import looked_at
         out.update(looked_at(cmd, stdout, stderr) or _check_doubt(cmd, cwd))
         if hides_a_failure(out) and (errors := _error_lines(stdout + "\n" + stderr, tail)):
             out["errors"] = errors

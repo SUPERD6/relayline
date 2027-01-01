@@ -17,7 +17,8 @@ check_status(record) -> str          the check ccx itself ran
     "passed"        it passed
     "self_checked"  it passed, but only on tests the sub-agent wrote or changed (kind ok_self_checked)
     "unconfirmed"   the command ended well, but it ran no test, nothing shows that one ran, or its report says that one
-                    failed (`none_ran`, `unconfirmed`, #2314: ccx/testsran.py). Never a pass: somebody looks at the work and says so
+                    failed (`none_ran`, `unconfirmed`, #2314: ccx/testsran.py). Never a pass: somebody looks at the work and says so.
+                    Of the last one no review makes up for that either (failed_anyway)
     "weak"          it passed, but the check is weak: a check that passed wrong work before (J7), an unchanged
                     tree, tests the sub-agent edited (basis_changed), or a program from the folder the sub-agent
                     worked in (`program_from_task_dir`, `programs_passed_over`, #774: ccx/check_programs.py)
@@ -203,6 +204,22 @@ def not_seen_to_run(check: dict) -> str:
     return str(check.get("none_ran") or check.get("unconfirmed") or "")
 
 
+NOTE_FAILED = ("something in the command hides the exit code of the tests, such as `| tail`, `|| true` or `; echo done`: look at the "
+               "failure, and give the check the test command alone, or `set -o pipefail` before a pipe. Or a second try of the tests "
+               "passed: then look at the first")
+
+
+def hides_a_failure(check: object) -> bool:
+    """Did this check end well although its report says that a test failed (ccx/testsran.py)?"""
+    return isinstance(check, dict) and check.get("passed") is True and check.get("note") == NOTE_FAILED
+
+
+def failed_anyway(record: dict) -> bool:
+    """hides_a_failure of a run or its receipt, or of a piece in it (`pieces_failed_anyway`, merge.finish). Only the word of somebody
+    who looked makes up for it: a review says that the change reads well, not why the test fails."""
+    return hides_a_failure(record.get("check")) or bool(record.get("pieces_failed_anyway"))
+
+
 def misses_the_change(check: object) -> bool:
     """#2380: it passed, and ccx saw it pass without the change too (ccx/check_reach.py). Never true where nobody looked, or
     where that could not be told."""
@@ -219,15 +236,26 @@ NOT_TESTED = ("not verified: the check passes without this change too, so it say
               "normal when the change is not meant to alter what the program does. Look at the change, then accept it with "
               "`ccx verify {run} --ok 1`, or add a test that fails without it")
 
+FAILED_ANYWAY = ("not verified: {why}. No review makes up for that. Look at that failure: when the work is right all the same, accept it "
+                 "with `ccx verify {run} --ok 1`, else have it put right")
+
+
+def what_it_lacks(record: dict, run: object) -> str:
+    """What to say of a record that is `missed` or `failed_anyway`."""
+    if not failed_anyway(record):
+        return NOT_TESTED.format(run=run)
+    return FAILED_ANYWAY.format(run=run, why=not_seen_to_run(record["check"]) if hides_a_failure(record.get("check")) else
+                                f"the check of {', '.join(map(str, record['pieces_failed_anyway'][:5]))} reports a failed test, though its command ended well")
+
 
 def not_verified(record: dict) -> str:
-    """What to say of work that ended well and whose check misses the change, "" for any other: it is no failure and nobody is
-    sent to do it again, but it counts as done only once somebody who looked accepts it."""
+    """What to say of work that ended well and whose check misses the change or reports a failed test, "" for any other: it is no
+    failure and nobody is sent to do it again, but it counts as done only once somebody who looked accepts it."""
     said = assess(record)
-    if (not missed(record) or record.get("ok") is not True or said["delivery"] != "done"
+    if (not (missed(record) or failed_anyway(record)) or record.get("ok") is not True or said["delivery"] != "done"
             or said["review"] == "issues" or said["decision"] in ("accepted", "rejected")):
         return ""
-    return NOT_TESTED.format(run=record.get("run_id"))
+    return what_it_lacks(record, record.get("run_id"))
 
 
 def task_program(check: dict) -> str:
@@ -481,7 +509,7 @@ def evidence_source(record: dict) -> str | None:
         return None
     if said["check"] in ("passed", "self_checked", "weak") and not shows_nothing(record["check"]):
         return "check"
-    if said["review"] == "passed":      # an independent one: the writer's own vendor is no evidence (#1796)
+    if said["review"] == "passed" and not hides_a_failure(record.get("check")):      # an independent one: the writer's own vendor is no evidence (#1796)
         return "review"
     return None
 

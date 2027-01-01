@@ -17,7 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import beside, check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, own_files, projects, recover, remotemain, viewdata
-from .assessment import asks, check_status, files_before, missed, open_issues, own_review, review_gap, review_of, review_status
+from .assessment import asks, check_status, failed_anyway, files_before, missed, open_issues, own_review, review_gap, review_of, review_status
 from .fixrounds import NOTHING_RAN
 from .folders import in_git
 from .gitpaths import _group, worktree_repo
@@ -409,7 +409,7 @@ class Facts:
             return "unfinished"
         if self.state in ("check_failed", "review_found_problems") or self.check == "failed" or self.review == "issues" or open_issues(self.of):
             return "failed"
-        if self.reached == "no" and not (self.verdict and self.verdict["ok"]):        # accepted: somebody looked
+        if (self.reached == "no" or failed_anyway(self.of)) and not (self.verdict and self.verdict["ok"]):        # accepted: somebody looked
             return "not_tested"
         if self.review in ("not_yet", "not_run", "not_independent", "missing", "part"):
             return "not_reviewed"
@@ -435,6 +435,8 @@ class Facts:
             names = [clean(x) for x in left.get("files") or []]
             return self.say("why_review_" + self.review.replace("-", "_"), who=by, files=line(", ".join(names[:5]), 300) + (
                 " …" if len(names) > 5 or left.get("more") else "") or "?")
+        if proof == "not_tested" and failed_anyway(self.of):
+            return self.say("why_failed_anyway")
         if proof == "not_tested":
             return self.say("why_not_tested_" + ("reviewed" if self.review == "passed" else "unseen" if self.unseen else "alone"), who=by)
         if proof == "reviewed":

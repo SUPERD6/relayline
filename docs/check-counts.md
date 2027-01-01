@@ -9,7 +9,7 @@ A `--check` command that ends with exit code 0 has one of these results:
 | Its output reports at least one test that ran, and none that failed | passed | as always: nothing more to do |
 | Its output reports that no test ran (none found, all skipped, only listed) | `unconfirmed` | not counted: somebody looks at the work |
 | It says that it runs tests, and its output shows neither | `unconfirmed` | not counted: somebody looks at the work |
-| Its output reports a test that failed, as in `pytest -q \| tail -5`, which ends with the exit code of `tail` | `unconfirmed` | not counted: somebody looks at the failure |
+| Its output reports a test that failed, as in `pytest -q \| tail -5`, which ends with the exit code of `tail` | `unconfirmed` | not counted, also when a review passed the work: somebody looks at the failure |
 
 A command that does not say it runs tests (a build, a linter, `python check.py`) is still taken at its exit code;
 only a report of a failed test, or one of `pytest` or `unittest` that no test ran, is seen there too.
@@ -24,7 +24,9 @@ Two things stay as they were. An automatic merge still wants a check that counts
 ## What to do
 
 - Look at the work. When it is right, `ccx verify <run> --ok 1` says so, and it goes on like any accepted work. Or an
-  independent review that passed the whole change is enough.
+  independent review that passed the whole change is enough, unless the check reports a failed test.
+- When the check reports a failed test, no review makes up for it: look at the failure, then `ccx verify <run> --ok 1`, or have it
+  put right. Until then the work is called `UNVERIFIED`, its piece of a queue is `unverified`, and what builds on it does not start.
 - When the check that `ccx q accept` runs after the merge reports a failed test, and the check of the run itself did not, nobody
   has seen that failure yet: an earlier review or naming the piece is not enough. Look, then `ccx verify <run> --ok 1`.
   A yes that you gave before the merge still lets it in, with "joint check does not count" in the note: read that line.

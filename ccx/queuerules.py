@@ -393,10 +393,10 @@ def why_no_more(record: dict) -> str | None:
 def late_review(record: dict, each_other=None) -> None:
     """A piece that waited only for its review (ccx/latereview.py) is done once an independent one passed. One that two
     companies reviewed for each other goes on waiting for the person, unless `each_other` says that it counts in its list (nod.each_other)."""
-    from .assessment import check_status, review_status, unseen_before
+    from .assessment import check_status, hides_a_failure, review_status, unseen_before
     said, check = review_status(record), check_status(record)
     if (said not in ("passed", "mutual") and (said, check) != ("part", "passed") or check in ("failed", "broken")
-            or (record.get("result") or {}).get("status") != "done" or unseen_before(record)):
+            or (record.get("result") or {}).get("status") != "done" or unseen_before(record) or hides_a_failure(record.get("check"))):
         return
     for root, item_id in _verdict_queues(record):
         wq.update_of_run(root, item_id, record["run_id"], lambda it, root=root: {"status": "done"} if it.get("status") == "unverified" and (

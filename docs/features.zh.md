@@ -1113,7 +1113,7 @@ Fail（做对 29 对 30），事后解读为未定。按配对看，三个都没
 `minutes` 的块不合并）、声明的路径（`paths`，列表；批处理计划里的 `files` 仍是选模型用的文件数估计）不重叠的写入块，合成一次运行，
 最多 `max_pieces`（5）块、合计 `total_minutes`（15 分钟）。这次运行不升档、不开自己的子智能体。之后逐块判定：有 `check` 的看 check
 （不管整次运行的状态），没有的看它在 summary 里自己那行 `[id] done|partial|failed`；两样都没有的标 `unconfirmed`（不算做完，也不重做，
-请看 diff）。check 过了但一道测试都没跑（例如 `--collect-only`），看不出跑没跑，或报告里说有测试失败（见[检查什么时候算通过](check-counts.zh.md)）的标 `unverified`：除非审查通过了整个改动，不算做完，也不重做；它自己那一行报了 failed 或 partial 的，仍按没做完重做。（没有别的块可以合到一起的，照普通的一次运行来跑、来写结果。）没做完的块在同一会话里修一次；check 还不过、或者仍报 failed/partial 的块，单独跑一次（照常升档）。如果运行是因为重试也过不去的
+请看 diff）。check 过了但一道测试都没跑（例如 `--collect-only`），看不出跑没跑，或报告里说有测试失败（见[检查什么时候算通过](check-counts.zh.md)）的标 `unverified`：除非审查通过了整个改动（报告里有失败的，审过也不行），不算做完，也不重做；它自己那一行报了 failed 或 partial 的，仍按没做完重做。（没有别的块可以合到一起的，照普通的一次运行来跑、来写结果。）没做完的块在同一会话里修一次；check 还不过、或者仍报 failed/partial 的块，单独跑一次（照常升档）。如果运行是因为重试也过不去的
 原因停下的（额度、登录、`ccx stop`、超时、机器问题、预算），就不再起任何运行，这些块标 `not_run`，用 `ccx resume` 续那次停下的运行。如果审查（修复轮之后）或 ccx 否决了整个合并改动（`review_issues`、
 `review_failed`、`no_changes`、`check_broken`），哪一块都不算做完，不管它自己的 check 怎样。修复轮或拆出去的运行跑过之后，之前通过的 check
 会再跑一次，以最后一次为准。`results` 仍然每块

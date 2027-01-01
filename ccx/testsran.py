@@ -10,15 +10,13 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from .assessment import NOTE_FAILED
 from .coverage import ONLY_LISTS, drop_redirects, parts_of, asked, only_tests
 from .testrules import is_test_file
 
 NOTE = "its pass says nothing about the work: give the check a command that runs the tests"
 NOTE_UNKNOWN = ("nobody can tell from it whether the tests ran: look at the work and say so, or give the check a command that "
                 "prints its result (no -qq, no redirect to a file)")
-NOTE_FAILED = ("something in the command hides the exit code of the tests, such as `| tail`, `|| true` or `; echo done`: look at the "
-               "failure, and give the check the test command alone, or `set -o pipefail` before a pipe. Or a second try of the tests "
-               "passed: then look at the first")
 NOT_SEEN = "the output of the acceptance command does not show that any test ran"
 
 
@@ -287,11 +285,6 @@ def _failed_anyway(cmd: str, out: str, err: str) -> str:
     text = _last_only(cmd, out, err) if only_tests(cmd) and (a.runs, a.lists) == (1, 0) else f"{out}\n{err}"
     found = _FAILED.search(text)
     return without_keys(text[found.start("said"):].split("\n", 1)[0]).strip("= ")[:80] if found else ""
-
-
-def hides_a_failure(check: dict) -> bool:
-    """Did this check end well although its report says that a test failed?"""
-    return check.get("passed") is True and check.get("note") == NOTE_FAILED
 
 
 def looked_at(cmd: str, out: str, err: str) -> dict:

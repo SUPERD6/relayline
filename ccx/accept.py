@@ -28,13 +28,12 @@ from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
                printed, queue as wq, staging, stillthere, testcmd, unfinished, wholejob)
-from .assessment import EACH_OTHER, assess, each_by_another, evidence_source, late_problems, not_seen_to_run, open_issues, review_status, unseen_before
+from .assessment import EACH_OTHER, NOTE_FAILED, assess, each_by_another, evidence_source, late_problems, not_seen_to_run, open_issues, review_status, unseen_before
 from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
 from .lang import Keyed
 from .stillthere import came_in, tip_of, few as _few, merge_tree, names as _names, not_all_there, record as _rec
-from .testsran import NOTE_FAILED
 from .verdicts import check_not_counted, evidence
 from .workspace import canonical, contains, full_tree, run_check, worktree_repo
 

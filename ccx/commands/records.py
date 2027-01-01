@@ -218,7 +218,7 @@ def _more(res: dict, rec: dict) -> dict:
     rec = wholejob.whole(paths(), rec)
     if full := (rec.get("review") or {}).get("issues_full"):
         res["review"] = {**(res.get("review") or {}), "issues": full}
-    from ..testsran import hides_a_failure
+    from ..assessment import hides_a_failure
     check = rec.get("check") or {}
     if check.get("tail") and (check.get("passed") is not True or hides_a_failure(check)):
         from ..transcript import check_tail, masked
