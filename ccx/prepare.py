@@ -214,8 +214,10 @@ def _run(p: Paths, wt: Path, run_dir: Path, record: dict) -> None:
     if out.get("git_config_changed"):
         record["git_config_changed"] = out["git_config_changed"]
     if out.get("stopped"):
-        if out.get("tree_job"):                             # it is of this computer, where `ccx stop --all` looks for what still runs
-            record["host"], record["prepared"]["tree_job"] = socket.gethostname(), out["tree_job"]
+        # it is of this computer: there `ccx stop --all` looks for what it left. Only on Linux does the check itself say that it left something
+        record["host"] = socket.gethostname()
+        if out.get("tree_job"):
+            record["prepared"]["tree_job"] = out["tree_job"]
         return
     if not out["passed"]:
         if why := _away(wt):

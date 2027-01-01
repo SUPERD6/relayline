@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import signal
+import socket
 import sys
 import time
 from pathlib import Path
@@ -121,6 +122,7 @@ class TestPrepare(AcceptEnv):
             assert time.monotonic() < end, self.rec(rid)
             time.sleep(0.1)
         assert self.rec(rid)["kind"] == "user_stopped" and not self.asked(), self.rec(rid)
+        assert self.rec(rid)["host"] == socket.gethostname()          # by that the next stop looks for what it left, also where the check does not say so (macOS)
 
     @pytest.mark.skipif(os.name == "nt", reason="on Windows the Job Object ends it")
     def test_what_it_leaves_at_work_is_named_by_a_stop(self):
