@@ -453,8 +453,10 @@ class TestRunAndResume(DispatchEnv):
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda _: self.run_it(argv, gid), range(2)))
         # the later one finds the grant used, or (#1588) the first one still at this very task
-        [late] = [r for r in results if r.get("delegated") is False]
-        self.assertTrue(late.get("same_task") or late["grant"]["refused"] == "used", results)
+        late = [r for r in results if r.get("delegated") is False]
+        self.assertEqual(len(late), 1, results)
+        late = late[0]
+        self.assertTrue(late.get("same_task") or late.get("grant", {}).get("refused") == "used", results)
         self.assertEqual((self.asked("alpha"), self.row(gid)["state"]), (1, "done"))
 
     def test_reuse_fails_before_routing(self):

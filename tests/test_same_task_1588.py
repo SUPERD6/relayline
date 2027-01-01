@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import FAKES, Env  # noqa: E402
@@ -226,7 +227,6 @@ class TestSameTask(Busy):
     def test_one_that_ends_while_the_next_waits_for_it_was_not_cut_off(self):
         from contextlib import ExitStack
         from types import SimpleNamespace
-        from unittest import mock
         from ccx import same_task
         from ccx.commands import delegation
         from ccx.config import Paths
@@ -253,6 +253,23 @@ class TestSameTask(Busy):
             self.assertFalse(delegation._still_going(p, a, held)[0])
         t.join()
         self.assertIn("already ran and ended 0 min ago as run r1 (", err.getvalue())
+
+    def test_what_is_said_of_one_that_ended_just_then(self):
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        from ccx import same_task
+        from ccx.commands import delegation
+        from ccx.config import Paths
+        a = SimpleNamespace(again=False, bg=False, caller="claude", grant="g1")
+        with mock.patch.object(same_task, "key", lambda *_: "k"), mock.patch.object(delegation, "_brief", lambda _: "x"), \
+                mock.patch.object(same_task, "hold", side_effect=same_task.Going("r1", ended=True)), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out, mock.patch("sys.stderr", new_callable=io.StringIO), \
+                ExitStack() as held:
+            self.assertEqual(delegation._still_going(Paths(self.hub), a, held), (True, None))
+        out = json.loads(out.getvalue())
+        self.assertEqual((out["delegated"], out["run_id"], out["same_task"], out["state"]), (False, "r1", "r1", "finished"))
+        self.assertEqual((out["why"], out["next"]), ("run r1 did this same task and ended just now; it was not given out a second time",
+                                                      "ccx show r1 --wait"))
 
     def test_one_started_with_again_keeps_the_next_one_out(self):
         self.start("--again", "look at a.py")
@@ -373,6 +390,37 @@ class TestHold(unittest.TestCase):
             note("r1")
             t.join(60)
         self.assertEqual(turned, ["r1"])
+
+    def test_one_that_gives_up_as_the_holder_ends_is_told_which_run_did_it(self):
+        from ccx import same_task
+        for n, (before, at_once) in enumerate(((None, False), ("r0", False), ("r0", True))):
+            with self.subTest(before=before, at_once=at_once):
+                if before:
+                    with same_task.hold(self.p, f"k{n}") as note:
+                        note(before)
+                first = same_task.hold(self.p, f"k{n}")
+                first.__enter__()("r1")
+                real = same_task._going
+
+                def ends(*a, **k):
+                    first.__exit__(None, None, None)
+                    return real(*a, **k)
+                t = time.monotonic()
+                with mock.patch.object(same_task, "_going", ends), mock.patch.object(same_task, "WAIT_S", 0.1), \
+                        self.assertRaises(same_task.Going) as e, same_task.hold(self.p, f"k{n}", at_once=at_once):
+                    pass
+                self.assertEqual((e.exception.run_id, e.exception.ended), ("r1", True))
+                self.assertIn("run r1 did this same task and ended just now", str(e.exception))
+                self.assertLess(time.monotonic() - t, same_task.NAME_S)         # it does not wait for a name that will not come
+
+    def test_an_older_run_is_not_named_for_a_holder_without_a_name(self):
+        from ccx import same_task
+        with same_task.hold(self.p, "k") as note:
+            note("r0")
+        with same_task.hold(self.p, "k"), mock.patch.object(same_task, "WAIT_S", 0.1), \
+                mock.patch.object(same_task, "NAME_S", 0.2), self.assertRaises(same_task.Going) as e, same_task.hold(self.p, "k"):
+            pass
+        self.assertEqual((e.exception.run_id, e.exception.ended), (None, False))
 
     def test_where_nothing_can_be_locked_the_run_goes_on(self):
         from ccx import same_task
