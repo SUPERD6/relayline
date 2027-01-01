@@ -1074,12 +1074,18 @@ def test_many_pieces_and_a_queue_begun_anew_in_one_window(repo, window, person, 
     assert cli.main(["config", "set", "run.max_usd", "1"]) == 0
     capsys.readouterr()
     code, out = ask(capsys, *line)
-    assert code == 2 and "name a few pieces at a time" in out and len(window.shown) == 2    # (the setting asked too) never a part of it
+    assert code == 2 and "fewer pieces at a time" in out and len(window.shown) == 2    # (the setting asked too) never a part of it
     line = json.loads(ask(capsys, "q", "confirm", "q40", "q42")[1])["next"].split()[1:]
     assert ask(capsys, *line)[0] == 0 and "q40 $1 -> $40000 (新的 new)" in window.shown[-1]
+    stray(repo, capsys, ev="add", id="q042", title="t", brief="b", depth=0, deps=[], max_usd=7)
+    line = json.loads(ask(capsys, "q", "confirm", "q042")[1])["next"].split()[1:]
+    assert ask(capsys, *line)[0] == 0 and "cap q042 $1 -> $7" in window.shown[-1]          # not q42
     queue.set_budget(repo, 10.0)
     (repo / ".ccx" / "queue" / "queue.jsonl").unlink()
     line = json.loads(ask(capsys, "q", "confirm", "deleted")[1])["next"].split()[1:]
+    window.answer = "hello:Canceled"
+    assert "fewer" not in ask(capsys, *line)[1]
+    window.answer = "verified"
     assert ask(capsys, *line)[0] == 0 and "上限 cap queue $10 -> 不限 no limit" in window.shown[-1]
 
 

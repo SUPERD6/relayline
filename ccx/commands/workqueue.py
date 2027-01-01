@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -406,12 +407,13 @@ def _rises_said(rises: dict) -> str:
     out = []
     for (amount, how), ids in same.items():
         runs: list[list[int]] = []
-        for n in sorted(int(i[1:]) for i in ids if i[1:].isdecimal()):
+        plain = [i for i in ids if re.fullmatch("q[1-9][0-9]*", i)]                     # q007 is another piece than q7
+        for n in sorted(int(i[1:]) for i in plain):
             if runs and runs[-1][1] == n - 1:
                 runs[-1][1] = n
             else:
                 runs.append([n, n])
-        names = [i for i in ids if not i[1:].isdecimal()] + [f"q{x}" if x == y else f"q{x}-q{y}" for x, y in runs]
+        names = [i for i in ids if i not in plain] + [f"q{x}" if x == y else f"q{x}-q{y}" for x, y in runs]
         out.append(" ".join(x for x in (amount, ", ".join(names), how) if x))
     return "; ".join(out)
 
@@ -444,7 +446,7 @@ def _ask_rise(a, root: Path, rises: dict) -> bool:
               "they did not" if answer == "no" else "they could not be asked, or nobody answered") + f" ({why})",
           "next": "an AI does not try another way and tells the person. The person: type it again and agree in that window; "
                   "`ccx doctor --person-check check` says what is missing" + (
-                      "; too much for one window: name a few pieces at a time, `ccx q confirm q1 q2`" if len(rises) > 1 else "")})
+                      "; to ask about fewer pieces at a time: `ccx q confirm q1 q2`" if "too long" in why else "")})
     return False
 
 
