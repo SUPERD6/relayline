@@ -97,6 +97,8 @@ from __future__ import annotations
 
 import re
 
+from .gitpaths import worktree_repo
+
 # ccx/review.py and ccx/review_tests.py write this when no usable reviewer from another vendor exists (only one
 # vendor's CLI installed, or the others have no usable rung configured): no review was possible, which is the
 # same as no review being asked for (not a review that broke).
@@ -262,10 +264,12 @@ def files_before(record: dict) -> dict | None:
 
 
 def unseen_before(record: dict) -> dict | None:
-    """files_before of a run whose review passed, or was made by the companies that wrote it for each other, where ccx had
-    committed what a run before it left and no review saw that. Its piece waits for the person: they would take it for reviewed."""
-    left = files_before(record)
-    return left if left and left.get("committed") and review_status(record) in ("part", "mutual") else None
+    """files_before of a run in a copy of its own whose review passed, or was made by the companies that wrote it for each other,
+    without what runs before it had left there ("files" is empty when that could not be told). Its piece waits for the person:
+    accepting takes the whole copy, and they would take all of it for reviewed."""
+    if review_status(record) not in ("part", "mutual") or worktree_repo(record.get("cwd")) is None:
+        return None
+    return files_before(record) or ({"run": None, "files": []} if record.get("files_before_error") else None)
 
 
 def review_status(record: object) -> str:

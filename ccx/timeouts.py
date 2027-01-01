@@ -170,17 +170,20 @@ def left_by(top: str, snap: dict | None, theirs: set[str] | None) -> tuple[set[s
 
 
 def committed_by_ccx(snap: dict | None) -> set[str]:
-    """The files that differ since a run, or its chain, began because ccx itself committed them as soon as it had ended
-    (lanes.commit_block), and that still do. Nobody has looked at them by that: a commit of a person's is their word, this is none."""
+    """The files that differ since a run in a copy, or its chain, began because ccx itself committed them once it had ended
+    (lanes.commit_block), and that still do. Nobody has looked at them by that: a commit of a person's is their word, this is none.
+    Raises when git cannot tell."""
     from .workspace import git_base
-    try:
-        repo, end, how = str(snap["repo"]), snap["after"]["head"], ("diff", "--name-only", "-z", "--no-renames", git_base(snap))
-        rows = _ask(repo, "log", "--reverse", "--format=%H %ae %P", f"{end}..HEAD")
-        rows.check_returncode()
-        its = [r[0] for x in rows.stdout.decode("utf-8", "replace").splitlines() if (r := x.split(" "))[1:] == ["ccx@localhost", end]]
-        return {*_names(snap, *how, its[0], "--")} & {*_names(snap, *how, "HEAD", "--")} if its else set()
-    except Exception:  # noqa: BLE001 — a missing git, a run that was cut off, an odd old record
+    if not snap:
         return set()
+    # one that was cut off has no `after`: then ccx's first commit since it began, which its AI may have put some of its own before
+    repo, end = str(snap["repo"]), (snap.get("after") or {}).get("head")
+    began = end or (snap.get("began") if snap.get("chain_from") else "") or snap["head"]
+    rows = _ask(repo, "log", "--reverse", "--format=%H %ae %P", f"{began.partition(' ')[0]}..HEAD")
+    rows.check_returncode()
+    its = [r[0] for x in rows.stdout.decode("utf-8", "replace").splitlines() if (r := x.split(" "))[1] == "ccx@localhost" and end in (None, *r[2:])]
+    how = ("diff", "--name-only", "-z", "--no-renames", git_base(snap))
+    return {*_names(snap, *how, its[0], "--")} & {*_names(snap, *how, "HEAD", "--")} if its else set()
 
 
 def left_as_found(top: str, first: dict | None, own: dict | None, found: dict) -> tuple[set[str], bool]:

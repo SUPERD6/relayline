@@ -87,6 +87,8 @@ def begins_later(p, it: dict) -> str:
     """What to say of a piece whose review did not see what an earlier run of it had changed; "" for any other."""
     if not (left := unseen_before(_rec(p, wq.run_that_counts(it)) or {})):
         return ""
+    if not left["files"]:
+        return "ccx could not tell what the runs before its last one changed; the review saw only that last one"
     names, more = left["files"][:3], len(left["files"]) - 3 + (left.get("more") or 0)
     return printed.one_line(f"nobody reviewed what run {left.get('run')} changed before: {', '.join(map(printed.file_name, names))}"
                             + (f" and {more} more" if more > 0 else "") + "; the review saw only what came after that", 400)

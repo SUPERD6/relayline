@@ -900,6 +900,13 @@ def _commit(rec: dict, fields: dict) -> str | None:
     return lanes.commit_block(rec) if fields.get("worktree") else None
 
 
+def _commit_left(p, it: dict) -> None:
+    """The commit that _commit put off, of a piece that does not go on in its copy after all: it begins anew elsewhere, or is
+    given up. What it had done is on its branch then, where `ccx q ls` says it is."""
+    if (wt := it.get("worktree")) and os.path.isdir(wt) and not it.get("merged") and (rec := _run_record(p, it.get("run"))):
+        lanes.commit_block({**rec, "cwd": wt})
+
+
 def restored(old_run: str, rec: dict) -> str:
     """How an interrupted piece came back (OpenRig's taxonomy): resumed | fresh | decide | failed."""
     if rec.get("kind") in ("quota", "capacity", "auth", "env", "needs_write", "over_budget", "max_usd", "user_stopped",
@@ -1317,7 +1324,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if note and it.get("failures", 0) >= wq.failure_limit(cfg):          # one more try, also when a limit or a question ends it
             earlier["failures"], note["failures"] = it["failures"], wq.failure_limit(cfg) - 1
         if not resume:                                             # else it goes on there
-            note.update(wq.preserve_branch(it))
+            if left := wq.preserve_branch(it):
+                _commit_left(p, it)
+            note.update(left)
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if again:
@@ -1635,6 +1644,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if not _write_back(p, root, it["id"], live if published else None,
                                **{**ran, **fields}, live=None):
                 return stale()
+            if missing and not fields.get("resume") and fields["status"] != "todo":
+                _commit_left(p, it)
             again = nod.goes_on(standing, fields)
             row.update(_retry_hint(it["id"], fields, cfg, again, rec=tried))
             if got is not None:
