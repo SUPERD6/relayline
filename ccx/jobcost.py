@@ -9,7 +9,7 @@ import sys
 import time
 
 from . import daymoney, happened, ledger, livecap, onlyperson, readscope, subagents
-from .config import load_config
+from .config import LimitWrong, job_cap, load_config, usual_cap
 from .joblimits import PLACES
 from .metering import of_reviews
 from .printed import is_run_id
@@ -40,19 +40,13 @@ def usual(req, cfg: dict) -> None:
 
 def from_settings(cfg: dict, *, connection: bool = False) -> float | None:
     """`[run] max_usd`; a connection still has a ceiling when the general setting means no limit."""
-    amount = usd((cfg.get("run") or {}).get("max_usd"))
+    amount = usual_cap(cfg, "max_usd")
     return amount or (CONNECTION_USD if connection else None)
 
 
 def usd(v) -> float | None:
-    """A cap as typed or set: 0 = no limit (None). A negative or an infinite one is an error."""
-    try:
-        v = float(v) if v is not None else None
-    except (TypeError, ValueError):
-        v = None
-    if v is not None and not 0 <= v < float("inf"):     # nan too; inf is no amount, and no JSON in the run record
-        raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
-    return v or None
+    """A cap as typed or set: 0 = no limit (None). One that is no amount is an error (config.job_cap)."""
+    return job_cap("max_usd", v)
 
 
 def fields(req) -> dict:
@@ -450,10 +444,7 @@ def caps_now(p, prev: dict) -> tuple:
             if legacy and (not limit or legacy < limit):
                 limit = legacy
         else:
-            limit = (cfg.get("run") or {}).get(k)
-            if limit is not None and (type(limit) is not int or limit < 0):
-                raise ValueError("[run] max_tokens must be 0 (no limit) or a positive whole number")
-            limit = limit or None
+            limit = usual_cap(cfg, k)
         limits[k] = limit
     return job, kept, limits, legacy
 
@@ -526,12 +517,13 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
 
 def over_usual(p, req) -> list[str]:
     """What was typed for a job that begins and lies above the caps that every job has here (`[run]`); 0: none at all."""
-    usual, out = load_config(p).get("run") or {}, []
+    cfg, out = load_config(p), []
     for k in CAPS:
+        now = getattr(req, k)
         try:
-            now, have = getattr(req, k), usd(usual.get(k))
-        except ValueError:                 # a wrong one is said where it would be used
-            continue
+            have = usual_cap(cfg, k)
+        except LimitWrong:                 # nobody can tell whether this one is above it: it counts as above
+            have = -1
         if k in req.caps_named and have and (not now or now > have) and not (req.usual_cap and k == "max_usd"):
             out.append(f"--{k.replace('_', '-')} {now or 0}")
     return out

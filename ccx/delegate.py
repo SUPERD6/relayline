@@ -38,7 +38,7 @@ from . import (firstchange, folders, handover, happened, jobcost, joblimits, led
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
-from .config import (DELEGATE_AGENTS, MODULES, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
+from .config import (DELEGATE_AGENTS, MODULES, LimitWrong, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
@@ -3795,8 +3795,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                       "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
             _write_record(run_dir, record)
             return record
-        except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy, alongside.Refused) as e:
-            # #1687, today's budget, no space (#1876), or its agent itself is still at work: nothing started, the issues go to the lead
+        except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy, alongside.Refused, LimitWrong) as e:
+            # #1687, a budget used up or written wrong, no space (#1876), or its agent still at work: nothing started, the issues go to the lead
             record["fix_round_not_started"] = str(e)
             _write_record(run_dir, record)
             return record

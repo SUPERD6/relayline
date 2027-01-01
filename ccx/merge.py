@@ -40,6 +40,7 @@ from pathlib import Path
 from . import check_reach, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
 from .assessment import NOT_TESTED, assess, misses_the_change
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
+from .config import LimitWrong
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
 from .plan import NoRungLeft
 from .verdicts import NOT_COUNTED, evidence, shows_nothing
@@ -358,7 +359,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             return None
         try:
             got = run(req, p)
-        except (diskroom.NotStarted, NoRungLeft, SessionBusy) as e:
+        except (diskroom.NotStarted, NoRungLeft, SessionBusy, LimitWrong) as e:
             no_more = str(e)
             return None
         began.append(got)
