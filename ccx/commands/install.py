@@ -113,8 +113,7 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
     """Link the repo's bundled skills into the hub's skills folder, so `git pull` upgrades them in place.
     Existing real folders (e.g. older copies) are kept unless --replace, which backs them up first.
     Dry run unless apply, like `ccx sync`."""
-    from .. import synced
-    from ..sync import _is_link, _link
+    from ..sync import _is_link, link_noted
     src_root = data_dir("skills")
     if apply:
         keep_hub_words(p)
@@ -141,8 +140,7 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
         else:
             rows.append({"skill": src.name, "action": f"{will}linked"})
         if apply:
-            _link(src, dst)
-            synced.note(p, "links", str(dst), value=str(src))
+            link_noted(p, src, dst)
     _out({"hub_skills": str(p.skills), "skills": rows, "applied": apply,
           "note": ("your sync (ccx sync, or your own external sync) links the hub skills into both tools"
                    if apply else "dry run: add --apply")})
@@ -326,10 +324,12 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
 
 def cmd_uninstall(a) -> int:
     from ..mcp_connect import remove
-    from ..sync import uninstall
+    from ..selfcheck import ended
+    from ..sync import as_they_are, uninstall
     p = paths()
+    before = as_they_are(a.apply)
     mcp = remove(p, None, apply=a.apply)                 # first: its commands need the tools' settings as they are
-    plan = uninstall(p, apply=a.apply)
+    plan = uninstall(p, a.apply, before)
     if why := no_hub(p):
         plan.warnings.append(f"{why}. What ccx put in for that hub (its skills, its MCP servers) may still be there: run this again then")
     for x in mcp.actions + [x for x in plan.actions if not (mcp.actions and x == "nothing to remove")]:
@@ -339,8 +339,10 @@ def cmd_uninstall(a) -> int:
     for x in mcp.notes:
         print("note:", x)
     from ..leftover import left
+    checked = not a.apply or ended(p, 60, lambda: print(         # else it writes in the hub the person is told how to delete
+        "\nccx still looks whether your AI tools work with it; waiting for that, a minute at most", flush=True))
     print(f"\nWhat {'is still there' if a.apply else 'would stay, as things are now'}: yours to keep or to delete, ccx deletes none of it.")
-    for x in left(p):
+    for x in left(p, checked):
         print("-", x)
     if not a.apply:
         print("\n(dry run — re-run with --apply to remove; your hub data is kept)")

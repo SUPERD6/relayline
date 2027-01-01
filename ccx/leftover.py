@@ -1,31 +1,35 @@
-"""What is still there after `ccx uninstall`: the hub with the records and the memory, copies of settings, the `.ccx` folders in
-projects, the program. ccx deletes none of it: it is the person's, and much of it cannot be made again. It only says what it is,
-where, and how to be rid of it. Read-only; what cannot be looked at is said, and keeps nothing else from being listed."""
+"""What is still there after `ccx uninstall`: the hub with the records and the memory, copies of settings that hold something the
+settings do not hold now, the `.ccx` folders in projects, the program. ccx deletes none of it: it is the person's, and much of it cannot
+be made again. It only says what it is, where, and how to be rid of it. Read-only; what cannot be looked at is said, and keeps
+nothing else from being listed."""
 from __future__ import annotations
 
 import glob
 import os
 import re
+import shlex
 import sys
 from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 
-from . import firstchange, holds, howinstalled, ledger, projects
+from . import firstchange, holds, howinstalled, ledger, projects, runners, stop
 from .config import Paths, claude_home, codex_home, hub_named, no_hub, user_config, user_config_file
-from .gitpaths import PROJECT_NOTE, SIBLING_WORKTREE_DIR
+from .gitpaths import PROJECT_NOTE, SIBLING_WORKTREE_DIR, is_link_or_reparse
 from .printed import branch_run
 from .osproc import which
 from .sync import plugin_tools, tool_files
 
 HUB_PARTS = {"ccx", "memory", "skills", "mcp", "modules"}       # what ccx makes in a hub, or tells the person to put there
+MADE_BY_THE_SYSTEM = {".DS_Store", "Thumbs.db", "desktop.ini"}
 UNREADABLE = (OSError, ValueError, RuntimeError)
 
 
-def left(p: Paths) -> list[str]:
-    """One line each. Never raises: what was removed is removed, whatever is wrong with the rest."""
-    lines = []
-    for part in (lambda: _hub(p), _settings, lambda: _projects(p), _program):
+def left(p: Paths, checked: bool = True) -> list[str]:
+    """One line each. `checked`: ccx's own look at the AI tools is not at work. Never raises: what was removed is removed,
+    whatever is wrong with the rest."""
+    lines = [] if checked else ["ccx still looks whether your AI tools work with it. Wait some minutes before you delete anything named below"]
+    for part in (lambda: _at_work(p), lambda: _hub(p), _settings, lambda: _projects(p), _program):
         try:
             lines += part()
         except Exception as e:                      # also a damaged record with a list where a name should be
@@ -33,10 +37,21 @@ def left(p: Paths) -> list[str]:
     return [holds.plain(x) for x in lines]
 
 
+def _at_work(p: Paths) -> Iterator[str]:
+    """What still writes in the hub: first, for it makes again what the person deletes."""
+    jobs = [f.parent.name for f in ledger.record_files(p) for rec in [ledger.look_record(f, 0)[0]]
+            if rec and rec.get("state") == "running" and (runners.ccx_alive(rec) or runners.starting(rec))]
+    if jobs:
+        yield f"at work now: {holds.listed(jobs)}. Let it end, or `ccx stop` with that name, before you delete anything named below"
+    if lists := stop.queue_runners(p):
+        yield (f"lists (`ccx q`) at work now: {', '.join(f'{x} in {at}' for x, at in lists.items())}. Let them end, or `ccx stop` with that "
+               "name, before you delete anything named below")
+
+
 def _names(folder: Path) -> list[str] | None:
     """None: it is there and cannot be looked at."""
     try:
-        return sorted(x.name for x in folder.iterdir())
+        return sorted(x.name for x in folder.iterdir() if x.name not in MADE_BY_THE_SYSTEM)
     except (FileNotFoundError, NotADirectoryError):
         return []
     except OSError:
@@ -67,6 +82,7 @@ def _hub(p: Paths) -> Iterator[str]:
         if hub.is_dir():
             yield f"{hub}: " + ("another folder of this kind, not the one meant" if at else "it may be that hub") + ". Look what is in it before you delete it"
         return
+    pointer = None
     if hub.is_dir():
         yield _records(p, hub)
     elif hub_named():
@@ -77,32 +93,63 @@ def _hub(p: Paths) -> Iterator[str]:
         elif at and not hub.is_dir():
             yield f"{f}: keep it {keep}"
         elif at:
-            yield f"{f}: says where your hub is. Delete it when that folder is gone"
+            yield f"{f}: says where your hub is. Delete it when that folder is gone, and {f.parent} too if nothing else is in it"
+            pointer = f
         else:
             yield f"{f}: ccx cannot read a hub from it. It may name another one, with records of its own: look in it before you delete it"
+    if hub.is_dir() and not is_link_or_reparse(hub) and not _shared(p, hub) and not _own(hub):
+        yield from _in_one_command(hub, pointer)
+
+
+def _in_one_command(hub: Path, pointer: Path | None) -> Iterator[str]:
+    """For the person to type once they want none of it; not where a name could not be typed as it is shown. On Windows `rmdir`:
+    it takes a link in there away, where PowerShell's own command may empty the folder the link leads to. The file that says where
+    the hub is goes only when the hub is gone."""
+    names = [str(x) for x in (hub, pointer) if x]
+    if sys.platform == "win32":
+        line = f'cmd /c rmdir /s /q "{hub}"'
+        if pointer:                 # only once it was there and is gone: it may be on a drive that is not connected
+            line = f'if (Test-Path "{hub}") {{ {line}; if (-not (Test-Path "{hub}")) {{ del "{pointer}" }} }}'
+        safe = all(re.fullmatch(r"[\w .:\\-]+", x) for x in names)
+    else:
+        at, *more = map(shlex.quote, names)
+        line = f"[ -d {at} ] && rm -rf -- {at} && rm -f -- {more[0]}" if more else f"rm -rf -- {at}"
+        safe = holds.plain(line) == line
+    if safe:
+        yield (f"{'both' if pointer else 'that folder'} in one command{', in PowerShell' if sys.platform == 'win32' else ''}, once you want none of "
+               f"your records, the shared memory, ccx's settings and its list of MCP servers (they cannot be brought back; close `ccx ui` "
+               f"first): {line}")
+
+
+def _shared(p: Paths, hub: Path) -> bool:
+    """Is there more in the hub than ccx's own things, or may there be?"""
+    there = _names(hub)
+    try:
+        return there is None or bool(set(there) - HUB_PARTS or p.snapshot_external or p.layout["external_sync"])
+    except (OSError, ValueError):
+        return True
+
+
+def _own(hub: Path) -> set[Path]:
+    """Skills, modules and programs of the person's own in the hub."""
+    aside, here = hub / "ccx" / "skill-backups", hub.resolve() / "skills"
+    return ({x for x in (aside, hub / "modules", *([hub / "skills"] if _names(here) is None else [])) if _names(x) != []}
+            | {hub / "mcp" / x for x in _names(hub / "mcp") or () if not x.startswith("servers.json")}
+            | {hub / "skills" / x for x in _names(here) or () if (here / x).resolve() == here / x})      # no link
 
 
 def _records(p: Paths, hub: Path) -> str:
-    jobs, there = _names(p.runs), _names(hub)
-    others = [x for x in there or () if x not in HUB_PARTS]
-    try:
-        shared = there is None or bool(others or p.snapshot_external or p.layout["external_sync"])
-    except (OSError, ValueError):
-        shared = True
-    state = hub / "ccx"
-    own = [state / "skill-backups"] if _names(state / "skill-backups") != [] else []
-    if not shared:
-        here = hub.resolve() / "skills"
-        own += [hub / "skills" / x for x in _names(here) or () if (here / x).resolve() == here / x]      # no link
-        own += [hub / "modules"] if _names(hub / "modules") != [] else []
+    jobs, state, shared = _names(p.runs), hub / "ccx", _shared(p, hub)
+    others = [x for x in _names(hub) or () if x not in HUB_PARTS]
+    own = _own(hub) if not shared else {x for x in _own(hub) if x.is_relative_to(state)}
     kept = ("the record of " + ("every job" if jobs is None else f"{len(jobs)} job{'' if len(jobs) == 1 else 's'}")
             + " with the copies `ccx undo` needs, and ccx's settings")
-    first = f"Skills or modules of your own are in {_all(set(own))}: take out what you want to keep. Then delete" if own else "Delete"
+    first = f"Skills, modules or other things of your own are in {_all(own)}: take out what you want to keep. Then delete" if own else "Delete"
     if shared:
         return (f"{state}: {kept}. {first} that folder if you want none of it; it cannot be brought back. The folder it is in, {hub}, "
                 + (f"holds more than ccx's own things ({', '.join(others[:5])}{', ...' if len(others) > 5 else ''})" if others else
                    "may hold more than ccx's own things") + ": do not delete that one whole")
-    return (f"{hub}{f' (a link to {hub.resolve()}, where the data is)' if hub.is_symlink() else ''}: {kept}; also the shared memory, and the "
+    return (f"{hub}{f' (a link to {hub.resolve()}, where the data is)' if is_link_or_reparse(hub) else ''}: {kept}; also the shared memory, and the "
             f"skills and MCP servers listed there. {first} the folder if you want none of it; it cannot be brought back")
 
 
@@ -115,7 +162,8 @@ def _settings() -> Iterator[str]:
             if f.read_text(encoding="utf-8").strip() in ("", "{}"):
                 empty.append(str(f))
     if copies:
-        yield ("copies of your settings from before ccx changed them, with `.ccx-backup-` and the date in their names: "
+        yield ("copies ccx made of your settings before it changed them, which may hold something the settings do not hold now, with "
+               "`.ccx-backup-` and the date in their names: "
                + ", ".join(f"{n} in {d}" for d, n in copies.items()) + ". Delete them once your settings are as you want them")
     if empty:
         yield "nothing is in these files now; delete those you did not have before ccx: " + ", ".join(empty)

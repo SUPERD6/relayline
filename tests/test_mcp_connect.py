@@ -188,7 +188,7 @@ def test_one_that_does_not_let_go_does_not_stop_the_rest(home, command):
     (home.tmp / "bin" / "fail").write_text("claude remove")
     out = home.ccx(*command, "--apply", code=1)
     assert "is still in" in out and out.count("remove the MCP server") == 2 and "Traceback" not in out
-    assert ("ccx:begin" in note.read_text(encoding="utf-8")) == (command != ("uninstall",))
+    assert (note.exists() and "ccx:begin" in note.read_text(encoding="utf-8")) == (command != ("uninstall",))
     assert [a for a in mc.clients() if mc.ours(home.p, a)] == ["claude"]
     home.ccx(*command, "--apply")
     assert not mc.ours(home.p, "claude")

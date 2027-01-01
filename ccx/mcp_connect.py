@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import agents, mcp_handoff, nested
+from . import agents, mcp_handoff, nested, synced
 from .agents.base import _load
 from .agents.mcp_entries import printed
 from .config import Paths, hub_away, hub_dir, hub_named
@@ -201,6 +201,11 @@ def _off(raw: dict) -> bool:
     return raw.get("disabled") is True or raw.get("enabled") is False
 
 
+def _extra(raw: dict) -> list[str]:
+    """What the person added to an entry of ccx's by hand."""
+    return sorted(set(raw) - {"command", "args", "env", "type", "disabled", "enabled"})
+
+
 def _run(agent: str, args: list[str], cwd: Path, name: str) -> None:
     """Its own command, on the server `name`. Codex takes the person's comments above an entry along with it: put back."""
     f = clients()[agent].file()
@@ -267,7 +272,7 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
         want = _wanted(p, agent, room, old, jobs, checks, max_usd)
         if old and _equal(old.raw, want):
             continue
-        extra = sorted(set(old.raw) - {"command", "args", "env", "type", "disabled", "enabled"}) if old else []
+        extra = _extra(old.raw) if old else []
         if (off := bool(old) and _off(old.raw)) or extra:       # by the person: what they turned off, or allow, is theirs
             theirs = " and ".join([*(["is switched off there"] if off else []), *(
                 [f"has what was added to it by hand ({', '.join(extra)})"] if extra else [])])
@@ -296,6 +301,10 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
             plan.do(f"{label}: {'change' if old else 'add'} the MCP server {name} in {client.file()}, {does} ("
                     + ("only in this folder" if client.per_project else
                        "every conversation there sees it, in any folder; it works on this project only") + ")", write)
+            with contextlib.suppress(ValueError):                # not to be read just now: not noted, an old copy of it stays
+                new = _find(p, agent, room) if apply and not o.tasks and not o.rules_ok else None
+                if new and all(want.get(k) == v for k, v in new.raw.items()):              # as the tool wrote it down
+                    synced.note_parts(p, ["mcp", new.raw])
             plan.levels.add(o.jobs)
             plan.wrote.add(agent)
         except RuntimeError as e:
@@ -352,6 +361,10 @@ def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, app
                                   f"{e.name} of it; the entry stays in {client.file()}. It does nothing while the folder is "
                                   "gone; if it is on a drive that comes back, connect the drive and run this again")
             else:
+                extra = [*_extra(e.raw), *sorted(set(e.raw.get("env") or {}) - {"CCX_HUB"}), *(["--tasks"] if e.options.tasks else []),
+                         *(["--rules-ok"] if e.options.rules_ok else []), *(["that it is switched off"] if _off(e.raw) else [])]
+                if extra:
+                    plan.notes.append(f"{label}: what was added by hand to the MCP server {e.name}{where} goes with it: {', '.join(extra)}")
                 try:
                     plan.do(f"{label}: remove the MCP server {e.name}{where} from {client.file()}",
                             lambda agent=agent, client=client, e=e: _run(agent, client.remove(e.name), e.folder or Path.cwd(), e.name))
