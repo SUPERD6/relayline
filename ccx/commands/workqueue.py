@@ -2314,6 +2314,7 @@ def _tell_lead(a, root: Path, out: dict | None, crash: BaseException | None = No
 def _background(a, root: Path) -> int:
     """`ccx q run --bg`: the same command detached (hidden console on Windows), its output in the queue folder.
     detach() drops --bg from the child's arguments, so the child runs in the foreground of its hidden console."""
+    from .. import wake
     from .common import detach
     held = runner(root)
     if held:
@@ -2323,8 +2324,8 @@ def _background(a, root: Path) -> int:
     args = a._queue_line
     detach(args, log, {BG: personcheck.hand_on(paths(), args)})
     _out({"state": "started", "log": str(log),
-          "next": "when the batch ends, ccx sends you one line saying what is done and what waits for you; until then "
-                  "ccx q ls: an item being run shows its run id as `live`; `ccx show <live ids> --any --wait` hands "
+          "next": ("when the batch ends, ccx sends you one line saying what is done and what waits for you; until then "
+                   if wake.hears(_caller(a.caller)) else "") + "ccx q ls: an item being run shows its run id as `live`; `ccx show <live ids> --any --wait` hands "
                   "back each one as it finishes; `runner` is set while the batch runs, `last_run` says how it ended"})
     return 0
 

@@ -1802,7 +1802,10 @@ and it also edits other git repositories outside the task's folder; set
 task's folder, so it neither shows, reviews nor undoes a change made elsewhere. If a write run changes nothing,
 read `stderr.<n>.log` in its run folder: a warning that `auto` was not available lands there. A tool call that is not approved
 is denied, never approved by ccx, so give write tasks a `--check`. An API-key setup (`GEMINI_API_KEY`) needs that
-name in `security.env_pass`.
+name in `security.env_pass`. A `ccx` command that Antigravity's own agent types counts as an AI's, as one of Claude Code or
+Codex does, and the record of a job it gives out names `antigravity` (seen with `agy` 1.6.7 on Linux and a stand-in for
+the model; not yet on Windows, nor in the desktop app or the IDE). Another tool started from a command of Antigravity's is
+taken for Antigravity too, unless `CCX_LEAD` names it (`CCX_LEAD=claude`).
 
 ## Experimental, measured, not recommended
 
