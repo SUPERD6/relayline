@@ -209,7 +209,7 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 `/api/ability?vendor=codex&task=fix` 提供同样数据，本次不增加页面或前端控件。
 
 `ccx route` 只印答案：选谁（`rung`、`ladder`）、为什么、把握多大、大约多少钱，给了 `--lead` 还有 `choice`。`ability` 里只列这台电脑上有记录的、
-或你说过偏好的型号。空的、重复的不印；要看全部字段用 `ccx route --full`，或设 `output.lead full`。留下的字段，名字和值的类型都不变。
+或你说过偏好的型号。空的、重复的和算的过程不印；要看全部字段用 `ccx route --full`，或设 `output.lead full`。留下的字段，名字和值的类型都不变。
 
 ## 查看当前项目的未结事项：`ccx now`（实验性）
 

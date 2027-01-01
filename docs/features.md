@@ -251,7 +251,7 @@ provides the same data for UI work; this change adds no page or frontend control
 
 `ccx route` prints the answer: the pick (`rung`, `ladder`), why, the odds, about what it costs, and `choice` with `--lead`. In `ability`
 it lists only the models this machine has a record of or you said something about. What is empty or said
-twice is left out; `ccx route --full`, or `output.lead full`, prints every field. What stays has the same name and kind of value.
+twice, and the sums behind the pick, are left out; `ccx route --full`, or `output.lead full`, prints every field. What stays has the same name and kind of value.
 
 ## Open work in this project: `ccx now` (experimental)
 

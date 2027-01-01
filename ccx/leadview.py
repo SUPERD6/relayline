@@ -86,11 +86,11 @@ MODEL = ("vendor", "model", "task", "insufficient_data", "seed")       # of a ro
 
 
 def route(out: dict) -> dict:
-    """What `ccx route` prints. Left out is what is empty, the models with no record here, and what says again that nobody was
-    held back; `ccx route --full` has it. What stays has its name and its kind of value."""
+    """What `ccx route` prints. Left out is what is empty, the models with no record here, what says again that nobody was
+    held back, and the sums behind the pick (`score`, `policy.signals`); `ccx route --full` has it. What stays has its name and its kind of value."""
     kept = {k: x for k, v in out.items() if k != "score" and (x := _filled(v)) not in ("", [], {})}
     if isinstance(policy := kept.get("policy"), dict):
-        kept["policy"] = {k: v for k, v in policy.items() if v is not False and k not in ("signals", "mode", "explicit", "provisional")
+        kept["policy"] = {k: v for k, v in policy.items() if v is not False and k not in ("signals", "mode", "provisional")
                           and (k != "rung_tradeoff" or v != policy.get("tier"))}
     ranked = out.get("quota_routing")
     if isinstance(ranked, dict) and not any(ranked.get(k) for k in ("tight", "unready", "all_tight", "all_unready")) \
