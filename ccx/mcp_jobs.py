@@ -455,14 +455,12 @@ class Jobs:
             plan = self._plan(a, mode, why, last)
             return self._turned_down(a, plan) if plan["state"] == "not started" else self._put_off(a, mode, refusal, last)
         folder = str(Path(last["cwd"]) if last else self.project)
-        seq, rid, known = self._reserve(a, folder, mode == "write")
-        if known:
-            return known
-        self.starting[rid] = cancel
         try:
-            return self._begin(a, cancel, seq, rid, folder, mode, why, last)
+            seq, rid, known = self._reserve(a, folder, mode == "write", cancel)
+            return known or self._begin(a, cancel, seq, rid, folder, mode, why, last)
         finally:
-            del self.starting[rid]
+            for job in [j for j, call in list(self.starting.items()) if call is cancel]:
+                del self.starting[job]
 
     def _not_a_list_s(self, job: str, rounds: list[dict]) -> None:
         """Turned down when a list (`ccx q`) goes on with this job by itself: both would do the work twice (#2315). A piece is
@@ -580,9 +578,9 @@ class Jobs:
                     return self._refused(stop)
         return None
 
-    def _reserve(self, a: dict, folder: str, writes: bool) -> tuple[int, str, dict | None]:
+    def _reserve(self, a: dict, folder: str, writes: bool, cancel=None) -> tuple[int, str, dict | None]:
         """Its place in the table and its job id, before anything starts: whatever becomes of this call, a repeated one
-        and ccx_show find the job."""
+        and ccx_show find the job. The id is in `starting` before others see the row, so that a cancelled start is known."""
         digest = self._digest(a)
         rid = a.get("request_id") or "auto-" + uuid.uuid4().hex
         recent = "SELECT * FROM jobs WHERE room=? AND created>?", (self.room, time.time() - nested.DAYS * 86400)
@@ -625,6 +623,8 @@ class Jobs:
                     else:
                         os.utime(self.p.runs / job)        # one left by a crash would look like a start long dead
                 job = job or ledger.new_run_id(self.p)
+                if cancel:
+                    self.starting[job] = cancel
                 cur = db.execute("INSERT OR REPLACE INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) "
                                  "VALUES(?,?,?,?,?,?,?,?)",
                                  (self.room, self.actor, rid, digest, time.time(), folder, int(writes), job))
@@ -685,7 +685,22 @@ class Jobs:
         """What became of the same request, when it was sent before and something came of it."""
         if not (rid := a.get("request_id")):
             return None
-        job = self._row("jobs", "sender=? AND request_id=?", self.actor, rid)
+        while True:
+            job, wrong = self._row("jobs", "sender=? AND request_id=?", self.actor, rid), None
+            try:
+                out = self._became(a, rid, job)
+            except Rejected as exc:
+                wrong = exc
+            # a start that was cancelled or turned down gives its place back at any moment (_forget): then this was said of
+            # a job that never was, and the request is looked up again
+            if job and not self._row("jobs", "run_id=? AND created=?", job["run_id"], job["created"]):
+                continue
+            if wrong:
+                raise wrong
+            return out
+
+    def _became(self, a: dict, rid: str, job) -> dict | None:
+        """_known, by the row `job` of the request `rid`."""
         put_off = self._row("waiting", "sender=? AND request_id=?", self.actor, rid)
         ran = job and not self._nothing_ran(job["run_id"])         # else its id is free, for another task too
         if job and not ran and put_off and put_off["run_id"] == job["run_id"] and self._detached(job["run_id"]):
@@ -1283,6 +1298,8 @@ class Jobs:
             if not self._ours(rid):
                 raise ValueError
             rec, running = self._follow(rid)
+            if rec and rec.get("kind") == "gone" and not self._ours(rid):      # its start was given up just now (_forget)
+                raise ValueError
         except DAMAGED as exc:
             if (self.p.runs / rid / "run.json").exists() and self._started_here(rid):
                 raise Unreadable(f"the record of {rid} cannot be read just now ({type(exc).__name__}); ask again in a moment"
@@ -1332,17 +1349,20 @@ class Jobs:
             return self._still_waiting(row)
         try:
             rec, running = self._record(a["id"])
+            while running and time.monotonic() < until and not self.closing.is_set() and not cancel.wait(min(1.0, max(0.0, until - time.monotonic()))):
+                if time.monotonic() - swept > (2 if self._died(rec) else 20):
+                    self._sweep()
+                    swept = time.monotonic()
+                rec, running = self._record(a["id"])
         except Unreadable:
             raise
-        except Rejected:
+        except Rejected:                                   # also while it was waited for: its start may be given up (_forget)
+            self._has_its_hub()                            # its folder gone meanwhile: that is what to say
+            if row := self._waits(a["id"]):
+                return self._still_waiting(row)
             if (row := self._told(a["id"])) and not a.get("part"):
                 return row
             raise
-        while running and time.monotonic() < until and not self.closing.is_set() and not cancel.wait(min(1.0, max(0.0, until - time.monotonic()))):
-            if time.monotonic() - swept > (2 if self._died(rec) else 20):
-                self._sweep()
-                swept = time.monotonic()
-            rec, running = self._record(a["id"])
         if a.get("part") and not running:
             return {"id": a["id"], a["part"]: self._part(a["id"], rec, a["part"])}
         return self._short(a["id"], rec, running)
