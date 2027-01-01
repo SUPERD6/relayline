@@ -163,7 +163,8 @@ class TestOneTaskAtATime(Busy):
         self.assertEqual((row["status"], len(self.runs())), ("done", 3), row)
         last = self.out(*GIVEN, "--bg", "look at a.py")
         self.assertIn(row["run"], last["done_before"])
-        self.out("show", last["run_id"], "--wait", "60")         # the folder goes next: nothing may still write in it (#2365)
+        # the folder goes next: nothing may still write in it (#2365)
+        self.assertEqual(self.out("show", last["run_id"], "--wait", "60")["status"], "done")
 
     def test_a_run_beside_a_batch_and_a_list(self):
         for n, start in enumerate((self.plan({"id": "x", **self.TASK}), ("q", "run", *KEEP)), 1):
