@@ -915,7 +915,7 @@ def _step_of(p, prev: dict, req=None):
                 held.enter_context(step_held(p, prev["task"], prev["step"], prev.get("cwd"), rid, look=not req))
             except Going as e:
                 raise SessionBusy(f"`ccx task resume {prev['task']}` {'went on until just now' if e.ended else 'is going on'} with step {prev['step']}, which this run was for"
-                                  + (f": wait for it with `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None
+                                  + (f": {'see' if e.ended else 'wait for'} it with `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None
         yield
 
 

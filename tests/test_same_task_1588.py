@@ -429,9 +429,15 @@ class TestHold(unittest.TestCase):
 
     def test_a_third_one_that_has_it_by_then_is_the_one_named(self):
         from ccx import same_task
-        third = same_task.hold(self.p, "k")
+        third, note, real = same_task.hold(self.p, "k"), [], time.sleep
+
+        def sleep(seconds):                                      # it takes its name a moment after the task
+            if note:
+                note.pop()("r3")
+            real(seconds)
         try:
-            e = self.gives_up_as_it_ends(then=lambda: third.__enter__()("r3"))
+            with mock.patch.object(same_task.time, "sleep", sleep):
+                e = self.gives_up_as_it_ends(then=lambda: note.append(third.__enter__()))
         finally:
             third.__exit__(None, None, None)
         self.assertEqual((e.run_id, str(e)), ("r3", "run r3 is doing this same task right now"))
