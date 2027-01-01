@@ -1,14 +1,18 @@
 """What `ccx sync --apply` and `ccx skills install` put into the tools and the hub, so that `ccx uninstall` takes back that and nothing else (#2109).
 
-<hub>/ccx/sync-made.json: {"links": {link: what it pointed at}, "mcp": {"claude"|"codex": {name: fingerprint}},
-"folders": {a folder made for such a link: "1"}, "parts": {fingerprint of a block or a hook ccx wrote into a tool's file: "1"}}. A server's settings are kept as a fingerprint only, they
-may hold a token. Something that looks different now is the person's."""
+<hub>/ccx/sync-made.json: {"links": {link: what it pointed at}, "folders": {a folder made for such a link: "1"},
+"mcp": {"claude"|"codex": {name: fingerprint}}, "parts": {fingerprint of a block, a hook or a server of `ccx mcp add`
+that ccx wrote into a tool's file: "1"}}. A server's settings are kept as a fingerprint only, they may hold a token.
+Something that looks different now is the person's."""
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
 import json
+import os
 import re
+import shutil
 import sys
 import time
 import tomllib
@@ -90,25 +94,34 @@ def note_parts(p: Paths, *parts) -> None:
 
 
 def keep(path: Path, was: bytes) -> Path | None:
-    """A copy of `path` as it is now, when the day's copy is there already and says something else: the copy to make."""
-    day = path.with_name(path.name + ".ccx-backup-" + time.strftime("%Y%m%d"))
-    return day.with_name(day.name + time.strftime("-%H%M%S")) if day.exists() and day.read_bytes() != was else None
+    """Make a copy of `path`, which holds `was`, unless the day's copy is the same: -> the one made."""
+    at, now = path.with_name(path.name + ".ccx-backup-" + time.strftime("%Y%m%d")), time.time()
+    while os.path.lexists(at):
+        with contextlib.suppress(OSError):                     # one that cannot be read is another one
+            if at.read_bytes() == was:
+                return None
+        at, now = path.with_name(path.name + time.strftime(".ccx-backup-%Y%m%d-%H%M%S", time.localtime(now))), now + 1
+    shutil.copy2(path, at)
+    return at
 
 
-def spare(path: Path, without: Callable[[bytes], bytes], mcp: dict) -> tuple[list[Path], bool]:
+def spare(path: Path, without: Callable[[bytes], bytes], made: dict) -> tuple[list[Path], bool]:
     """After ccx's parts were taken out of `path`: (the copies with nothing in them but ccx's own parts and what the file says
-    still, whether the file is empty, with no copy of one from before ccx). `without(raw)`: `raw` but for the parts ccx noted; `mcp`: the
-    servers it noted."""
+    still, whether the file is empty, with no copy of one from before ccx). `without(raw)`: `raw` but for the parts ccx noted;
+    `made`: its notes (record)."""
     now, there = path.read_bytes(), copies(path)
-    left = {x: (raw, without(raw)) for x in there for raw in [x.read_bytes()]}
-    gone = [x for x, (_raw, rest) in left.items() if _holds(path, now, rest, mcp)]
-    from_before = len(gone) < len(left) or any(_says(path, rest) == _says(path, raw) for raw, rest in left.values())
+    left = {}
+    for x in there:
+        with contextlib.suppress(OSError):                     # one that cannot be read stays
+            left[x] = (raw := x.read_bytes()), without(raw)
+    gone = [x for x, (_raw, rest) in left.items() if _holds(path, now, rest, made)]
+    from_before = len(gone) < len(there) or any(_says(path, rest) == _says(path, raw) for raw, rest in left.values())
     return gone, not path.is_symlink() and _says(path, now) in ("", "{}") and not from_before
 
 
-def _holds(path: Path, now: bytes, was: bytes, mcp: dict) -> bool:
-    """Is all that `was` says, but for servers ccx added, in `now` still? Every line, in its order; in JSON and TOML every value in its place, and every line of
-    TOML that may have a comment."""
+def _holds(path: Path, now: bytes, was: bytes, made: dict) -> bool:
+    """Is all that `was` says, but for servers ccx added, in `now` still? Every line, in its order; in JSON and TOML every value
+    in its place, and every line of TOML that may have a comment."""
     new, old = (x.decode("utf-8", "surrogateescape").replace("\r\n", "\n") for x in (now, was))
     if path.suffix == ".json":
         try:
@@ -119,7 +132,8 @@ def _holds(path: Path, now: bytes, was: bytes, mcp: dict) -> bool:
         try:
             values = _hooked(tomllib.loads(old))
             if isinstance(servers := values.get("mcp_servers"), dict):
-                own = [n for n, x in servers.items() if any(made.get(n) == mark(x) for made in mcp.values())]
+                own = [n for n, x in servers.items()
+                       if mark(["mcp", x]) in made["parts"] or any(tool.get(n) == mark(x) for tool in made["mcp"].values())]
                 values["mcp_servers"] = {n: x for n, x in servers.items() if n not in own}
                 if own and not values["mcp_servers"]:
                     del values["mcp_servers"]

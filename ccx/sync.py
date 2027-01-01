@@ -959,6 +959,7 @@ def _take_back_links(p: Paths, plan: Plan, made: dict, folders: dict) -> None:
             if not _is_link(d) and all(_norm(x) in gone for x in d.iterdir()):
                 if plan.apply:
                     d.rmdir()
+                    synced.note(p, "folders", str(d), value=None)
                 plan.do(f"remove the folder {d}: ccx made it for its links, and nothing else is in it")
     nowhere = []
     while more := [x for x in others if _norm(x[1]) in gone and _norm(x[0]) not in gone]:          # one may lead to another
@@ -1066,52 +1067,65 @@ def _without_noted(raw: bytes, made: dict) -> bytes:
         lines, between = [x for x in m[0].split("\n") if x.strip()], _not_ours(m[0].strip("\n"))
         for x in between.split("\n"):
             if x.strip():
+                if x not in lines:
+                    return m[0]
                 lines.remove(x)
         return f"\n{between}\n" if synced.mark("\n".join(lines)) in noted else m[0]
     text = _MEMORY_BLOCK.sub(lambda m: "\n" if synced.mark(m[0].strip("\n")) in noted else m[0], text)
     return _HOOK_BLOCK.sub(rest, text).encode("utf-8", "surrogateescape")
 
 
-def _not_as_noted(f: Path, raw: bytes, made: dict) -> bool:
-    """Is there a part of ccx's in the file that is not as ccx wrote it, by its notes? The uninstall takes it out as well."""
-    left = _without_noted(raw, made).decode("utf-8", "surrogateescape")
-    if f.suffix != ".json":
-        return bool(_HOOK_BLOCK.search(left) or _MEMORY_BLOCK.search(left))
-    try:
-        data = json.loads(left or "{}")
-        return isinstance(data, dict) and (AGY_GROUP in data or bool(drop_claude_hooks(data)))
-    except (ValueError, AttributeError, TypeError):
-        return False                                     # nothing is taken out of such a file
+def as_they_are(apply: bool) -> tuple[dict[Path, bytes], list[Path]]:
+    """(what is in the tools' files before an uninstall changes any, the copies made of them now): whatever goes with ccx's parts is
+    in a copy, and the copies nobody needs go at the end."""
+    found = {f: raw for f in tool_files() if (raw := _bytes(f)) is not None}
+    made = []
+    for f, raw in found.items() if apply else ():
+        try:
+            made += filter(None, [synced.keep(f, raw)])
+        except OSError:
+            if b"ccx" in raw:                                # else nothing of it is going to change
+                raise
+    return found, made
 
 
-def _tidy(plan: Plan, found: dict[Path, bytes], made: dict) -> None:
+def _tidy(plan: Plan, found: dict[Path, bytes], kept: list[Path], made: dict) -> None:
     """What ccx leaves beside those files and nobody needs: a copy that says nothing the file does not say, a file that is
     empty now with no copy of one from before ccx. Any other copy stays (leftover.py names it)."""
     for f, was in found.items():
         try:
-            copies, empty = synced.spare(f, lambda raw: _without_noted(raw, made), made["mcp"])
-            for x in copies:
+            gone, empty = synced.spare(f, lambda raw: _without_noted(raw, made), made)
+            for x in gone:
                 x.unlink()
-                plan.actions.append(f"remove {x}: a copy ccx made, with nothing in it but ccx's own part and what {f.name} says still")
+                if x not in kept:
+                    plan.actions.append(f"remove {x}: a copy ccx made, with nothing in it but ccx's own part and what {f.name} says still")
+            for x in kept:
+                if x.name.startswith(f.name + ".ccx-") and x.parent == f.parent and x not in gone:
+                    plan.actions.append(f"keep {x}: {f.name} as it was, for not all that went with ccx's part is known to be ccx's")
             if empty and was != (now := _bytes(f)) and (now or b"").strip() in (b"", b"{}"):
                 f.unlink()
                 plan.actions.append(f"remove {f}: nothing is in it now, and ccx has no copy of one from before it")
-        except OSError as e:
+        except (OSError, ValueError) as e:
             plan.warnings.append(f"what ccx left beside {f} could not all be removed: {e}")
 
 
-def uninstall(p: Paths, apply: bool) -> Plan:
+def _any_spare(found: dict[Path, bytes], made: dict) -> bool:
+    for f in found:
+        with contextlib.suppress(OSError, ValueError):
+            if synced.spare(f, lambda raw: _without_noted(raw, made), made)[0]:
+                return True
+    return False
+
+
+def uninstall(p: Paths, apply: bool, before: tuple[dict[Path, bytes], list[Path]] | None = None) -> Plan:
     """Remove everything ccx added to the tools and the hub's skill links (restoring what `skills install
     --replace` backed up). Hub data (memory, ledger, the backups' history) is left alone
     (leftover.py says what and where). What it cannot tell from
-    the person's own stays and is named (synced.py)."""
+    the person's own stays and is named (synced.py). `before`: as_they_are, when something was changed already."""
     plan = Plan(apply=apply)
-    sj, ct, *_ = files = tool_files()
-    found = {f: raw for f in files if (raw := _bytes(f)) is not None}
+    sj, ct, *_ = tool_files()
+    found, kept = before or as_they_are(apply)
     made, why = synced.record(p)
-    for f, raw in found.items():
-        if _not_as_noted(f, raw, made) and (copy := synced.keep(f, raw)):
-            plan.do(f"keep {f} as it is in {copy}: ccx's part in it, which goes, is not as ccx wrote it", lambda f=f, copy=copy: shutil.copy2(f, copy))
     if sj.exists():
         try:
             data = json.loads(sj.read_text(encoding="utf-8") or "{}")
@@ -1154,8 +1168,8 @@ def uninstall(p: Paths, apply: bool) -> Plan:
         except OSError as e:
             plan.warnings.append(f"{f} no longer holds anything of ccx, but its old layout could not be put back: {e}")
     if apply:
-        _tidy(plan, found, made)
-    elif changed or any(synced.spare(f, lambda raw: _without_noted(raw, made), made["mcp"])[0] for f in found):
+        _tidy(plan, found, kept, made)
+    elif changed or _any_spare(found, made):
         plan.do("then remove the copies of settings ccx made (`.ccx-backup-` in the name) that say nothing the settings do not say, "
                 "and a file of these that is empty then, if ccx has no copy of one from before it")
     bashname.remove(p, plan)

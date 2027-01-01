@@ -335,7 +335,8 @@ already has another hub, or a `layout.toml` with other values, it stops and says
 2. `ccx uninstall --apply` takes out what ccx put into your AI tools: hooks, marked blocks, skill links, MCP servers. Before ccx
    changes one of their settings files it makes a copy beside it. A copy is removed too when all it holds is in the file still or
    was written by ccx (the shared memory as it was then too), and so is a file ccx made that is empty then. Where you wrote
-   something inside ccx's own part, a copy with it stays.
+   something inside ccx's own part, a copy with it stays and the list names it. What you added by hand to ccx's own entry
+   (`ccx mcp add`) in a file ccx keeps no copies of, such as `~/.claude.json`, goes with the entry; the preview says so.
 3. It ends with a list of what is still there, each with where it is and how to remove it. These stay, because they are yours:
 
    | What | Where | Why it stays |

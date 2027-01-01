@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
@@ -143,6 +144,38 @@ def test_a_comment_between_ccx_s_hooks_stays_in_the_file(machine):
     assert f.read_text(encoding="utf-8").strip() == "# my own words" and not list(f.parent.glob("*.ccx-backup-*"))
 
 
+@pytest.mark.parametrize("edit", ("none", "comment", "setting", "strange"))
+def test_what_was_added_to_a_server_of_ccx_s_is_in_a_copy(machine, edit, tmp_path):
+    """Its own command takes the whole table away, before anything else is changed."""
+    (tmp_path / "code").mkdir()
+    f = machine / ".codex" / "config.toml"
+    f.write_text("x = 1\n", encoding="utf-8")
+    assert cli.main(["sync", "--apply", "--only", "hooks"]) == 0
+    assert cli.main(["mcp", "add", "--project", str(tmp_path / "code"), "--only", "codex", "--apply"]) == 0
+    text = f.read_text(encoding="utf-8")
+    more = {"none": "", "comment": " # my own words", "setting": "\nstartup_timeout_sec = 77", "strange": ""}[edit]
+    text = re.sub(r"(\[mcp_servers\.ccx[^\]]*\]\ncommand = .*)", lambda m: m[0] + more, text)
+    if edit == "strange":                                                                      # a line end for some, not for others
+        text = text.replace("timeout = 15", "timeout = 15 # my own\u2028# words")
+    f.write_text(text, encoding="utf-8", newline="")
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert "mcp_servers" not in f.read_text(encoding="utf-8") and "x = 1" in f.read_text(encoding="utf-8")
+    kept = [x.read_text(encoding="utf-8") for x in f.parent.glob("*.ccx-backup-*")]
+    assert kept == ([] if edit == "none" else [text])
+
+
+def test_a_copy_that_cannot_be_read_stops_nothing(machine, monkeypatch, capsys):
+    f = machine / ".claude" / "CLAUDE.md"
+    f.write_text("# mine\n", encoding="utf-8")
+    assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
+    bad, real = next(f.parent.glob("CLAUDE.md.ccx-backup-*")), Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(PermissionError(13, "no")) if self == bad else real(self))
+    assert cli.main(["uninstall"]) == 0 and cli.main(["uninstall", "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert f.read_bytes() == b"# mine\n" and bad.exists() and "is still there" in out
+    assert list(f.parent.glob("*.ccx-backup-*")) == [bad] and str(f.parent) in said(machine, ".ccx-backup-")
+
+
 def test_rules_written_where_ccx_s_block_lost_its_end_are_in_a_copy(machine):
     f = machine / ".claude" / "CLAUDE.md"
     f.write_text("# mine\n", encoding="utf-8")
@@ -201,7 +234,7 @@ def test_settings_that_grew_since_leave_no_copies(machine):
     ("a.json", '{"a": [{"b": 1}]}', '{"a": [{"b": 1, "c": 2}]}', False), ("a.json", '{"a": 1, "a": 2}', '{"a": 2}', False),
     ("a.json", "", "{}", True), ("a.json", '{"hooks": {}}', "{}", True)])
 def test_what_a_copy_says_is_in_the_file_still(name, was, now, held):
-    assert synced._holds(Path(name), now.encode(), was.encode(), {}) is held
+    assert synced._holds(Path(name), now.encode(), was.encode(), {"mcp": {}, "parts": {}}) is held
 
 
 def test_links_are_not_followed_and_their_folder_goes(machine, tmp_path):

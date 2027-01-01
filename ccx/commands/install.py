@@ -316,10 +316,11 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
 def cmd_uninstall(a) -> int:
     from ..mcp_connect import remove
     from ..selfcheck import ended
-    from ..sync import uninstall
+    from ..sync import as_they_are, uninstall
     p = paths()
+    before = as_they_are(a.apply)
     mcp = remove(p, None, apply=a.apply)                 # first: its commands need the tools' settings as they are
-    plan = uninstall(p, apply=a.apply)
+    plan = uninstall(p, a.apply, before)
     if why := no_hub(p):
         plan.warnings.append(f"{why}. What ccx put in for that hub (its skills, its MCP servers) may still be there: run this again then")
     for x in mcp.actions + [x for x in plan.actions if not (mcp.actions and x == "nothing to remove")]:
