@@ -694,6 +694,30 @@ def paid_total(cfg: dict) -> float:
     return day_usd("[run] paid_daily_usd", total, number_only=True)
 
 
+def job_cap(key: str, v) -> float | None:
+    """The cap of a job as typed (`--max-usd`, `--max-tokens`) or set (`[run] max_usd`, `max_tokens`): 0 = no limit (None).
+    What is no amount (`"$5"`, `[]`, `true`, a negative or an infinite one) is an error: taken for none it would hold nothing."""
+    whole = key == "max_tokens"
+    try:
+        n = float("nan") if isinstance(v, bool) or whole and not isinstance(v, int) else float(v)
+    except (TypeError, ValueError, OverflowError):
+        n = float("nan")
+    if v is not None and not 0 <= n < float("inf"):      # inf is no JSON in the run record either
+        raise LimitWrong(f"[run] {key} / --{key.replace('_', '-')} must be 0 (no limit) or a positive "
+                         f"{'whole number' if whole else 'amount'}, not {str(v)[:30]!r}: write a plain number")
+    return None if v is None else (v if whole else n) or None
+
+
+def usual_cap(cfg: dict, key: str) -> float | None:
+    """`[run] max_usd` or `[run] max_tokens`. Where a file's [run] is no table and no other names an amount in USD, nobody can
+    tell what cap there was to be: no job starts by it."""
+    run = cfg.get("run") or {}
+    cap = job_cap(key, run.get(key))
+    if key == "max_usd" and cap is None and isinstance(broken := run.get("paid_daily_usd"), NoTable):
+        raise LimitWrong(str(broken))
+    return cap
+
+
 def day_usd(name: str, value, *, number_only: bool = False) -> float:
     """A limit of real money a day, as it is written in the settings. One that would hold nothing (inf, nan) is an error."""
     try:

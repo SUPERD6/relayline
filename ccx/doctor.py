@@ -10,7 +10,7 @@ from contextlib import nullcontext, suppress
 
 from . import memory, printed
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
-from .config import Paths, claude_home, codex_home, codex_write_reach, load_config, worktree_location
+from .config import LimitWrong, Paths, claude_home, codex_home, codex_write_reach, load_config, usual_cap, worktree_location
 from .osproc import ask_text as _run
 from .agents import bin_argv, find_bin
 from .runners import which as runners_which
@@ -504,6 +504,17 @@ def day_money_row(p: Paths) -> tuple[str, str] | None:
     return ("WARN", "; ".join(dict.fromkeys(wrong.values()))) if wrong else None
 
 
+def job_caps_row(p: Paths) -> tuple[str, str] | None:
+    """A cap of every job that is written wrong: none starts without one of its own until it is right. None: both are."""
+    cfg, said = load_config(p), []
+    for key in ("max_usd", "max_tokens"):
+        try:
+            usual_cap(cfg, key)
+        except LimitWrong as e:
+            said.append(str(e))
+    return ("FAIL", "; ".join(dict.fromkeys(said)) + ". Until then a job starts only with one of its own on the command line") if said else None
+
+
 def worktree_row(p: Paths) -> tuple[str, str]:
     """Placement for new worktrees; existing runs keep the cwd saved in their records."""
     from .workspace import SIBLING_WORKTREE_DIR
@@ -705,6 +716,8 @@ def _doctor(p: Paths, unread: list[Path], codex_lead: bool, verbose: bool) -> bo
         add("goes on by itself", *row)
     if row := day_money_row(p):
         add("daily limits", *row)
+    if row := job_caps_row(p):
+        add("cap of a job", *row)
     add("routing prior", *routing_prior(p))
     add("tier policy", *tier_policy_check(p))
     if lay is None:
