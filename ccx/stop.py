@@ -30,7 +30,7 @@ from contextlib import contextmanager, suppress
 from contextvars import copy_context
 from pathlib import Path
 
-from . import happened, lead, ledger, nod, oslock, owed, recover, runners, snapshots
+from . import happened, lead, ledger, nod, oslock, owed, ownwrites, recover, runners, snapshots
 from .assessment import not_seen_to_run, review_of, review_word, task_program
 from .cliparts import left_of
 from .config import NO_HUB, Paths, no_hub
@@ -91,6 +91,7 @@ def lift(p: Paths, yes: bool) -> dict:
         print("Allow new dispatch in this hub? [y/N] ", end="", file=sys.stderr, flush=True)
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
             raise ValueError("Lift cancelled. Dispatch setting unchanged.")
+    ownwrites.about(dispatch_mark(p), None)
     dispatch_mark(p).unlink(missing_ok=True)
     return {"dispatch_paused": False}
 

@@ -18,7 +18,7 @@ from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from . import happened, hookbudget, oslock
+from . import happened, hookbudget, oslock, ownwrites
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_json, atomic_text
@@ -343,6 +343,7 @@ def _merge_side(p: Paths) -> int:
         write_log_text(tmp, "\n".join(new) + "\n")
         with open(tmp, "ab") as out:
             to_disk(out)
+        ownwrites.put_in_order(p.ledger)
         replace(tmp, p.ledger)
     elif done and p.ledger.exists():        # merged by an earlier try that could not delete them, or not reach the disk
         with open(p.ledger, "ab") as out:
@@ -1046,6 +1047,7 @@ def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
     new += now[len(lines):]
     tmp = p.ledger.with_suffix(".jsonl.tmp")
     write_log_text(tmp, "\n".join(new) + "\n")       # a damaged line goes back as the bytes it was
+    ownwrites.put_in_order(p.ledger)
     replace(tmp, p.ledger)
     out["ledger_backup"] = str(bak)
 

@@ -56,6 +56,8 @@ import sys
 import tempfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from . import ownwrites
+
 KEYS = ("run", "file_exists", "file_contains", "changed_only")
 FLAG = "flag"                 # a queue item's `check_from` when its check was typed as `ccx q add --check`
 PLAN = "plan"                 # a check from a plan file, a split, or an item that cannot show it was typed
@@ -162,6 +164,7 @@ def mark_typed(p, root, item_id: str, cmd: str) -> None:
     `ccx q add --check` (or is a part of a split of such an item)."""
     f = _typed_note(p, root, item_id, cmd)
     f.parent.mkdir(parents=True, exist_ok=True)
+    ownwrites.about(f, b"")
     f.write_text("", encoding="utf-8")
 
 
