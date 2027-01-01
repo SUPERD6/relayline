@@ -1009,7 +1009,7 @@
   function money(x) { return x == null ? "–" : usd(+x); }
   function runRows(r) {
     const tag = r.review ? ` <span class="cost">${t("tok_review")}</span>` : "";
-    let h = `<tr><td><span class="mono">${esc(r.run_id)}</span>${tag}<br>${who(r.agent, r.model)} <span class="cost">${esc(r.status)}${r.ts ? " · " + clock(r.ts) : ""}${r.requests ? " · " + t("tok_req", {n: r.requests}) + (r.first_input ? " · " + t("tok_req_first", {f: tok(r.first_input)}) : "") + (r.prefix_tokens ? " · " + t("tok_req_each", {k: tok(r.prefix_tokens)}) : "") + (r.repaid_tokens ? " · " + t("tok_req_repaid", {k: tok(r.repaid_tokens)}) : "") : ""}</span>`
+    let h = `<tr><td><span class="mono">${esc(r.run_id)}</span>${tag}<br>${who(r.agent, r.model)} <span class="cost">${esc(r.status)}${r.ts ? " · " + clock(r.ts) : ""}${r.requests ? " · " + t("tok_req", {n: r.requests}) + (r.first_input ? " · " + t("tok_req_first", {f: tok(r.first_input)}) : "") + (r.prefix_tokens ? " · " + t("tok_req_each", {k: tok(r.prefix_tokens)}) : "") + (r.repaid_tokens != null ? " · " + t("tok_req_repaid", {k: tok(r.repaid_tokens)}) : "") : ""}</span>`
       + (r.children_share != null ? `<br><span class="cost">${t("tok_kids", {n: (r.children || []).length + (r.children_more || 0), s: pct(r.children_share)})}</span>` : "")
       + (r.children_unknown ? `<br><span class="warn">${t("tok_kids_unknown")}</span>` : "")
       + (r.usage_unread ? `<br><span class="warn">${t("tok_unread")}</span>` : "")

@@ -2,6 +2,7 @@
 tools' own logs (shapes copied from real runs of 2026-10-29/30, numbers made small), recorded per attempt, summed in
 the ledger row and shown by `ccx ui`'s token page. No CLI is called; nothing here changes a sub-agent's behaviour."""
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -74,6 +75,7 @@ def test_what_was_sent_before_and_not_read_from_the_cache_was_paid_for_again():
     assert reqstats.repaid([(30_000, 0), (31_000, 25_000)]) == 0             # 5,000 lost: not over the floor
     assert reqstats.repaid([(200_000, 0), (201_000, 181_000)]) == 0          # 19,000 of 200,000: under a tenth
     assert reqstats.repaid([(100_000, 90_000), (20_000, 0)]) == 0            # compacted: other text, not the same again
+    assert reqstats.repaid([(99_500, 0)], before=100_000) == 99_500           # a little shorter is the same again
     assert reqstats.repaid([(30_000, 0)]) == reqstats.repaid([]) == 0        # nothing before it: nothing sent twice
     assert reqstats.repaid([(31_000, 4_000)], before=30_000) == 26_000       # the last request of the attempt before
 
@@ -120,7 +122,20 @@ def test_the_first_request_after_a_pause_counts_against_the_last_one_before_it_c
             "fresh_session": False, "cwd": cwd, **kw}).get("repaid_tokens")
     assert measured("s1") == 30_000                                          # m2's input; the helper's row is not it
     assert measured("s1", fresh_session=True) == 0
-    assert measured("gone") == measured(None) == measured("s1", cwd=None) == 0   # cannot be told: left out, no guess
+    assert measured("gone") is measured(None) is measured("s1", cwd=None) is None     # cannot be told: not 0
+    (d / "deep.jsonl").write_text(after[0][:-1] + ', "x": ' + "[" * 200_000 + "\n", encoding="utf-8")
+    got = reqstats.measure("claude", "\n".join(after), "deep", t0, fresh_session=False, cwd=cwd, home=tmp_path / "home")
+    assert got["requests"] == 2 and "repaid_tokens" not in got               # an odd line costs nothing else
+
+
+def test_codex_records_that_do_not_say_what_was_cached(tmp_path):
+    t0 = time.time() - 100
+    f = _rollout(tmp_path, "cx-1", [(t0 + 1, 30_000), (t0 + 20, 31_000)])
+    f.write_text(re.sub(r'"cached_input_tokens": \d+, ', "", f.read_text(encoding="utf-8")), encoding="utf-8")
+    got = reqstats.measure("codex", "", "cx-1", t0, home=tmp_path)
+    assert got["request_inputs"] == [30_000, 31_000] and "repaid_tokens" not in got and "first_cached" not in got
+    _rollout(tmp_path, "cx-2", [(t0 + 1, 30_000)])                           # it went on, and nothing says from what
+    assert "repaid_tokens" not in reqstats.measure("codex", "", "cx-2", t0, fresh_session=False, home=tmp_path)
 
 
 def test_run_fields_sum_requests_and_weigh_the_mean_input_by_requests():
@@ -130,6 +145,7 @@ def test_run_fields_sum_requests_and_weigh_the_mean_input_by_requests():
     assert reqstats.run_fields(atts) == {"requests": 5, "prefix_tokens": 30, "first_input": 10}
     assert reqstats.run_fields([{"usage": {}}]) == {}
     atts[0].update(first_cached=4, repaid_tokens=0)
+    assert "repaid_tokens" not in reqstats.run_fields(atts)                  # one does not say: no sum of the rest
     atts[2].update(first_input=40, first_cached=9, repaid_tokens=7_000)
     assert reqstats.run_fields(atts) == {"requests": 5, "prefix_tokens": 30, "first_input": 10, "first_cached": 4,
                                          "repaid_tokens": 7_000}
@@ -209,7 +225,13 @@ class TestEndToEnd(Env):
         assert a["requests"] >= 1 and a["prefix_tokens"] == 19245 and a["first_input"] == 19245
         row = next(x for x in ledger.rows(Paths(self.hub)) if x.get("run_id") == out["run_id"])
         assert (row["requests"], row["prefix_tokens"], row["first_input"]) == (a["requests"], 19245, 19245)
-        assert row["first_cached"] == a["first_cached"] and row["repaid_tokens"] == a["repaid_tokens"]
+        assert row["first_cached"] == a["first_cached"] == 0
+        assert row["repaid_tokens"] == a["repaid_tokens"] == (a["requests"] - 1) * 19245
+        # the same session goes on: its first request sends what the last one before the pause had sent
+        r = self.ccx("resume", out["run_id"], "go on", env={"FAKE_STATUS": "hang", "FAKE_HANG_S": "60", "FAKE_RECORDS": "1"})
+        on = json.loads(r.stdout)
+        a = json.loads((self.hub / "ccx" / "runs" / on["run_id"] / "run.json").read_text(encoding="utf-8"))["attempts"][-1]
+        assert a["requests"] >= 1 and "first_cached" not in a and a["repaid_tokens"] == a["requests"] * 19245
 
     def test_a_run_without_records_adds_nothing(self):
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "read", "x")

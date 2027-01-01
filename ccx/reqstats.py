@@ -138,7 +138,7 @@ def _claude_pairs(lines) -> list[tuple[int, int | None]]:
     for u in _own_usages(lines).values():
         fresh, write, _, cached, _ = said_usage(u)[0]
         out.append((int(fresh + write + cached), int(cached)
-                    if isinstance(u, dict) and u.get("cache_read_input_tokens") is not None else None))
+                    if isinstance(u, dict) and type(u.get("cache_read_input_tokens")) in (int, float) else None))
     return out
 
 
@@ -272,15 +272,15 @@ def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> lis
     return [n for n, _ in _codex_pairs(sid, since, home)[1]]
 
 
-def _codex_pairs(sid: str | None, since: float, home: Path | None) -> tuple[int | None, list[tuple[int, int]]]:
+def _codex_pairs(sid: str | None, since: float, home: Path | None) -> tuple[int | None, list[tuple[int, int | None]]]:
     """The input of the session's last request before `since` (None: there is none, or it cannot be read), and
-    `codex_inputs` with the part of each that came from the cache: (input, cached)."""
+    `codex_inputs` with the part of each that came from the cache: (input, cached), None where the record does not say."""
     if not sid:
         return None, []
     from .agents import codex_log
     from .config import codex_home
     from .usage import _ts, codex_rollouts
-    out: list[tuple[float, int, int]] = []
+    out: list[tuple[float, int, int | None]] = []
     last: tuple[float, int | None] = (0.0, None)
     for f in codex_rollouts(home or codex_home(), f"rollout-*{sid}.jsonl"):
         try:
@@ -302,7 +302,8 @@ def _codex_pairs(sid: str | None, since: float, home: Path | None) -> tuple[int 
                 continue
             if not used:
                 return None, []
-            out.append((t, used["input"], used["cached"]))
+            said = e["payload"]["usage"].get("cached_input_tokens") is not None
+            out.append((t, used["input"], used["cached"] if said else None))
     return last[1], [(n, c) for _, n, c in sorted(out, key=lambda x: x[0])]
 
 
@@ -310,28 +311,28 @@ def _sent_before(sid: str | None, cwd: Path | str | None, since: float, home: Pa
     """The input of a Claude session's last request before `since`, from its transcript; None when it cannot be told."""
     if not (sid and cwd and since):
         return None
+    last, sent = 0.0, None
     try:
-        rows = [(t, line) for t, line in _transcript(sid, cwd, home) if t is not None and t < since]
-    except (OSError, ValueError):
+        for t, line in _transcript(sid, cwd, home):
+            if t is not None and last <= t < since and (got := claude_inputs([line])):   # a helper's row is no request of it
+                last, sent = t, got[0]
+    except Exception:  # noqa: BLE001 - as attempt_lines: an odd transcript cannot tell, and costs the run nothing else
         return None
-    for _, line in sorted(rows, key=lambda x: x[0], reverse=True):
-        if got := claude_inputs([line]):            # a helper's row is no request of this conversation
-            return got[0]
-    return None
+    return sent
 
 
 def repaid(pairs: list[tuple[int, int]], before: int | None = None) -> int:
     """Tokens an attempt paid for in full although its conversation had already sent them: for each request, what the one
     before it had sent and this one did not read back from the cache (see REPAID_MIN). `before`: the input of the last
-    request before this attempt, when it went on in a session; the cache is often gone by then. A request smaller than
-    the one before is a shortened history (compaction), other text, and not counted.
+    request before this attempt, when it went on in a session; the cache is often gone by then. A request smaller by over a
+    tenth than the one before is a shortened history (compaction), other text, and not counted.
 
     An estimate, usually low: small losses are left out. Too high when old text was dropped and more new text added in
     one step."""
     total = 0
     for now, cached in pairs:
-        lost = (before or 0) - cached
-        if before is not None and now >= before and lost > max(REPAID_MIN, REPAID_SHARE * before):
+        lost = min(now, before or 0) - cached
+        if before is not None and now >= (1 - REPAID_SHARE) * before and lost > max(REPAID_MIN, REPAID_SHARE * before):
             total += lost
         before = now
     return total
@@ -341,7 +342,8 @@ def measure(cli: str, stdout: str, sid: str | None, since: float, fresh_session:
             cwd: Path | str | None = None, home: Path | None = None) -> dict:
     """`fields` of one attempt, and what the cache did: `repaid_tokens`, and for an attempt that started its session
     `first_cached`, the part of `first_input` that was already in the cache. {} when the requests cannot be read, and
-    without those two when one of them does not say what it read from the cache."""
+    without those two when one of them does not say what it read from the cache; without `repaid_tokens` too when it went
+    on in a session and what that had sent cannot be told."""
     before, pairs = None, []
     if cli == "claude":
         pairs = _claude_pairs(stdout.splitlines())
@@ -351,7 +353,8 @@ def measure(cli: str, stdout: str, sid: str | None, since: float, fresh_session:
         before, pairs = _codex_pairs(sid, since, home)
     out = fields([n for n, _ in pairs], fresh_session)
     if pairs and all(cached is not None for _, cached in pairs):
-        out["repaid_tokens"] = repaid(pairs, before)
+        if fresh_session or before is not None:
+            out["repaid_tokens"] = repaid(pairs, before)
         if fresh_session:
             out["first_cached"] = pairs[0][1]
     return out
@@ -373,10 +376,11 @@ def fields(inputs: list[int], fresh_session: bool = True) -> dict:
 def run_fields(attempts: list[dict]) -> dict:
     """The ledger row's numbers: requests (all attempts), prefix_tokens (mean input per request over every request,
     weighted by each attempt's count), first_input (the first attempt that started a session), and where recorded its
-    first_cached and the sum of the attempts' repaid_tokens. {} when no attempt recorded requests; a malformed attempt is
+    first_cached and the sum of the attempts' repaid_tokens, left out when one of them does not have it. {} when no attempt recorded requests; a malformed attempt is
     skipped, never an error (ledger.append must not fail a run)."""
     reqs, total, first = 0, 0, None
     cache: dict = {}
+    again: list = []
     for a in attempts:
         try:
             n = int(a.get("requests") or 0)
@@ -392,12 +396,13 @@ def run_fields(attempts: list[dict]) -> dict:
                 first = int(a["first_input"])
                 if a.get("first_cached") is not None:
                     cache["first_cached"] = int(a["first_cached"])
-            if a.get("repaid_tokens") is not None:
-                cache["repaid_tokens"] = cache.get("repaid_tokens", 0) + int(a["repaid_tokens"])
+            again.append(None if a.get("repaid_tokens") is None else int(a["repaid_tokens"]))
         except (TypeError, ValueError):
             continue
     if not reqs:
         return {}
+    if None not in again:                      # a sum of some of them would read as the whole run's
+        cache["repaid_tokens"] = sum(again)
     return {"requests": reqs, "prefix_tokens": int(total / reqs) if total else None, "first_input": first, **cache}
 
 
