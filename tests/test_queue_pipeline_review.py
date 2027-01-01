@@ -133,10 +133,10 @@ class TestAcceptance(unittest.TestCase):
         self.assertEqual(wq.ready(q), [])            # y waits for x, which comes first, not side by side later
 
     def test_a_rerun_in_the_project_clears_the_old_worktree(self):
-        from ccx.commands.workqueue import _tree_fields
-        fields, sha = _tree_fields({"cwd": "/p/proj", "mode": "write"}, Path("/p/proj"))
+        from ccx.commands.workqueue import _commit, _tree_fields
+        fields = _tree_fields(rec := {"cwd": "/p/proj", "mode": "write"}, Path("/p/proj"))
         self.assertEqual(fields, {"worktree": None, "branch": None, "verdict": None})
-        self.assertIsNone(sha)
+        self.assertIsNone(_commit(rec, fields))
 
 
 class TestWorktreeBranches(QEnv):

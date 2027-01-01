@@ -169,6 +169,20 @@ def left_by(top: str, snap: dict | None, theirs: set[str] | None) -> tuple[set[s
     return {f for f in (uncommitted(top) if unknown else names) if theirs is None or f in theirs}, unknown
 
 
+def committed_by_ccx(snap: dict | None) -> set[str]:
+    """The files that differ since a run, or its chain, began because ccx itself committed them as soon as it had ended
+    (lanes.commit_block), and that still do. Nobody has looked at them by that: a commit of a person's is their word, this is none."""
+    from .workspace import git_base
+    try:
+        repo, end, how = str(snap["repo"]), snap["after"]["head"], ("diff", "--name-only", "-z", "--no-renames", git_base(snap))
+        rows = _ask(repo, "log", "--reverse", "--format=%H %ae %P", f"{end}..HEAD")
+        rows.check_returncode()
+        its = [r[0] for x in rows.stdout.decode("utf-8", "replace").splitlines() if (r := x.split(" "))[1:] == ["ccx@localhost", end]]
+        return {*_names(snap, *how, its[0], "--")} & {*_names(snap, *how, "HEAD", "--")} if its else set()
+    except Exception:  # noqa: BLE001 — a missing git, a run that was cut off, an odd old record
+        return set()
+
+
 def left_as_found(top: str, first: dict | None, own: dict | None, found: dict) -> tuple[set[str], bool]:
     """As `left_by`, of what one that took over (`own`: its snapshot) had written down as there before it: `found`
     (assessment.files_before), several runs' work, the first of which began with `first`. Without what was committed since

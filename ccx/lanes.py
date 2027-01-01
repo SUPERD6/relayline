@@ -69,7 +69,7 @@ def commit_block(rec: dict) -> str | None:
     like keys stay out of it: rec["left_out"] then says which (staging.said). rec["not_committed"]: why there is no
     commit though there was something to commit."""
     cwd = rec.get("cwd") or ""
-    if rec.get("mode") != "write" or worktree_repo(cwd) is None or holds.held(cwd, "git"):      # held: #1656
+    if rec.get("mode") != "write" or rec.get("goes_on_here") or worktree_repo(cwd) is None or holds.held(cwd, "git"):      # held: #1656
         return None
     wt = Path(cwd)
     _, dirty = _git(wt, "status", "--porcelain")

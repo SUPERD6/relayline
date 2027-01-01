@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nested, nod, owed, paidreview,
+from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, lanes, latereview, ledger, nested, nod, owed, paidreview,
                  queuecopy, quota, review, runners, stop, ui, verdicts, workbench)
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
@@ -1433,13 +1433,42 @@ class TestOneCompanyWroteIt(Late):
             self.assertFalse(got, name)
         self.assertFalse(any(map(assessment.each_by_another, (None, {}, {"review": None}, {"review": {"verdict": "pass", "independent": True}}))))
 
-    def test_under_a_yes_what_an_earlier_run_of_the_piece_left_has_to_be_reviewed_too(self):
-        """ccx commits after each run in a copy, so the review of the next one does not see what the first wrote."""
+    def committed_there(self, i):
+        """What ccx did after each run of a piece up to 0.6, and still does when it does not know yet that it goes on: a commit in its copy."""
+        self.assertTrue(lanes.commit_block(self.rec(wq.load(self.repo)["items"][i]["run"])))
+
+    def begun(self, *codex, claude=(), commit=False):
+        """A piece in a copy of its own that every company left in the middle, with zero.py there; then those are back and it goes on."""
         started = {"files": {"zero.py": "zero = 0\n"}, "quota": True}
-        one, after, it = self.under_a_yes(started, started, *[{"files": {"one.py": ONE}}] * 2, claude=[{"quota": True}] * 2 + [{"files": {"two.py": TWO}, "quota": True}] * 2,
-                                          beside=True)
-        first = it(one)["run"]
+        one, after, it = self.under_a_yes(started, started, *[{"files": {"one.py": ONE}, **x} for x in codex or ({}, {})],
+                                          claude=[{"quota": True}] * 2 + [*claude], beside=True)
         self.assertEqual((it(one)["status"], (Path(it(one)["worktree"]) / "zero.py").exists()), ("todo", True))
+        for i in (one, "q3") if commit else ():
+            self.committed_there(i)
+        return one, after, it
+
+    def test_a_piece_that_met_a_limit_is_reviewed_as_a_whole_once_it_went_on(self):
+        """ccx commits it only when it does not go on by itself: then the review begins where the piece began."""
+        one, after, it = self.begun(claude=[{"files": {"two.py": TWO}, "quota": True}] * 2)
+        first, where, base = it(one)["run"], Path(it(one)["worktree"]), self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(self.git("-C", str(where), "log", "--format=%ae", f"{base}..HEAD").strip(), "")
+        self.quota("codex", 0.1)
+        self.quota("claude", 0.1)
+        self.run_list()
+        self.assertEqual((self.rec(it(one)["run"])["resumed_from"], Path(it(one)["worktree"])), (first, where))
+        self.quota("claude", 0.1)
+        self.pay()
+        rec = self.rec(it(one)["run"])
+        self.assertTrue(any("+zero" in x["prompt"] for x in self.reviews()))
+        self.assertEqual((it(one)["status"], rec["files_before"]), ("done", {}), rec["review"])
+        self.assertEqual(self.git("-C", str(where), "log", "--format=%ae", f"{base}..HEAD").strip(), "ccx@localhost")
+        self.assertIn(one, self.accept_all())
+        self.assertTrue((self.repo / "zero.py").exists())
+
+    def test_under_a_yes_what_an_earlier_run_of_the_piece_left_has_to_be_reviewed_too(self):
+        """Where ccx did commit in between, the review of the next run does not see what the first wrote."""
+        one, after, it = self.begun(claude=[{"files": {"two.py": TWO}, "quota": True}] * 2, commit=True)
+        first = it(one)["run"]
         self.quota("codex", 0.1)
         self.quota("claude", 0.1)
         self.run_list()
@@ -1448,12 +1477,55 @@ class TestOneCompanyWroteIt(Late):
         self.pay()
         rec = self.rec(it(one)["run"])
         self.assertEqual((assessment.review_status(rec), [x["wrote"] for x in rec["review"]["parts"]]), ("mutual", ["claude", "codex"]))
-        self.assertFalse(any("def zero" in x["prompt"] or "+zero" in x["prompt"] for x in self.reviews()))
+        self.assertFalse(any("+zero" in x["prompt"] for x in self.reviews()))
         self.assertNotIn("all_of_it", rec["review"])
         self.assertEqual((it(one)["status"], self.accept_all()), ("unverified", []))
         self.assertNotIn(assessment.EACH_OTHER, self.line(one))
         self.run_list()
         self.assertEqual(it(after)["status"], "todo")
+
+    def test_a_pass_of_the_last_part_alone_is_no_review_of_the_piece(self):
+        """One company did all that came after ccx's own commit, and another passed that: nobody saw what was there before."""
+        for late in (False, True):
+            with self.subTest(late=late):
+                self.tearDown()
+                self.setUp()
+                one, after, it = self.begun(claude=[{"files": {"two.py": TWO}}] * 2, commit=True)
+                first = it(one)["run"]
+                self.quota("claude", 0.1)
+                if not late:
+                    self.quota("codex", 0.1)
+                self.run_list()
+                if late:
+                    self.assertEqual(it(one)["status"], "unverified")
+                    self.quota("codex", 0.1)
+                    self.pay()
+                rec = self.rec(it(one)["run"])
+                self.assertEqual((rec["review"]["verdict"], assessment.review_status(rec)), ("pass", "part"), rec["review"])
+                self.assertEqual((rec["files_before"]["run"], rec["files_before"]["files"], rec["files_before"]["committed"]), (first, ["zero.py"], True))
+                self.assertEqual((it(one)["status"], self.accept_all()), ("unverified", []))
+                self.assertIn(f"nobody reviewed what run {first} changed before: zero.py", self.line(one))
+                self.run_list()
+                self.assertEqual(it(after)["status"], "todo")
+                got = json.loads(self.ccx("q", "--cwd", str(self.repo), "accept", one).stdout)["accepted"]       # the person's word takes it
+                self.assertIn("nobody reviewed what run", got[0]["not_reviewed"])
+                self.assertTrue((self.repo / "zero.py").exists())
+
+    def test_what_ccx_committed_and_a_review_saw_is_not_held_against_the_next_run(self):
+        """A review that found problems saw the work: the fix after ccx's commit, reviewed alone, is all that was left."""
+        for seen, want in (("pass", "passed"), ("issues", "passed"), (None, "part")):
+            with self.subTest(seen=seen):
+                self.tearDown()
+                self.setUp()
+                one, _, it = self.begun(claude=[{"files": {"two.py": TWO}}] * 2, commit=True)
+                if seen:
+                    rec = self.rec(it(one)["run"])
+                    ledger.write_record(self.p.runs / rec["run_id"], {**rec, "review": {"verdict": seen, "by": "claude:x", "independent": True}})
+                self.quota("codex", 0.1)
+                self.quota("claude", 0.1)
+                self.run_list()
+                rec = self.rec(it(one)["run"])
+                self.assertEqual((assessment.review_status({**rec, "open_before": None}), rec["review"]["verdict"]), (want, "pass"), rec["files_before"])
 
     def test_under_a_yes_what_a_try_before_left_in_the_folder_has_to_be_reviewed_too(self):
         """A piece that is begun anew: in the project folder what the last try wrote is still there, a new copy is without it."""

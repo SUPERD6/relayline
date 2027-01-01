@@ -60,7 +60,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       is_policy_line, review_permission, still_asked)
 from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
-from .assessment import assess, files_before, misses_the_change, not_seen_to_run, positive_self_report, review_status
+from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
@@ -1636,17 +1636,21 @@ def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict, asides=()) 
     that its own review and undo do not have (assessment.files_before). One that joins their snapshot has what its chain
     changed, not what was there before that; one that counts from its own start, as somebody committed or edited in
     between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
-    earlier one wrote down may have been committed or accepted since, or be missing. `asides`: wholejob.apart."""
+    earlier one wrote down may have been committed or accepted since, or be missing. `asides`: wholejob.apart. What ccx itself
+    committed after a run in a copy of its own is there too, unless a review saw it: `committed` then."""
     from .timeouts import told
-    top = str(snap["repo"])
-    left = _left_by_each(p, runs, top, bool(snap.get("chain_from")))
-    return told(left + [x for group in asides for x in _left_by_each(p, group, top, False, aside=True)])
+    top, by_ccx = str(snap["repo"]), []
+    left = _left_by_each(p, runs, top, bool(snap.get("chain_from")), by_ccx=by_ccx)
+    found = told(left + [x for group in asides for x in _left_by_each(p, group, top, False, aside=True)])
+    return {**found, "committed": True} if found and by_ccx else found
 
 
-def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool, aside: bool = False) -> list[tuple[str, set[str], bool]]:
+def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool, aside: bool = False,
+                  by_ccx: list | None = None) -> list[tuple[str, set[str], bool]]:
     """`joined`: in a chain that is in the snapshot of whoever goes on, or in what is returned by its last run. `aside`: a message
-    that was answered, and what went on from it: what was there before that is of the job, neither named here too nor held against its own review."""
-    from .timeouts import changed_by, left_as_found, left_by
+    that was answered, and what went on from it: what was there before that is of the job, neither named here too nor held against its own review.
+    `by_ccx`: gets those whose work ccx committed though no review saw it (one that found problems did see it)."""
+    from .timeouts import changed_by, committed_by_ccx, left_as_found, left_by
     left = []
     for i, run in enumerate(runs):                  # newest first (wholejob.work_so_far)
         settled = run.get("mode") == "write" and _settled(run)
@@ -1658,7 +1662,11 @@ def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool, aside: boo
             own = run_snapshot(p, run) if (p.runs / run["run_id"] / "undo.json").exists() else None
             if own or run.get("attempts"):          # neither: it ended before it began to work
                 if not joined and not settled:
-                    left.insert(0, (run["run_id"], *left_by(top, own, changed_by(own))))
+                    names, unknown = left_by(top, own, changed_by(own))
+                    if by_ccx is not None and own_review(run) not in ("passed", "issues", "mutual") and (more := committed_by_ccx(own)):
+                        by_ccx.append(run["run_id"])
+                        names = names | more
+                    left.insert(0, (run["run_id"], names, unknown))
                 joined = bool(own and own.get("chain_from"))
         # it took over (`--carry-on`), or the record of the one before it is gone
         if not aside and (i == len(runs) - 1 or not wholejob.before(run)) and (found := files_before(run)):

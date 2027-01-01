@@ -28,7 +28,7 @@ from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
                printed, queue as wq, staging, stillthere, testcmd, unfinished, wholejob)
-from .assessment import EACH_OTHER, assess, each_by_another, late_problems, not_seen_to_run, open_issues, review_status
+from .assessment import EACH_OTHER, assess, each_by_another, late_problems, not_seen_to_run, open_issues, review_status, unseen_before
 from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
@@ -81,6 +81,20 @@ def not_reviewed(p, it: dict) -> str:
 def by_each_other(p, it: dict) -> str:
     """What to say of a piece that only the companies which wrote it have reviewed, each the part of the other; "" for any other."""
     return EACH_OTHER if each_by_another(_rec(p, wq.run_that_counts(it)) or {}) else ""
+
+
+def begins_later(p, it: dict) -> str:
+    """What to say of a piece whose review did not see what an earlier run of it had changed; "" for any other."""
+    if not (left := unseen_before(_rec(p, wq.run_that_counts(it)) or {})):
+        return ""
+    names, more = left["files"][:3], len(left["files"]) - 3 + (left.get("more") or 0)
+    return printed.one_line(f"nobody reviewed what run {left.get('run')} changed before: {', '.join(map(printed.file_name, names))}"
+                            + (f" and {more} more" if more > 0 else "") + "; the review saw only what came after that", 400)
+
+
+def how_reviewed(p, it: dict) -> str:
+    """What `ccx q ls` says of the review of a piece, "" when there is nothing to know about it."""
+    return not_reviewed(p, it) or begins_later(p, it) or by_each_other(p, it)
 
 
 def already_in(root: Path, q: dict, it: dict) -> str:
@@ -965,7 +979,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     if all_ready:                                    # left out, not refused; said, or they would wait unseen
         out["left_unverified"] = [
             {"id": i, "why": ("its check passes without its change too" if i in not_tested else
-                              check_not_counted(_rec(p, items[i].get("run"))) or "it is not verified yet")
+                              check_not_counted(_rec(p, items[i].get("run"))) or begins_later(p, items[i]) or "it is not verified yet")
              + "; read its changes, then " + ", then ".join(f"`{x}`" for x in (wq.how_to_take(items[i]) if i in not_tested else [f"ccx q accept {i}"]))} for i in q["order"] if items[i]["status"] == "unverified" or i in not_tested]
     if put_aside:
         out["left_aside"] = [{"id": i, "why": f"it was put aside; `ccx q accept {i}` takes it in all the same"}
@@ -1156,7 +1170,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                     f"({', '.join(dirty[:5])}); commit or discard them, then accept the rest")
             out.setdefault("dirty_after", []).append({"id": i, "files": dirty})
     for x in out["accepted"]:
-        if why := not_reviewed(p, items[x["id"]]):
+        if why := not_reviewed(p, items[x["id"]]) or begins_later(p, items[x["id"]]):
             x["not_reviewed"] = why
         elif why := by_each_other(p, items[x["id"]]):
             x["reviewed"] = why

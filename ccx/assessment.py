@@ -38,7 +38,7 @@ review_status(record) -> str         the independent review
                     the whole by somebody who had no hand in it, so never the review an automatic merge needs. Under the
                     person's yes to a list it counts for its piece (nod.each_other), when each_by_another
     "part"          it passed, but it saw only what this run changed: files that earlier runs of the same work left changed
-                    (`files_before`, as somebody edited or committed in between) were not in it. Counts as a missing one
+                    (`files_before`, as somebody edited or committed in between, or ccx did) were not in it. Counts as a missing one
     "unknown"       unclear, downgraded, partial, or fields of the wrong type
     "issues" also when an earlier run of the same work was found to have problems and no review has seen it since
     (open_issues): this run may well have passed its own
@@ -259,6 +259,13 @@ def files_before(record: dict) -> dict | None:
         for key in ("carried_on", "before"):
             on = on.get(key) if isinstance(on, dict) else None
     return on if isinstance(on, dict) and isinstance(on.get("files"), list) and on["files"] else None
+
+
+def unseen_before(record: dict) -> dict | None:
+    """files_before of a run whose review passed, or was made by the companies that wrote it for each other, where ccx had
+    committed what a run before it left and no review saw that. Its piece waits for the person: they would take it for reviewed."""
+    left = files_before(record)
+    return left if left and left.get("committed") and review_status(record) in ("part", "mutual") else None
 
 
 def review_status(record: object) -> str:
