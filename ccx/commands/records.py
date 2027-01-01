@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .. import (checkerrors, daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, undoboth, whochanged,
                 wholejob)
-from ..config import LimitWrong, daily_cap, load_config, paid_total, paths
+from ..config import LimitWrong, daily_cap, load_config, paid_total, paths, usual_cap
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
 from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, fix_may_start, fix_round, fix_round_due, fix_round_finishing,
@@ -71,6 +71,8 @@ def cmd_config(a) -> int:
         sec, name = key.split(".", 1)
         if key == daymoney.TOTAL:
             paid_total(cfg)      # validate, then show the written number with its original type
+        elif key in ("run.max_usd", "run.max_tokens"):
+            usual_cap(cfg, name)
         return (cfg.get(sec) or {}).get(name)
     if a.config_cmd == "get":
         _out({a.key: get(a.key)})

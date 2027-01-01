@@ -155,7 +155,14 @@ def _vendor(who: str | None) -> str:
         return "codex"
     if c in ("dsh", "", "user", "unknown"):
         return vendor_of(c)
-    return "claude"
+    return "claude" if hears(c) else c
+
+
+def hears(who: str) -> bool:
+    """Does a notice reach the tool that this one works in? Not one that cannot lead: no hook of its own shows it. (An
+    inbox that is there is used all the same: `notify`.)"""
+    from .agents import NAMES, get
+    return who not in NAMES or get(who).can_lead
 
 
 def _pending(p, run_id: str, lead: str | None, session: str | None, cwd: str | None, line: str) -> None:

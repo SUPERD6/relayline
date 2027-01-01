@@ -243,9 +243,9 @@ def continue_packet(cwd: Path, packet_id: str, target: str, budget: float, old_s
 
 def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
     """(the new lead's environment, what the record says about it): the credential cleanup a native sub-agent gets
-    (#910, ccx/childenv.py), names only. The old lead's inbox goes with the switch off too; nothing else does then."""
+    (#910, ccx/childenv.py), names only. The old lead's inbox and name go with the switch off too; nothing else does then."""
     env = without_launcher_vars(os.environ)
-    for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_DEPTH", "CCX_PARENT_RUN", *childenv.INBOX):
+    for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_DEPTH", "CCX_PARENT_RUN", *childenv.FROM_AGY, *childenv.INBOX):
         env.pop(key, None)
     if not childenv.scrub_on(cfg):
         return env, {"env_scrub": "off"}

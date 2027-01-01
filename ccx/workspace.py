@@ -1236,10 +1236,10 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
     try:
         from .config import hub_dir
         p = Paths(hub_dir())
-        g = ledger.check_trust(ledger.rows(p), p).get(ledger.check_key(cmd, str(cwd))[0])
+        g = ledger.weak_check(ledger.rows(p), p, cmd, str(cwd))
     except Exception:  # noqa: BLE001 — a note, never a reason for the run to fail
         return {}
-    if not g or not g["weak"]:
+    if not g:
         return {}
     return {"weak": f"{g['wrong']}/{g['judged']} passed but judged wrong", "note": ledger.WEAK_CHECK_NOTE}
 

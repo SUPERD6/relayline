@@ -339,4 +339,5 @@ def test_every_adapter_has_a_label_and_login_fields_of_the_right_kind():
             assert ad.login_how, f"{ad.name}: a login-status command but no hint how to log in"
     ag = agents.get("antigravity")
     assert ag.asks_since == (1, 6, 1) and ag.login_how == ("agy login",)   # an older one may open a browser instead
-    assert ag.label == "Antigravity CLI (agy)" and ag.login_files == () and ag.lead_env == ()
+    assert ag.label == "Antigravity CLI (agy)" and ag.login_files == ()
+    assert ag.lead_env == ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID") and not ag.can_lead
