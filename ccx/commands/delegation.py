@@ -832,7 +832,8 @@ def _being_done(p, a, e) -> None:
     # as `--bg` answers for a run it started, so that whoever asked goes on with that one
     _out({**({"run_id": first, "state": "finished" if e.ended else "running", "same_task": first} if first else {}), "delegated": False,
           "why": why, "again": again,
-          "note": "no message comes to you when it ends (that goes to whoever started it): wait with `next`",
+          "note": "it ended just now, `next` shows how" if e.ended else
+          "no message comes to you when it ends (that goes to whoever started it): wait with `next`",
           "next": nxt})
     human_tail([f"{'Just done' if e.ended else 'Already being done'}: {why}", "Cost: $0 (nothing new ran)", f"Next: {nxt} ({again})"])
 
@@ -913,7 +914,7 @@ def _step_of(p, prev: dict, req=None):
             try:
                 held.enter_context(step_held(p, prev["task"], prev["step"], prev.get("cwd"), rid, look=not req))
             except Going as e:
-                raise SessionBusy(f"`ccx task resume {prev['task']}` is going on with step {prev['step']}, which this run was for"
+                raise SessionBusy(f"`ccx task resume {prev['task']}` {'went on until just now' if e.ended else 'is going on'} with step {prev['step']}, which this run was for"
                                   + (f": wait for it with `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None
         yield
 
@@ -1706,7 +1707,8 @@ def _cmd_task(a, held) -> int:
             with same_task.hold(p, _step_key(a.task, nxt["n"], root, part), at_once=True):
                 pass
     except same_task.Going as e:
-        raise ValueError(f"somebody is going on with step {nxt['n']} of {a.task} right now"
+        raise ValueError(f"somebody {'went on with step' if e.ended else 'is going on with step'} {nxt['n']} of {a.task} "
+                         f"{'until just now' if e.ended else 'right now'}"
                          + (f", run {e.run_id}: `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None
 
     def begin() -> str:
