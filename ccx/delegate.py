@@ -2101,7 +2101,6 @@ def _worded_for(prompt: str, req: Request, cfg: dict, cli: str, *, own_cli: bool
     return for_no_shell_read(prompt) if no_shell else prompt
 
 
-@quota.reading_scope()
 def _settings_before(req: Request, p: Paths, cfg: dict, prev: dict, next_leg: bool) -> dict:
     """What a request that goes on with `prev` takes over from it, where it names nothing else itself. Returns the config to go by."""
     from . import takeover_run
@@ -2358,6 +2357,7 @@ def _fix_round(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     return link_fix(p, record, fix)
 
 
+@quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     from .stop import DispatchStopped, HubUnknown, dispatch_guard
