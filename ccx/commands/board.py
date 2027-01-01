@@ -144,8 +144,10 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
 
 
 def _answers_go_to(sender: str) -> str:
-    """The board is for the agents: an answer to what the person wrote there goes to all of them."""
-    return sender if board.vendor_of(sender) != "user" else "all"
+    """The board is for the agents: an answer to what the person wrote there goes to all of them, and so does one to the
+    job of a tool that does not read it."""
+    who = board.vendor_of(sender)
+    return "all" if who == "user" or board.outside(who) else sender
 
 
 def resume_answer(root: Path, e: dict, run_id: str) -> dict:
