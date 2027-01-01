@@ -136,8 +136,9 @@ class TheAmounts(unittest.TestCase):
         text = "def run():\n    def run():\n        pass\n\n    return 1\n"
         self.assertEqual(len(self.of("lines of delegate.run", {"delegate": text, "a": text})), 5)
         what, long = "lines past 300 in one function", "    pass\n" * 301
-        self.assertEqual(self.of(what, {"delegate": "def run():\n" + long, "a": "def f():\n" + long + "def g():\n    pass\n"}),
-                         ["ccx/a.py f"] * 2)
+        for head in ("def", "async def"):
+            self.assertEqual(self.of(what, {"delegate": "def run():\n" + long, "a": f"{head} f():\n" + long + "def g():\n    pass\n"}),
+                             ["ccx/a.py f"] * 2)
         text = 'OTHER = {"x": 1}\nSETTINGS = {\n    "a.b": 1,\n    "a.c": 2}\n'
         self.assertEqual(self.of("settings", {"settings": text, "a": text}),
                          ["ccx/settings.py 'a.b'", "ccx/settings.py 'a.c'"])
