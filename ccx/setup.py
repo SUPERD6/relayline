@@ -531,6 +531,9 @@ def paid_todo(agents: list[str]) -> list[str]:
 def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
     """Blocking items first (a CLI not logged in: the first delegation would fail), then the first delegation."""
     w.say("\n" + found_line(agents))
+    from .sync import agy_skill_offer
+    if offer := agy_skill_offer(paths()):
+        w.say("Optional, " + offer)
     todo = _login_todo(logged_out)
     if todo:
         w.say("\nBefore your first delegation:")
@@ -619,6 +622,9 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str],
     for line in paid_todo(agents):
         w.say("  " + line)
     w.say("  " + found_line(agents))
+    from .sync import agy_skill_offer
+    if offer := agy_skill_offer(paths()):
+        w.say("  Optional, " + offer)
     w.say("  Then your first delegation:")
     for line in first_lines(agents, "    "):
         w.say(line)

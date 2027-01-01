@@ -38,11 +38,11 @@ CAPS = ("run.", "billing.", "policy.", "review.late", "routing.auto_paid", "quot
 RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.", "review.", "escalate.on_self_checked",
           "codex_subagent.", "claude_subagent.", "modules.", "acp.agents", "defaults.crash_fallback",
           "defaults.capacity_fallback", "wake.trust_socket", "ui.agent_friendly", "hooks.antigravity_start",
-          "hooks.timeout_s", "lead.slim_context", "board.github", "intake.github", "report.publish_dir")
+          "hooks.timeout_s", "skills.antigravity", "lead.slim_context", "board.github", "intake.github", "report.publish_dir")
 # Of these the next start tells too, and yet they come back with a backup as any other: they loosen no limit and no right,
 # and do not decide who reviews or what counts. Every other one, a new one too, is held to what is set here (`a_yes`).
 TOLD_ONLY = {"defaults.tradeoff", "ui.agent_friendly", "hooks.antigravity_start", "hooks.timeout_s", "lead.slim_context",
-             "review.cache_ttl", "review.contract_diag"}
+             "skills.antigravity", "review.cache_ttl", "review.contract_diag"}
 
 
 def _setting(a) -> str:

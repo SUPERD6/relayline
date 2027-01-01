@@ -613,6 +613,13 @@ takeover = true
 # Experimental (#610): true + `ccx sync --apply` adds ccx's SessionStart group to Antigravity's hooks.json. Default off.
 antigravity_start = false
 
+[skills]
+# 实验性（#611）：true 后 `ccx sync --apply` 把派活技能 agent-delegate 链接进 ~/.gemini/config/skills/，在 Antigravity 里说一句
+# 「让 Claude 做」，它就会用 ccx 派出去。技能的名字和介绍每轮多占约 100 token。false 再同步或 ccx uninstall 就拿掉。用户决定，默认关。
+# Experimental (#611): true + `ccx sync --apply` links the agent-delegate skill into Antigravity's own skills folder, so that
+# "let Claude do it", said there, is given out with ccx. Its description costs about 100 tokens in each turn. Default off.
+antigravity = false
+
 [escalate]
 # P0-8：ccx 的 check 通过了，但它跑的测试文件全是子智能体这次新写或改过的（收据里 kind = ok_self_checked，标“检查依据由子智能体自写，
 # 未经独立验证”；这个标记总是打，不受下面开关影响）时怎么办：

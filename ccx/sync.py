@@ -698,6 +698,53 @@ def sync_skills(p: Paths, plan: Plan) -> None:
                     lambda s=src, d=dst: (_link(s, d), synced.note(p, "links", str(d), value=str(s))))
 
 
+AGY_SKILL = "agent-delegate"
+
+
+def agy_skill_link() -> Path:
+    """Where Antigravity's app, command line and IDE look for a person's own skills: https://antigravity.google/docs/skills,
+    read 2027-01-01."""
+    from .agents.now_sessions import agy_home
+    return agy_home() / "config" / "skills" / AGY_SKILL
+
+
+def agy_skill_on(p: Paths) -> bool:
+    from .config import load_config
+    return (load_config(p).get("skills") or {}).get("antigravity", False) is True
+
+
+def agy_skill_offer(p: Paths) -> str:
+    """How to turn it on, for who has Antigravity and has not: `ccx setup` and `ccx doctor` say it."""
+    if not find_bin("antigravity") or agy_skill_on(p):
+        return ""
+    return ("to give work out from Antigravity as well (experimental, off): `ccx config set skills.antigravity true`, then "
+            "`ccx sync --apply`")
+
+
+def sync_antigravity_skill(p: Paths, plan: Plan) -> None:
+    """#611, experimental: the skill that says how work is given out, for Antigravity. Only that one, as the description of each
+    costs tokens in every turn there, and only with `skills.antigravity = true`; false takes the link out again, if it still
+    leads where ccx made it. A folder or link that is there already is never replaced."""
+    link, src = agy_skill_link(), data_dir("skills") / AGY_SKILL
+    made = synced.record(p)[0]["links"].get(str(link))
+    ours = _is_link(link) and bool(made) and _norm(_target(link)) == _norm(Path(made))
+    if not agy_skill_on(p):
+        if ours:
+            plan.do(f"remove skill link {link} (skills.antigravity is false)",
+                    lambda: (_unlink(link), synced.note(p, "links", str(link), value=None)))
+        return
+    if not (find_bin("antigravity") or link.parents[2].is_dir()):
+        plan.actions.append("(skip) Antigravity skill: Antigravity is not installed")
+        return
+    if ours and _norm(Path(made)) != _norm(src):                # ccx stands elsewhere by now
+        plan.do(f"point skill link {link} to {src}", lambda: (_unlink(link), _link(src, link), synced.note(p, "links", str(link), value=str(src))))
+    elif not (link.exists() or _is_link(link)):
+        plan.do(f"link skill {AGY_SKILL}: {link} -> {src} (experimental: Antigravity gives work out with ccx)",
+                lambda: (_link(src, link), synced.note(p, "links", str(link), value=str(src))))
+    elif not (_is_link(link) and link.exists() and link.resolve() == src.resolve()):
+        plan.warnings.append(f"{link} is there already and is not ccx's; left unchanged, so Antigravity goes by that one")
+
+
 # ------------------------------------------------------------ MCP
 def load_registry(p: Paths) -> dict:
     """-> {"servers": {name: {command, args, env, targets}}}, from either registry format."""
@@ -862,6 +909,8 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
     if apply:
         p.state.mkdir(parents=True, exist_ok=True)
     external = bool(p.layout.get("external_sync"))
+    if "skills" in parts:
+        sync_antigravity_skill(p, plan)     # also where a script of the person's links the others: it is asked for by a setting
     if external and ("skills" in parts or "mcp" in parts):
         run_external_sync(p, plan)          # it owns skill links + MCP registration; don't duplicate
         parts = [x for x in parts if x not in ("skills", "mcp")]
@@ -902,7 +951,7 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
         if str(link) in made:
             synced.note(p, "links", str(link), value=None)
 
-    homes, bridge = [claude_home() / "skills", codex_home() / "skills"], data_dir("skills")
+    homes, bridge = [claude_home() / "skills", codex_home() / "skills", agy_skill_link().parent], data_dir("skills")
     own, aside = {_norm(bridge), _norm(bridge.resolve())}, p.state / "skill-backups"
     unknown, gone, others = [], set(), []
     for link in sorted({*(Path(x) for x in made), *(x for d in (p.skills, *homes) if d.is_dir() for x in d.iterdir())}):

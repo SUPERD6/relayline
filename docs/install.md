@@ -293,6 +293,30 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
   takes out the copies it wrote earlier (`ccx:` hooks in `settings.json`, links in the tools' `skills/` folders);
   Codex's hook block stays. `ccx doctor` warns if a hook is still there twice.
 
+<a id="give-work-out-from-antigravity"></a>
+
+**Give work out from Antigravity** (experimental, off by default): with this on, "let Claude do it", said in Antigravity, goes
+out through ccx, as it does in Claude Code and Codex.
+
+```bash
+ccx config set skills.antigravity true
+ccx sync                 # shows what it would do
+ccx sync --apply         # links the agent-delegate skill into ~/.gemini/config/skills, where the app, agy and the IDE look
+```
+
+Then open a new conversation in Antigravity (or type `/skills reload`); `/skills` lists `agent-delegate`. On Windows it takes
+`agy` 1.6.2 or later: before that it did not follow the kind of link ccx makes there ([its changelog](https://antigravity.google/changelog)).
+
+- Antigravity asks you before it runs a command. In its sandbox ccx cannot write its records or reach the other agent, so
+  Antigravity asks to run that one command outside it.
+- A yes that only you can give (a higher spending limit, a first change in someone else's repository) you still type in a terminal
+  of your own.
+- Off again: `ccx config set skills.antigravity false`, then `ccx sync --apply`; `ccx uninstall --apply` takes the link out too.
+  A folder or link of that name that ccx did not make is never touched.
+
+Tried with the real `agy` 1.6.7 on Linux and a stand-in for the model; not on Windows, nor in the desktop app or the IDE. Where
+skills go: [Antigravity's own page](https://antigravity.google/docs/skills), read 2027-01-01.
+
 **From a clone** (to develop, or to let `git pull` upgrade the skills linked into your hub):
 
 ```powershell

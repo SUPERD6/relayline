@@ -240,6 +240,28 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
 - **不会接两遍：** 插件启用的工具里，`ccx sync` 把 Claude 的 hook 和这五个技能交给插件，并删掉它以前写的那份
   （`settings.json` 里 ccx 的 hook、各工具 `skills/` 里的链接）；Codex 的 hook 块不动。hook 仍有两份时 `ccx doctor` 会警告。
 
+<a id="在-antigravity-里派活"></a>
+
+**在 Antigravity 里派活**（实验性，默认关）：打开以后，在 Antigravity 里说一句「让 Claude 做」，它就经 ccx 派出去，和在
+Claude Code、Codex 里一样。
+
+```bash
+ccx config set skills.antigravity true
+ccx sync                 # 先看会改什么
+ccx sync --apply         # 把 agent-delegate 技能链接进 ~/.gemini/config/skills，桌面应用、agy 和 IDE 都从这里读
+```
+
+然后在 Antigravity 里新开一个对话（或输入 `/skills reload`）；`/skills` 里能看到 `agent-delegate`。Windows 上要 `agy` 1.6.2 或更新：
+更早的版本认不出 ccx 在那里建的那种链接（[它的更新记录](https://antigravity.google/changelog)）。
+
+- Antigravity 跑命令前会问你。命令在它的沙箱里跑时，ccx 写不了记录，也连不到另一家，所以它会请你允许这一条命令在沙箱外面跑。
+- 只有你能点的头（调高花费上限、第一次改别人的仓库），还是要在你自己的终端里打。
+- 关掉：`ccx config set skills.antigravity false`，再 `ccx sync --apply`；`ccx uninstall --apply` 也会拿掉链接。同名的文件夹或链接不是
+  ccx 建的，一律不碰。
+
+在 Linux 上用真的 `agy` 1.6.7 接假模型试过；没在 Windows、桌面应用和 IDE 里跑过。技能放哪以
+[Antigravity 官方页](https://antigravity.google/docs/skills)为准（2027-01-01 读的）。
+
 **从克隆的仓库装**（要改代码，或者想让 `git pull` 直接升级接进 hub 的技能）：
 
 ```powershell

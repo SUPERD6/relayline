@@ -22,7 +22,7 @@
 PIN、指纹、人脸都算。打开以后，ccx 会弹出 Windows 的窗口，核对是不是你本人：
 
 - **在终端里：** 执行[下次开工会告诉你的那几种命令](threat-model.zh.md#只有你能定的事)之前，也就是改能花多少、AI 能做什么，
-  改验收和审查、安全、往 GitHub 发什么、开工那几行说不说全（`lead.slim_context`、`hooks.antigravity_start`、`hooks.timeout_s`）
+  改验收和审查、安全、往 GitHub 发什么、开工那几行说不说全（`lead.slim_context`、`hooks.antigravity_start`、`hooks.timeout_s`）、Antigravity 读不读 ccx 的技能（`skills.antigravity`）
   这几类设置，或把活放进受保护的分支。你自己敲的和你终端里的 AI 敲的都一样要核对。
   换谁来做、谁来审（`ccx roles set`、`ccx models use`）只告诉你，不弹窗。
   `ccx setup --advanced` 最后问的「包月用完接不接着扣钱」，回答了也算改能花多少，一样要核对。窗口里先用一句话问要办什么，再写完整的命令和文件夹（太长的省掉开头，命令里写了就不再写一遍）。
