@@ -94,7 +94,7 @@ def test_a_look_ccx_takes_by_itself_and_a_conversation_it_opens_are_not_of_it(ty
     from ccx.commands import memory
     for k, v in {**AGENT, **WAY_IN}.items():
         typed.setenv(k, v)
-    typed.delenv("CCX_UNHEARD", raising=False)
+    typed.delenv("CCX_NO_LATE_REVIEW", raising=False)
     got = []
 
     def start(argv, *a, env=None, **k):

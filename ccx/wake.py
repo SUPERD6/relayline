@@ -159,7 +159,8 @@ def _vendor(who: str | None) -> str:
 
 
 def hears(who: str) -> bool:
-    """Does a notice reach the tool that this one works in? Not one that cannot lead: no hook of its own shows it."""
+    """Does a notice reach the tool that this one works in? Not one that cannot lead: no hook of its own shows it. (An
+    inbox that is there is used all the same: `notify`.)"""
     from .agents import NAMES, get
     return who not in NAMES or get(who).can_lead
 
