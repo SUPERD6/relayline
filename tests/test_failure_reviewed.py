@@ -4,7 +4,7 @@ Real Git and commands in disposable folders, fake agent CLIs."""
 import json
 import subprocess
 
-from ccx import assessment, lang, leadview, needsyou, queuerules
+from ccx import assessment, lang, leadview, needsyou, queuerules, verdicts
 from ccx.delegate import _settled
 from test_not_tested import FILES, FOOTER, OWN, PY, Env as NotTested
 from test_queue_rejected_1224 import RejectEnv
@@ -35,6 +35,8 @@ class TestARun(Env):
                 self.assertIn(f"ccx verify {rec['run_id']} --ok 1", out["needs_lead"])
                 self.j("verify", rec["run_id"], "--ok", "1")
                 self.assertEqual(self.told(self.rec(rec["run_id"]))[:3], ("DONE", "DONE", "done"))
+                # what its piece of a queue becomes when that is written down later (`ccx q resume`)
+                self.assertEqual([verdicts.how_it_ended(r)[0] for r in (rec, self.rec(rec["run_id"]))], ["unverified", "done"])
 
     def test_each_place_says_why(self):
         _, rec = self.go(check=HIDES)
@@ -72,6 +74,7 @@ class TestSeveral(Env):
         a, b = self.batch(("a", HIDES, "side.py"), ("b", OWN, "page.py"), FAKE_WRITE=FOOTER + ";side.py=x = 1")
         self.assertEqual((a["merged_run"], a["ok"], b["ok"], a["kind"]), (b["merged_run"], False, True, "unverified"))
         self.assertIn(SAID, a["hint"])
+        self.assertEqual((a["merged_with"], b["merged_with"]), (["a", "b"], ["a", "b"]))
         self.assertEqual(leadview.receipt_headline(b), "DONE")
         rec = self.rec(a["merged_run"])
         self.assertEqual((assessment.review_status(rec), rec["pieces_failed_anyway"]), ("passed", ["a"]))
@@ -130,12 +133,16 @@ class TestQueue(RejectEnv):
         self.assertEqual((self.items()[a]["status"], self.ready()), ("done", [b]))
 
     def test_gone_on_with_after_it_was_done_the_list_says_what_failed(self):
-        a = self.add("one", check=OWN)
+        a, b = self.add("one", check=OWN), self.add("two", check=OWN)
         self.q("run")
         self.assertEqual(self.items()[a]["status"], "done")
         self.j("resume", self.items()[a]["run"], "--check", HIDES, "go on", env={"FAKE_WRITE": FOOTER + "# more\n"})
         self.assertIn("not verified: its check reports a failed test", self.row(a))
         self.assertIn(f"{a}: done, but not verified: its check reports a failed test", self.q("run")["next"])
+        out = self.accept("--all-ready")
+        self.assertEqual([x["id"] for x in out["accepted"]], [b])
+        left, = out["left_unverified"]
+        self.assertEqual((left["id"], left["why"].split(";")[0]), (a, "its check reports a failed test"))
 
     def test_named_it_is_accepted_and_with_all_that_is_ready_it_is_not(self):
         a, b = self.add("one"), self.add("two", check=OWN)

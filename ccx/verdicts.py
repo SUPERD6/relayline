@@ -73,7 +73,8 @@ def how_it_ended(rec: dict) -> tuple[str, str | None]:
         return "failed", None
     if open_issues(rec):                # found in the work before it, no review since: a person looks, nothing does it again
         return "unverified", None
-    if status == PARTIAL or unverified_write(rec) or said["review"] in ("owed", "mutual") or unseen_before(rec) or failed_anyway(rec):
+    if status == PARTIAL or unverified_write(rec) or said["review"] in ("owed", "mutual") or unseen_before(rec) or (
+            failed_anyway(rec) and said["decision"] != "accepted"):
         return "unverified", None
     return "done", None
 

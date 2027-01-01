@@ -2542,8 +2542,10 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                            "`ccx q ls` names it, read it first")
     if missed:
         out["not_tested"] = missed
-        actions.append(f"{', '.join(missed)}: done, but not verified: " +
-                       "; ".join(dict.fromkeys(wq.why_not_tested(paths(), q["items"][i]) for i in missed)) + ". Look at the change, then " +
+        reasons: dict[str, list] = {}
+        for i in missed:
+            reasons.setdefault(wq.why_not_tested(paths(), q["items"][i]), []).append(i)
+        actions.append("; ".join(f"{', '.join(ids)}: done, but not verified: {why}" for why, ids in reasons.items()) + ". Look at the change, then " +
                        ", ".join(" then ".join(f"`{x}`" for x in wq.how_to_take(q["items"][i])) for i in missed))
     if gone := [r["id"] for r in out["results"] if r.get("refused") == BRANCH]:
         actions.append(f"{', '.join(gone)}: no start without its branch (see `skipped`): put that branch back, or add the piece again with another one and "
