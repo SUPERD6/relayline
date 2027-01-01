@@ -13,6 +13,7 @@ from ccx import delegate, endkept, latereview, ledger, metering, oslock, owed, p
 from ccx import queue as wq
 from ccx.commands import workqueue
 from ccx.config import load_config
+from ccx.stop import DispatchStopped
 from test_late_review import ONE, TWO, Late as _Late
 from test_third_vendor import _path_with_only_python_and_git
 
@@ -273,6 +274,18 @@ class TestTheReview(OnlyReviewLeft):
         self.resume()                                                       # the list goes on
         self.assertEqual(self.j("owed", "--run", rec["run_id"])["reviewed"][0]["review"], "pass")
         self.assertEqual(self.wrote(), 1)
+
+    def test_a_pause_that_comes_just_then_leaves_it_owed_too(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        self.ccx("stats")
+
+        def paused(*a, **k):
+            raise DispatchStopped("paused")
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(latereview, "_review", paused):
+            workqueue._what_was_missing(mock.Mock(stop_request=None, queue_run=None), self.p, self.repo, self.it(), self.runs(), load_config(self.p))
+        self.assertTrue(owed.is_owed(self.runs()[0]))
 
     def test_a_list_that_was_stopped_keeps_its_piece_stopped(self):
         self.steps("codex", WRITES, WRITES)
