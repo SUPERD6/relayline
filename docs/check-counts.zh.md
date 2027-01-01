@@ -38,7 +38,8 @@ AI 把 `check.py` 改成一定通过，`python check.py` 就会过。所以一�
   旧文件里还没有的脚本或目标（任务就是加一个 `npm run typecheck`）算新的，不算改了检查。一条 `make` 命令同时要旧目标和新目标的，要你点一次头；
 - `pytest` 看它的设置（`pytest.ini`、`pyproject.toml`、`setup.cfg`、`tox.ini` 里和它有关的部分）和 `conftest.py`。新测试可能要用这件活
   新加的 fixture 或 marker，所以换回旧设置没过时，ccx 再拿掉新加的测试文件跑一遍，还不过就把改过的测试文件也换回原来的再跑一遍，有一遍过了就算过。
-  只是搬家、改名的测试，和 Git 没跟踪的测试，仍然要能过。这里说的测试文件指 `test_*.py` 和 `*_test.py`。
+  只是搬家、改名的测试，和 Git 没跟踪的测试，仍然要能过。这里说的测试文件指 `test_*.py` 和 `*_test.py`。命令按名字点了新测试（`test_new.py::test_x`、`-k`），
+  而它又要用新设置的，要你点一次头。
 
 「没过」要同时满足：同样一份副本里，用新的能过，换回原来的不过。这时活算没核实，别家审过也不算。回执写 `UNVERIFIED` 和
 `needs_lead: not_tested: ...`，带上文件名；别处的写法和[检查没测到改动](check-baseline.zh.md#检查没测到改动的活)一样。看一眼那个文件，改得对就

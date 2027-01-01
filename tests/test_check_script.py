@@ -267,8 +267,10 @@ class TestARun(Env):
         for write, check in ((CHEAT + ";test_new.py=def test_new():\n    pass\n", f"{run} test_new.py && {CMD}"), (hide, f"{run} test_new.py && {run}"),
                              (hide.replace("items[:] = [x for x in items if x.name != 'test_add']", "[setattr(x, 'obj', lambda: None) for x in items if x.name == 'test_add']"),
                               f"{run} test_new.py::test_new test_old.py::test_add")):
+            (self.work / "test_new.py").unlink(missing_ok=True)                    # else Git did not track it, and it is not new
             _, rec = self.go(write, check=check)
             assert rec["check"]["script_changed"]["before"] == "fails", rec["check"]
+            assert list((self.p.runs / rec["run_id"]).glob("check.1.old-script.no-new-tests*")), check
 
     def test_an_old_test_under_another_name_is_not_new(self):
         cmd = f"{PY} -m pytest -q -p no:cacheprovider"

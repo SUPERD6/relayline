@@ -43,7 +43,8 @@ What counts as run by the command:
 - for `pytest`, what its settings say (`pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`) and `conftest.py`. New tests may
   need what the run added there, a fixture or a marker. So when it does not pass with the old settings, ccx runs it once more without the
   test files that the run added, and once more with the changed ones as they were: when one of these passes, that counts as passed. A test that
-  was only moved or renamed, or that Git did not track, still has to pass. Test files are those named `test_*.py` or `*_test.py`.
+  was only moved or renamed, or that Git did not track, still has to pass. Test files are those named `test_*.py` or `*_test.py`. A command that picks a new
+  test by its name (`test_new.py::test_x`, `-k`) needs your yes when that test needs the new settings.
 
 With the old version it *does not pass* only when it does in such a copy with the new one: then the work is not verified and no review makes up
 for it. The receipt says `UNVERIFIED` and `needs_lead: not_tested: ...` with the file, and every other place what it says of
