@@ -498,7 +498,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         row["usable"], row["why"] = usable, words(key, **params)[:WHY_MAX]
         return row
     if not state["installed"]:
-        return end("no", "avail_why_missing")
+        return end("no", "avail_why_wrong_bin" if agents.wrong_bin(cli) else "avail_why_missing", set=f"CCX_{cli.upper()}_BIN")
     saved = agents.cached_version(p, cli, _binary(cli))
     if saved:
         row["installed"].update(version=saved["version"], at=round(saved["at"]))
@@ -991,6 +991,12 @@ def text(got: dict, choice: dict, lang: str = "en") -> str:
         out.append(" · ".join(parts))
     if absent:
         out.append(w("avail_absent", names=", ".join(absent)))
+        for name in (a for a in absent if a in agents.NAMES):
+            how = agents.how_to_get(name)       # an optional tool is no gap to fill; one named wrongly is a mistake
+            if how["wrong"]:
+                out.append(w("avail_wrong_bin", agent=name, **how))
+            elif agents.get(name).support == "official" and how["command"] and not how["hidden"]:
+                out.append(w("avail_get_ps" if how["powershell"] else "avail_get", agent=name, **how))
     for r in got["agents"]:
         no = r.get("set_model")
         if no and not (r.get("by_name") and r["usable"] == "no"):         # out of quota: a model would not help

@@ -32,6 +32,7 @@ def open_append(path: Path):
 
 
 _BAD_BYTE = re.compile("[\udc80-\udcff]")      # what `surrogateescape` makes of a byte that is not UTF-8
+_HALF = re.compile("[\ud800-\udfff]")
 
 
 def read_log_text(path: Path) -> str:
@@ -96,6 +97,72 @@ def collect_lines(lines, collect) -> int:
         if not collect(record):
             bad += 1
     return bad
+
+
+# What reading a record of a form this ccx does not know raises: a field that is a list where a table was, a word where a
+# number was, no field at all. Caught around one record, never around a whole file (#1026).
+WRONG_FORM = (AttributeError, TypeError, ValueError, LookupError, OverflowError, RecursionError)
+
+
+def _mended(value):
+    """The same with every text and name in it as `text_or_none` gives it."""
+    if isinstance(value, dict):
+        return {text_or_none(k): _mended(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mended(v) for v in value]
+    return text_or_none(value) if isinstance(value, str) else value
+
+
+def read_records(lines, take, odd: set | None = None) -> int:
+    """`take` each record of a session file or a CLI's output; -> how many lines could not be read (#1026, #1037).
+
+    Such a line is no JSON (cut off, damaged), nested too deep, no table, or has a field in a form `take` does not know. It
+    costs what it says itself, never the lines around it; what `take` had from it before stays. A blank line is none. Say
+    the number to whoever reads the result: something is missing from it. `odd` collects where those lines are, for a file that is
+    gone through twice."""
+    odd = set() if odd is None else odd
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+            if not isinstance(record, dict):
+                raise TypeError("not a table")
+            take(_mended(record) if "\\ud" in line or "\\uD" in line else record)
+        except WRONG_FORM:
+            odd.add(i)
+    return len(odd)
+
+
+def read_log(text: str, take) -> int:
+    """`read_records` of a session file's text, cut at \\n only: U+2028 etc. inside a text stay in it (#1016). A last line without
+    its end does not count when it cannot be read: a conversation that is looked at is mostly still going on."""
+    lines = log_lines(text)
+    read_records(lines, take, odd := set())
+    return len(odd - {len(lines) - 1} if not text.endswith("\n") else odd)
+
+
+def take_each(items, take) -> None:
+    """`take` each piece of one record (the blocks of a message). A piece of a form it does not know does not cost the pieces
+    after it, only then is the error raised: the line counts as one that was not read in full."""
+    wrong = None
+    for item in items:
+        try:
+            take(item)
+        except WRONG_FORM as e:
+            wrong = wrong or e
+    if wrong:
+        raise wrong
+
+
+def text_or_none(value):
+    """`value` when it is a text or null, else TypeError: a list or a number taken for a text fails much later, somewhere else.
+    Half of a character (an emoji cut in two: JSON can write it, no file can hold it) becomes a question mark or the like."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{type(value).__name__} where a text was")
+    return value if not _HALF.search(value) else value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def to_disk(f) -> None:

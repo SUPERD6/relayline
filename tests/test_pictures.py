@@ -132,9 +132,12 @@ class TestPictures(AdapterEnv):
         self.assertEqual(out["pictures"], "屏幕 shot.png (its copy is gone), b.gif; sent to claude")
 
     def test_a_program_that_does_not_start_was_sent_nothing(self):
+        bad = self.work.parent / "bin.txt"                # there, so ccx takes it for the program, but nothing that can run
+        bad.write_text("not a program", encoding="utf-8")
         out = json.loads(self.ccx(*READ, "--to", "codex", "--no-fallback", "--image", str(self.png), "look",
-                                  env={"CCX_CODEX_BIN": str(self.work)}).stdout)
+                                  env={"CCX_CODEX_BIN": str(bad)}).stdout)
         self.assertFalse(out["ok"])
+        self.assertTrue(out.get("pictures", "").endswith("; not sent"), out)         # said only when there was a try
         self.assertNotIn("sent to", out.get("pictures", ""))
 
     def test_a_step_begun_anew_has_them(self):

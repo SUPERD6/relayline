@@ -12,7 +12,7 @@ from pathlib import Path
 from test_ccx import Env
 
 from ccx import router, setup
-from ccx.commands.common import human_tail, person_named_to
+from ccx.commands.common import human_tail
 from ccx.assessment import exit_ok
 from ccx.envfail import env_failure
 from ccx.receipt import compact, human_summary, recap
@@ -45,45 +45,63 @@ class TestFirstDelegation(FirstEnv):
         self.assertIn("doing it yourself would be cheaper", r.stderr)
         self.assertEqual(out["tier"], "T1")                    # the cheapest rung, as --force does
 
-    def test_a_lead_call_is_still_refused(self):
-        out = self.j("run", "--from", "claude", "--to", "codex", "--mode", "read", "Summarise README.md in three lines")
-        self.assertFalse(out["delegated"])
-        self.assertIn("do-it-yourself", out["advice"])
+    def test_a_lead_that_names_nobody_is_told_how_to_insist(self):
+        small = ("--mode", "read", "Summarise README.md in three lines")
+        for who in (("--from", "claude"), ("--from", "user"), ()):
+            for more in ((), ("--b", "1"), ("--tier", "T0")):
+                r = self.ccx("run", *who, *more, *small, env=None if who else {"CLAUDECODE": "1"})
+                out = json.loads(r.stdout)
+                self.assertFalse(out["delegated"], (who, more))
+                self.assertIn("do-it-yourself", out["advice"])
+                self.assertIn("--to codex", out["hint"])
+                self.assertIn("--to codex", r.stderr + r.stdout)
         self.assertEqual(self.calls(), [])
-        out = self.j("run", "--to", "codex", "--mode", "read", "Summarise README.md in three lines",
-                     env={"CLAUDECODE": "1"})                  # detected, not named: the same
-        self.assertFalse(out["delegated"])
+        for n, who in enumerate((("--from", "claude"), ()), 1):              # said, and as said it goes out
+            out = self.j("run", *who, "--to", "codex", *small, env=None if who else {"CLAUDECODE": "1"})
+            self.assertEqual((out["tier"], len(self.calls())), ("T1", n))
+            self.assertIn("names who does it", out["route"]["cheaper_self"])
 
-    def test_a_small_task_handed_into_a_listed_project_is_kept_and_says_why(self):
-        # #1662: the same words start outside the catalog, so the refusal says what is different here
+    def test_it_is_not_drawn_to_measure_what_delegating_saves(self):
+        out = self.j("run", "--from", "claude", "--to", "codex", "--b", "1", "--mode", "read", "Summarise README.md in three lines",
+                     env={"CCX_AB_RATE": "1"})
+        self.assertNotIn("delegated", out)
+
+    def test_a_role_names_nobody(self):
+        self.j("roles", "set", "build", "codex:auto:auto")
+        small = ("run", "--role", "build", "--mode", "read", "Summarise README.md in three lines")
+        self.assertIn("--to codex", self.j(*small)["hint"])
+        self.assertNotIn("delegated", self.j(*small, "--to", "codex"))
+
+    def test_a_batch_says_it_too(self):
+        words = "Summarise README.md in three lines"
+        plan = Path(self.tmp.name) / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"id": "a", "brief": words, "mode": "read"}, {"id": "b", "brief": words, "mode": "read", "to": "codex"}]}))
+        r = self.ccx("batch", str(plan))
+        self.assertIn('\\"to\\": \\"codex\\"', r.stdout, r.stderr)
+        self.assertIn("ccx: b: small enough", r.stderr)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_small_task_handed_into_a_listed_project_goes_to_who_is_named(self):
         root = Path(self.tmp.name) / "ws"
         (root / "alpha" / ".git").mkdir(parents=True)
         self.ccx("config", "set", "projects.roots", str(root))
         self.j("projects", "scan")
-        small = ("run", "--from", "user", "--to", "codex", "--mode", "read", "Summarise README.md in three lines")
-        for more in (("--project", "alpha"), ("--autonomy", "L1"), ("--project", "alpha", "--b", "1"),
-                     ("--project", "alpha", "--tier", "T0")):
-            out = self.j(*small, *more)                       # by its words, or by a difficulty that was given
-            self.assertIn("too small" if "--b" in more else "costs more than the task", out["advice"])
-            self.assertFalse(out["delegated"], more)
-            self.assertIn("counts as a manager's", out["advice"])
-            self.assertIn("--force", out["hint"])
-        lead = self.j(*(x if x != "user" else "claude" for x in small), "--project", "alpha")
-        self.assertNotIn("manager", lead["advice"])           # a lead is refused either way: nothing to explain
-        self.assertEqual(self.calls(), [])
-        self.assertNotIn("delegated", self.j(*small, "--project", "alpha", "--force"))
-        self.assertEqual(len(self.calls()), 1)
-        edit = [x if x != "read" else "write" for x in small]                 # --force is no yes to edits
-        self.assertIn("wait for the person", self.j(*edit, "--project", "alpha", "--force")["why"])
-        self.assertEqual(len(self.calls()), 1)
-        self.assertNotIn("delegated", self.j(*small, "--cwd", str(root / "alpha")))      # a plain call there starts
-        self.assertEqual(len(self.calls()), 2)
-        for n, more in enumerate((("--tier", "T1"), ("--model", "gpt-6-luna")), 3):      # and so does a named choice
-            self.assertNotIn("delegated", self.j(*small, "--project", "alpha", *more), more)
+        words = ("--mode", "read", "Summarise README.md in three lines")
+        for n, (who, more) in enumerate(((("user",), ("--project", "alpha")), (("user",), ("--autonomy", "L1")), (("claude",), ("--project", "alpha")),
+                                         (("claude",), ("--project", "alpha", "--b", "1")), (("user",), ("--project", "alpha", "--tier", "T0"))), 1):
+            out = self.j("run", "--from", *who, "--to", "codex", *words, *more)       # by its words, or by a difficulty that was given
+            self.assertNotIn("delegated", out, more)
             self.assertEqual(len(self.calls()), n)
+        unnamed = self.j("run", "--from", "claude", *words, "--project", "alpha")
+        self.assertFalse(unnamed["delegated"])
+        self.assertIn("--to codex", unnamed["hint"])
+        edit = ("run", "--from", "user", "--to", "codex", "--mode", "write", words[-1], "--project", "alpha")
+        for more in ((), ("--force",)):                                       # neither a name nor --force is a yes to edits
+            self.assertIn("wait for the person", self.j(*edit, *more)["why"])
+        self.assertEqual(len(self.calls()), 5)
 
-    def test_the_cheaper_self_note_needs_a_person_and_a_very_small_task(self):
-        # #741: README promises the stderr note only for a person at a terminal with a task that scores T0
+    def test_the_cheaper_self_note_needs_a_name_and_a_very_small_task(self):
+        # #741: README promises the stderr note only for a task that scores T0
         big = "Refactor the auth module across src/ to use the new token store, update all callers and add tests"
         r = self.ccx("run", "--to", "codex", "--mode", "read", "--dry-run", big)       # a person, but not a small task
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -94,15 +112,9 @@ class TestFirstDelegation(FirstEnv):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("cheaper", r.stderr)
         r = self.ccx("run", "--to", "codex", "--mode", "read", "--dry-run", "Summarise README.md in three lines",
-                     env={"CLAUDECODE": "1"})                  # a lead's call, small: refused on stdout, silent on stderr
-        self.assertEqual(r.stderr.strip(), "")
-        self.assertFalse(json.loads(r.stdout)["delegated"])
-
-    def test_who_counts_as_a_person(self):
-        self.assertTrue(person_named_to("user", "codex"))
-        self.assertFalse(person_named_to("user", "auto"))
-        self.assertFalse(person_named_to("claude", "codex"))
-        self.assertFalse(person_named_to("user", "codex", force=True))     # --force already delegates
+                     env={"CLAUDECODE": "1"})                  # a lead's call, small, somebody named
+        self.assertIn("doing it yourself would be cheaper", r.stderr)
+        self.assertEqual(json.loads(r.stdout)["rungs"][0], "codex:gpt-6-luna:low")
 
     def test_effort_without_a_model_says_it_is_not_used(self):
         # 2026-10-31 walkthrough: --effort medium alone kept the route's luna/low, silently

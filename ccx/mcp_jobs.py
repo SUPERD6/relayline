@@ -208,6 +208,12 @@ def _not_started(why) -> dict:
     return _kept({"state": "not started", "why": _cut(why, 300)})
 
 
+def _insist(out: dict) -> str | None:
+    """How a task that was turned back as too small is given out all the same (common.NAME_WHO)."""
+    return ("do it yourself; if the person wants it given out all the same, send it again with `to`: the AI they want"
+            if (out.get("route") or {}).get("insist") else None)
+
+
 def _held(why: str) -> dict:
     if firstchange.about(why):
         return {"state": "needs the person", "why": _cut(why, 2000), "decide": "may AIs change files in this project from now on?",
@@ -1020,7 +1026,7 @@ class Jobs:
                         + (f' --project {typed_folder(own["project"], "PROJECT")}' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
         hint = re.sub(r"(^|[;,]\s*)(or )?(add )?--force\b.*", "", str(out.get("next") or out.get("hint") or ""))     # not offered here
-        return _kept({"next": _cut(hint, 200)} | _not_started(why))
+        return _kept({"next": _insist(out) or _cut(hint, 200)} | _not_started(why))
 
     def _started(self, rid: str, mode: str, why: str, alone: bool | None = None) -> dict:
         rec, until = {}, time.time() + 4
@@ -1038,7 +1044,7 @@ class Jobs:
             look = _to_look_at(rec)
             if "next" in look:
                 return look | {"id": rid, "state": "needs the person"}
-            said = _not_started(rec.get("error") or (rec.get("result") or {}).get("summary")) | look
+            said = _not_started(rec.get("error") or (rec.get("result") or {}).get("summary")) | look | _kept({"next": _insist(rec)})
             return said | ({"id": rid} if said["state"] == "needs the person" else {})
         return _kept({"id": rid, "state": "running", "by": rec.get("first_rung"), "why": self._reason(rec.get("rung_why")),
                       "mode": mode, "mode_why": why, "reviewer": rec.get("reviewer"),
@@ -1322,11 +1328,8 @@ class Jobs:
         self._sweep()
         began = swept = time.monotonic()
         until = began + min(a.get("wait", 0), self.wait_limit)
-        while row := self._waits(a["id"]):                 # briefly: the caller has something to tell the person
-            out = self._still_waiting(row)
-            if (out["state"] != "needs the person" or time.monotonic() >= min(until, began + SHORT_WAIT) or self.closing.is_set()
-                    or cancel.wait(min(2.0, max(0.0, until - time.monotonic())))):
-                return out
+        if row := self._waits(a["id"]):                    # at once, `wait` or not: the caller has something to tell the person
+            return self._still_waiting(row)
         try:
             rec, running = self._record(a["id"])
         except Unreadable:

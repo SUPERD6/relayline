@@ -54,7 +54,14 @@ workflow `.github/workflows/walkthrough.yml` 在 ubuntu 和 macOS、Python 3.11 
 
 ## 安装
 
-需要 Python 3.11+（只用标准库），并且 `codex` 和 `claude` 两个 CLI 都已登录；`dsh`（DeepSeek Harness）可选；`gemini` 可选，且只能当子智能体（适配器按它的文档写的，没真跑过）。
+需要 Python 3.11+（只用标准库），以及已登录的 `codex` 或 `claude`。先有一个就能开始；要别家的 AI 来审、要在一家额度用完时换一家接着做，两个都要有。`dsh`（DeepSeek Harness）可选；`gemini` 可选，且只能当子智能体（适配器按它的文档写的，没真跑过）。
+
+缺哪一个，`ccx setup`、`ccx doctor` 和 `ccx agents --now` 都会写出怎么装。ccx 只把命令列出来，从不替你装别家的工具。命令照抄各家官方页面（2026-12-31 看的）：
+
+| 工具 | Linux、macOS | Windows PowerShell |
+|---|---|---|
+| Claude Code（[官方页](https://code.claude.com/docs/en/setup)） | `curl -fsSL https://claude.ai/install.sh \| bash` | `irm https://claude.ai/install.ps1 \| iex` |
+| Codex（[官方页](https://github.com/openai/codex)） | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | `powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 \| iex"` |
 
 **不克隆仓库**（技能和配置都打在包里）：
 
@@ -96,7 +103,23 @@ python3 -m venv ~/.relayline
 python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scripts\python.exe" -m pip install relayline
 ```
 
-然后从这个环境的 `bin`（Windows 上是 `Scripts`）文件夹运行 `ccx`，或者只把 `ccx` 一个文件链接到 PATH 里的某个文件夹
+不用 pipx、也不用管 PATH，在 Windows PowerShell（5.1 起）里一行装好并开始：
+
+```powershell
+python -m pip install --user relayline; if ($?) { python -m ccx setup }
+```
+
+`python -m ccx` 就是 `ccx`，本页的命令都能这样写，不需要 PATH 里有它。
+
+**明明装了，却提示找不到 `ccx`（或 `claude`、`codex`、`gemini`）。** 是这个终端还不知道它在哪个文件夹。
+
+1. 先开一个新终端：安装时就开着的终端，用的还是旧的 PATH。
+2. PowerShell 里运行 `Get-Command ccx`（cmd 里是 `where.exe ccx`），看找到的是哪一个。用 pipx 装的却什么都没有：运行 `pipx ensurepath`，再开一个新终端。
+   在这之前可以用 `python -m ccx`（用 pip 装的），或在本仓库的检出里用 `python ccx.py`。
+3. ccx 找不到 `claude`、`codex` 或 `gemini` 时（用 `Get-Command gemini` 这样查它在哪），直接告诉它程序在哪，对这个终端有效：`$env:CCX_CLAUDE_BIN = "C:\完整路径\claude.exe"`（另两个用 `CCX_CODEX_BIN`、`CCX_GEMINI_BIN`）。填 `.exe` 或 `.cmd` 文件，别填 PowerShell 可能先列出来的 `.ps1`。
+   变量指的地方没有程序，就按没装算，`ccx setup` 会说出来。
+
+用上面单独的虚拟环境装的，从这个环境的 `bin`（Windows 上是 `Scripts`）文件夹运行 `ccx`，或者只把 `ccx` 一个文件链接到 PATH 里的某个文件夹
 （把整个文件夹加进 PATH，会让它的 `python`、`pip` 排到前面）。Linux 和 macOS 上：
 
 ```bash
@@ -395,7 +418,7 @@ ccx projects | projects show <名字>        # 列出项目 / 看一个：路径
 ccx where "改一下那个桌宠"               # 一句话说的是哪个项目：只有一个明显的才直接给，否则列候选和理由
                                          # 关联工作树归到主仓库；同一远端的两份克隆仍是两个，标 `same_repo_as`；已删除的目录不再推荐
 ccx run --project "桌宠" "简报"          # 派进那个项目（先读它的规则；有审批规则先原样列出，看过再加 --rules-ok）
-                                         # 算总管派活：太小的活退回自己做，人写明了 --to 也一样（还写了 --model、--provider 或 T0 以上的 --tier 的除外）
+                                         # 很小的活，用 --to 写明给谁就照派；不写就退回自己做
                                          # --force 跳过「太小」这一关和别的选谁做的建议，自主档位照旧（L1 改文件前要 --approved，L0 只出方案）
 ccx autonomy --project desk-pet         # 总管不用问能做多少：L0 / L1（默认）/ L2
 ccx sync [--apply] [--only skills,memory,hooks,mcp,command]

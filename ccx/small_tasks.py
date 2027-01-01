@@ -29,6 +29,6 @@ def run_advice(p, cfg: dict, a, text: str, caller: str, small_self) -> dict | No
     small_self(p, local, route, args, 0, delegates=True)
     if not (route.get("small_self") or {}).get("applied"):
         return None
-    route["advice"] = "do-it-yourself: small task; the lead should implement and check it itself"
+    route["advice"] = "do-it-yourself: small task; the lead should implement and check it itself (routing.small_self_run is on)"
     return {"state": "small_self", "delegated": False, "small_self": route["small_self"],
             "advice": route["advice"], "hint": "do it yourself, or add --force to delegate anyway"}

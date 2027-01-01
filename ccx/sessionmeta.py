@@ -1,14 +1,19 @@
 """Bounded process-local cache of Codex discovery headers, invalidated by stat."""
 from __future__ import annotations
 
-import json
 from functools import lru_cache
+
+from .config import loads_deep_safe
 
 
 @lru_cache(maxsize=256)
 def _header(path, stamp):
     with path.open(encoding="utf-8", errors="replace") as fh:
-        return (json.loads(fh.readline()) or {}).get("payload") or {}
+        first = loads_deep_safe(fh.readline())
+    meta = first.get("payload") if isinstance(first, dict) else None
+    if not isinstance(meta, (dict, type(None))) or not isinstance(first, (dict, type(None))):
+        raise ValueError("no header of a session")         # as for a line that is no JSON: this file is passed over (#1026)
+    return meta or {}
 
 
 def header(path):

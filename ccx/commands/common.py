@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from .. import beside, daymoney, learn, ledger, pictures, quota, router
-from ..agents import auto_routed, reads_lead
+from ..agents import reads_lead
 from ..config import warn_once
 from ..tiermodels import tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
@@ -308,6 +308,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     tradeoff = spec.get("tradeoff") or cfg["defaults"].get("tradeoff", "save")
     policy_tier = spec.get("tradeoff") or picked_tier(cfg) or tradeoff
     route = {"tradeoff": tradeoff}
+    named = to != "auto" and (not spec.get("role") or "--to" in (spec.get("explicit") or ()))      # a role names nobody
     if pool_note:
         route["auto_note"] = pool_note
     from ..self_first import decision
@@ -315,7 +316,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if gate is not None:
         route["self_first"] = gate
         if gate["applied"]:
-            route["advice"] = "do-it-yourself: " + gate["why"]
+            route.update(advice="do-it-yourself: " + gate["why"], insist=NAME_WHO)
             return None, route
     if spec.get("no_ab"):                     # kept in the ledger: ledger.is_eval leaves such runs out
         route["no_ab"] = True
@@ -369,7 +370,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     agents = None
     named_tier = None
     if "b" in route and spec.get("tier", "auto") == "auto":
-        agents = ((auto_agents(cfg, installed_agents()) or list(auto_routed()))
+        agents = ((auto_agents(cfg, installed_agents()) or list(pool))
                   + cash_ready(p, cfg, spec.get("quota") or {})
                   if to == "auto" else [to])
         if to == "auto":
@@ -437,21 +438,20 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         for key in ("stale", "not_considered"):
             if pk.get(key):
                 route[key] = pk[key]
-        if pk.get("advice") and not spec.get("force") and (spec.get("person_to") or spec.get("goes_on")) \
-                and pk["advice"].startswith("do-it-yourself"):
-            if spec.get("person_to"):
-                route["cheaper_self"] = PERSON_TO_NOTE
+        too_small = bool(pk.get("advice")) and pk["advice"].startswith("do-it-yourself")
+        if too_small and not spec.get("force") and (named or spec.get("goes_on")):
+            if not spec.get("goes_on"):
+                route["cheaper_self"] = NAMED_TO_NOTE
         elif pk.get("advice") and not spec.get("force"):
-            route["advice"] = pk["advice"]
-            if pk["advice"].startswith("do-it-yourself") and spec.get("managed_to"):
-                route["advice"] += f"; {MANAGED_TO_NOTE}"
+            route.update(advice=pk["advice"], **({"insist": NAME_WHO} if too_small else {}))
             return None, route
         from .. import trial
         rate = float(os.environ.get("CCX_AB_RATE") or cfg["defaults"].get("ab_self_rate", 0) or 0)
         # only the run of a proposal the person's picked tier pre-authorised skips the random A/B self-run and the
         # trial (the tier decided who does it). A plain --tradeoff (project-manager passes --tradeoff save) is a
         # model pick and keeps A/B and the H11 trial exactly as before
-        explicit = bool(spec.get("tier_preauth") or spec.get("goes_on"))         # nor does a job that is under way
+        # nor does a job that is under way, nor a small one that goes out only because it names who does it
+        explicit = bool(spec.get("tier_preauth") or spec.get("goes_on") or route.get("cheaper_self"))
         tr = (trial.active(p) if reads_lead(caller) and not spec.get("force") and not spec.get("no_ab")
               and not explicit else None)
         if tr:                                # H11: a formal comparison is running: balanced halves
@@ -479,12 +479,10 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if why:
         route["why"] = why
     if tier == "T0" and not spec.get("force") and not spec.get("goes_on"):
-        if spec.get("person_to"):
-            route["cheaper_self"] = PERSON_TO_NOTE
+        if named:
+            route["cheaper_self"] = NAMED_TO_NOTE
         else:
-            route["advice"] = "do-it-yourself: delegating costs more than the task"
-            if spec.get("managed_to"):
-                route["advice"] += f"; {MANAGED_TO_NOTE}"
+            route.update(advice="do-it-yourself: delegating costs more than the task", insist=NAME_WHO)
             return None, route
     if tier == "T0":
         tier = "T1"
@@ -552,18 +550,10 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
     return tier, f"{base}: {want}, but {why}, so the nearest tier with a usable model, {tier}"
 
 
-PERSON_TO_NOTE = ("small enough that doing it yourself would be cheaper; delegated anyway because you named --to "
-                  "(a lead's call without --force is still refused)")
-MANAGED_TO_NOTE = ("naming the AI does not change that here: work handed into a listed project (--project) or with "
-                   "--autonomy counts as a manager's, and a manager keeps a task this small, as a lead does")
-
-
-def person_named_to(caller: str, to: str | None, force: bool = False) -> bool:
-    """Did a person at a plain terminal (no lead tool detected, or --from user) name the sub-agent themselves? Then a
-    too-small task is still delegated, with one line saying it would be cheaper to do it yourself: the README's first
-    command was refused as do-it-yourself in the 2026-10-29 new-user walkthrough. A lead's call keeps the refusal (the
-    agent-delegate skill relies on it)."""
-    return caller == "user" and bool(to) and to != "auto" and not force
+# A task this small is turned back only while nobody was named for it. Naming the AI is the choice, whoever types or passes
+# it on: a person, a leading AI, a program over MCP, into a listed project or not.
+NAMED_TO_NOTE = "small enough that doing it yourself would be cheaper; delegated anyway because it names who does it"
+NAME_WHO = "to"             # route["insist"]: what to name to have it given out all the same
 
 
 def tier_policy(p, cfg: dict, spec: dict, tradeoff) -> dict | None:

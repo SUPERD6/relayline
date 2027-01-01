@@ -221,11 +221,16 @@ def _known(only: list[str] | None) -> list[str]:
     return only or list(known)
 
 
+def _not_here(agent: str) -> str:
+    """Why its own command cannot be run. A mistyped CCX_<NAME>_BIN is named: the tool may well be installed (#1586)."""
+    return f"not found ({agents.get_it(agent)})" if agents.wrong_bin(agent) else "not installed"
+
+
 def chosen(only: list[str] | None) -> list[str]:
     known = _known(only)
     if only:
         if gone := [n for n in only if not agents.find_bin(n)]:
-            raise Refused(f"not installed here: {', '.join(gone)}")
+            raise Refused("; ".join(f"{n} is {_not_here(n)}" for n in gone))
         return only
     return [n for n in known if agents.find_bin(n)]
 
@@ -235,9 +240,12 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
     """Connect. Without `apply` it only says what would change."""
     _fit(p, project, max_usd)
     names = chosen(only)
+    wrong = [f"{agents.get(n).display()} is {_not_here(n)}" for n in clients() if not only and agents.wrong_bin(n)]
     if not names:
-        raise Refused(f"none of the AI tools ccx can connect is installed here ({', '.join(clients())})")
+        raise Refused(f"none of the AI tools ccx can connect is installed here ({', '.join(clients())})"
+                      + "".join(f"; {x}" for x in wrong))
     room, plan = room_of(project), Changes(apply=apply)
+    plan.warnings += [f"{x}; nothing was changed there" for x in wrong]
     lost = _lost(p, project)
     if apply:                                            # also when the entries are right already: this file may be gone
         _room(p, project, list(clients()))
@@ -336,7 +344,7 @@ def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, app
                 continue
             where = f" for {e.folder}" if e.folder else ""
             if not agents.find_bin(agent):
-                plan.warnings.append(f"{label} is not installed, so its own command cannot remove the MCP server {e.name}"
+                plan.warnings.append(f"{label} is {_not_here(agent)}, so its own command cannot remove the MCP server {e.name}"
                                      f"{where}; it stays in {client.file()}")
             elif e.folder and not e.folder.is_dir():
                 plan.notes.append(f"{label}: the folder {e.folder} is not there, so its command cannot remove the MCP server "
@@ -428,7 +436,7 @@ def status(p: Paths, project: Path, only: list[str] | None = None, *, written: s
             continue
         more = f" ({others} other project{'s' if others > 1 else ''} connected)" if others else ""
         if not e:
-            lines.append(f"{label}: not connected{'' if agents.find_bin(agent) else ' (not installed)'}{more}"
+            lines.append(f"{label}: not connected{'' if agents.find_bin(agent) else ', ' + _not_here(agent)}{more}"
                          + (f". Its command said it was added, and it is not in {clients()[agent].file()}" if agent in written else ""))
             fine = fine and agent not in written
             continue
