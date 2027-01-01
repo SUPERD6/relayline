@@ -149,7 +149,8 @@ def _why(row, item, rec):
         kind = "cut" if row.get("owner_alive") is False else "silent"
     elif kind in ("", "ok") and as_dict(rec.get("namecheck")).get("hits"):
         kind = "names"
-    said, own = result.get("summary"), item.get("summary")          # the queue keeps the agent's words, or why it did not start
+    # The queue keeps the agent's words, or why it did not start; while it is at work again, those of the time before.
+    said, own = result.get("summary"), item.get("summary") if row["status"] != "stale" else None
     return (hit.get("said") or (why if why not in CODES else "") or (own if own and _short(own) != _short(said or "") else "")
             or rec.get("error") or (said if result.get("status") != "done" else None) or ENDED.get(kind) or CODES.get(why))
 

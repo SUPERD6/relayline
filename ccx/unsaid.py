@@ -28,12 +28,15 @@ def left_unsaid(p, record: dict, snap: dict | None) -> list[str]:
         cwd = str(record.get("cwd") or top)
         files, named, idle = unnamed(snap, cwd, sorted(said))
         files = [f for f in files if not any(f"/{made}" in f"/{f}" for made in LEFT_OUT)]
-        around = {key(at, x) for x in idle for at in (cwd, top)} - {key(top, ".")}
+        around = {key(at, x) for x in idle for at in (cwd, top)} - {key(top, "."), key(cwd, ".")}
         files = [f for f in files if not any(_holds(x, k) or _holds(k, x) for k in [key(top, f)] for x in around)]
         idle = [x for x in idle if not _is_here(x, cwd, top)]
         files = _unclaimed(files, {_norm(x) for x in idle})     # a name given from another folder
         gone = [f for f in files if not os.path.lexists(os.path.join(top, f))]
-        moved = _renamed(snap, gone, named) if gone and named else set()
+        try:
+            moved = _renamed(snap, gone, named) if gone and named else set()
+        except (OSError, ValueError):       # a file that is held: both names then
+            moved = set()
         return [f for f in files if f not in moved]
     except Exception:  # noqa: BLE001 — a missing git never fails the run
         return []

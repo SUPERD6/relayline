@@ -551,6 +551,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             out["changed_not_said"] = [unsaid[x] for x in _piece_files(t, list(unsaid), [x for x in tasks if x is not t])]
             if not out["changed_not_said"]:
                 del out["changed_not_said"]
+                out.pop("changed_not_said_more", None)
         if files is None:
             out["files_note"] = "this piece declared no paths: these are the whole merged run's files"
         out.pop("check", None)

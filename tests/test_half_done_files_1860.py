@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from ccx import beside, leadview, receipt
+from ccx import beside, leadview, receipt, unsaid
 from ccx.config import Paths
 from ccx.timeouts import FILES, before_takeover, not_said
 from ccx.unsaid import left_unsaid
@@ -130,7 +130,7 @@ def test_a_file_that_is_here_and_did_not_change_stands_for_no_other(snap, tmp_pa
     assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["b.py"]
 
 
-def test_a_renamed_file_is_told_by_its_new_name(tmp_path):
+def test_a_renamed_file_is_told_by_its_new_name(tmp_path, monkeypatch):
     git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)  # noqa: E731
     git("init", "-q")
     for name in ("old.py", "gone.py"):
@@ -146,6 +146,8 @@ def test_a_renamed_file_is_told_by_its_new_name(tmp_path):
     (tmp_path / "new.py").write_text((tmp_path / "new.py").read_text(encoding="utf-8") + "one more\n", encoding="utf-8")
     assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py"]                  # and edited a little
     (tmp_path / "new.py").write_text("another text\n", encoding="utf-8")
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py", "old.py"]
+    monkeypatch.setattr(unsaid, "_text_now", lambda path: open(tmp_path / "no-such", "rb"))           # a file that cannot be opened
     assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py", "old.py"]
 
 
@@ -166,6 +168,11 @@ def test_a_folder_moved_whole_is_told_by_its_new_names(tmp_path):
     before = {f for f in (tmp_path / ".git" / "objects").rglob("*")}
     left_unsaid(Paths(tmp_path / "hub"), {**rec, "result": {"files_changed": ["new/m1.py"]}}, snap)
     assert {f for f in (tmp_path / ".git" / "objects").rglob("*")} == before
+
+
+def test_the_folder_of_the_run_named_as_a_dot(snap, tmp_path_factory):
+    rec = {"result": {"files_changed": ["."]}, "attempts": TWO[:1], "cwd": os.path.join(snap["repo"], "sub")}
+    assert left_unsaid(Paths(tmp_path_factory.mktemp("hub")), rec, snap) == BOTH
 
 
 @pytest.mark.parametrize("said, left", [(["sub/"], ["b.py"]), (["sub"], ["b.py"]), (["."], BOTH), (["b.py/inner.c", "su"], BOTH[1:])])

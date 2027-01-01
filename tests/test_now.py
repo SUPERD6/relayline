@@ -105,6 +105,9 @@ def test_a_run_without_a_record_yet_has_nothing_to_say():
     going = {"state": "running"}
     assert card._why({**_row("run", "stale"), "owner_alive": False}, {}, going).endswith("it was cut off")
     assert card._why(_row("run", "stale"), {}, going).endswith("it may be stuck")
+    again = {"status": "doing", "summary": "all done"}                       # the words of the time before
+    assert card._why({**_row("queue", "stale"), "owner_alive": False}, again, going).endswith("it was cut off")
+    assert "no run of it" in card._why(_row("queue", "stale"), again, {})
     assert not card._why(_row(), {}, {})
 
 
