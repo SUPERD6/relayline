@@ -254,7 +254,7 @@ FAILURES = [
     ("npx turbo run test", "web:test:       Tests  1 failed (1)\n"), ("pnpm -r test", "packages/a test: Ran 3 tests in 0.1s\npackages/a test: \npackages/a test: FAILED (errors=1)\n"),
     ("npx mocha", "  1 passing (2ms)\n  1 failing\n"), ("npx jasmine", "2 specs, 1 failure\n"), ("npx ava", "  1 test failed\n"),
     ("npx playwright test", "  1 failed\n    [chromium] \u203a a.spec.ts:3:1\n  2 passed (1.2s)\n"),
-    ("node --test", "# pass 1\n# fail 1\n"), ("node a.test.js", "ok 1 - x\nnot ok 2 - y\n"), ("bun test", "\n 1 pass\n 1 fail\n"),
+    ("node --test", "# pass 1\n# fail 1\n"), ("node --test", "\u2139 pass 1\n\u2139 fail 0\n\u2139 cancelled 1\n"), ("node a.test.js", "ok 1 - x\nnot ok 2 - y\n"), ("bun test", "\n 1 pass\n 1 fail\n"),
     ("cargo test", "test result: FAILED. 1 passed; 1 failed; 0 ignored\n"), ("go test ./...", "--- FAIL: TestX (0.00s)\nFAIL\tex/a\t0.002s\nok  \tex/b\t0.1s\n"),
     ("go test ./...", "FAIL\tex/a [build failed]\nok  \tex/b\t0.1s\n"), ("go test -json ./a", '{"Time":"x","Action":"fail","Package":"ex/a","Test":"TestA","Elapsed":0}\n'),
     ("mvn test", "[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0\n"), ("gradle test", "ATest > a() FAILED\n"), ("gradle test", "12 tests completed, 1 failed\n"),
@@ -272,7 +272,7 @@ FAILURES = [
     ("flutter test", "00:01 +2 -1: Some tests failed.\n"), ("sbt test", "[info] Tests: succeeded 2, failed 1, canceled 0\n"), ("sbt test", "[error] Failed: Total 3, Failed 1, Errors 0, Passed 2\n"),
     ("bazel test //...", "//a:b_test                    FAILED in 0.3s\n"), ("bazel test //...", "//a:x_test   FAILED TO BUILD\n//c:y_test   PASSED in 0.3s\n"),
     ("bazel test //...", "//a:x_test   TIMEOUT in 60.0s\n//c:y_test   PASSED in 0.3s\n"), ("go test ./...", "ok  \tex/b\t0.1s\nok  \tex/c\t0.1s\nFAIL\n"),
-    ("gradle test", "ATest > Nested > a() FAILED\nATest > b() PASSED\n"), ("gotestsum", "DONE 3 tests, 1 error in 0.5s\n"),
+    ("bazel test //...", "Executed 2 out of 2 tests: 1 test passes and 1 fails locally.\n"), ("gradle test", "ATest > Nested > a() FAILED\nATest > b() PASSED\n"), ("gotestsum", "DONE 3 tests, 1 error in 0.5s\n"),
     ("cargo nextest run", "     Summary [   0.01s] 3 tests run: 2 passed, 1 timed out, 0 skipped\n"),
     ("cargo nextest run", "     Summary [   0.01s] 3 tests run: 2 passed, 1 exec failed, 0 skipped\n"),
     ("sbt test", "[info] Tests: succeeded 2, failed 0, canceled 0\n[info] *** 1 SUITE ABORTED ***\n"),
@@ -305,6 +305,6 @@ def test_a_report_says_that_a_test_failed(text):
     None, "", "Error: Cannot find module '../client'", "3 passed in 0.1s", "# fail 0", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0", "0 failing",
     "python: can't open file 'verify.py'", "1 failed login", "3 examples, 0 failures", "Failed: 0, Passed: 3,", "not ok 1 - x # TODO later",
     "test cases: 2 | 1 passed | 1 failed as expected", "DONE 3 tests in 0.5s", "//a:b_test   FLAKY, failed in 1 out of 2 in 0.3s",
-    "[info] *** 1 test pending ***", "status: FAIL"])
+    "[info] *** 1 test pending ***", "# cancelled 0", "Executed 2 out of 2 tests: 2 tests pass.", "status: FAIL"])
 def test_no_report_says_that_one_failed(text):
     assert not testsran.one_failed(text)

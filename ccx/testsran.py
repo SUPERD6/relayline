@@ -212,7 +212,7 @@ _FAILED = re.compile(_BY + r"(?P<said>" + "|".join((
     r" *Tests:? +(?:\d+ [a-z]+(?:, | \| ))*[1-9]\d* failed\b", r" *[1-9]\d* failing$",           # jest, vitest; mocha
     r" *Test (?:Suites|Files):? +(?:\d+ [a-z]+(?:, | \| ))*[1-9]\d* failed\b", r" *Errors +[1-9]\d* errors?$",  # a file that did not load
     r" *--- FAIL: ", r"(?<![^\n])FAIL$", r"test result: FAILED\.", r"not ok \d+\b(?![^\n]*# *(?i:skip|todo))",         # go (its last line too), cargo, TAP
-    r"(?:#|\u2139) fail +[1-9]", r"(?:\d+ (?:examples?|specs?|(?:doc)?tests?|propert(?:y|ies)), )+[1-9]\d* failures?\b",   # node; rspec, jasmine, bats, mix
+    r"(?:#|\u2139) (?:fail|cancelled) +[1-9]", r"(?:\d+ (?:examples?|specs?|(?:doc)?tests?|propert(?:y|ies)), )+[1-9]\d* failures?\b",   # node; rspec, jasmine, bats, mix
     r"\d+ examples?, \d+ failures?,[^\n]* [1-9]\d* errors? occurred",                            # rspec
     r"(?:\[ERROR\] +)?Tests run: \d+, Failures: (?:[1-9]|0, Errors: [1-9])", r"[1-9]\d* tests? completed, [1-9]\d* failed\b",   # maven, gradle
     r"[^\n>]+(?: > [^\n>]+)+ FAILED$",                                                                # gradle, when told to say so
@@ -226,7 +226,7 @@ _FAILED = re.compile(_BY + r"(?P<said>" + "|".join((
     r"\t? *Executed \d+ tests?, with (?:\d+ tests? skipped and )?[1-9]\d* failures?\b", r"[^\w\n]*Test run with \d+ tests? [^\n]*\bfailed\b",   # swift
     r"\d\d:\d\d \+\d+(?: ~\d+)? -[1-9]\d*: ",                                                   # dart, flutter
     r"\[info\] Tests: succeeded \d+, failed [1-9]", r"\[error\] (?:Failed|Error): Total \d+, ", r"\[\w+\] \*\*\* [1-9]\d* \w+ (?:FAILED|ABORTED) \*\*\*",            # sbt
-    r"[^\n]*\bExecuted \d+ of \d+ \([1-9]\d* FAILED\)", r"//\S+ +(?:FAILED (?:in|TO BUILD)|TIMEOUT in)\b",                     # karma, bazel
+    r"[^\n]*\bExecuted \d+ of \d+ \([1-9]\d* FAILED\)", r"//\S+ +(?:FAILED (?:in|TO BUILD)|TIMEOUT in)\b", r"Executed \d+ out of \d+ tests?: [^\n]*\b[1-9]\d* fails?\b",                     # karma, bazel
     r"[1-9]\d* failures, \d+ errors\.", r"0 failures, [1-9]\d* errors\.",                          # lein
     r"(?P<some>\d+) of (?!(?P=some) )\d+ test suites? \(", r"\d+ passed; \d+ skipped; [1-9]\d* failed\.",         # cabal, zig
     r"(?:\[doctest\] )?test cases: +\d+ \|(?: +\d+ passed \|)? +[1-9]\d* failed\b(?! as expected)",  # doctest, Catch2

@@ -27,6 +27,7 @@ Two things stay as they were. An automatic merge still wants a check that counts
   independent review that passed the whole change is enough.
 - When the check that `ccx q accept` runs after the merge reports a failed test, and the check of the run itself did not, nobody
   has seen that failure yet: an earlier review or naming the piece is not enough. Look, then `ccx verify <run> --ok 1`.
+  A yes that you gave before the merge still lets it in, with "joint check does not count" in the note: read that line.
 - A piece of a queue that is `unverified`, on a branch: `ccx q accept <id>` alone is enough, as naming it says that you looked. This
   holds without `--check`; a check that you give there has to count, and so has the check of a piece that was done before, and
   of all that `--all-ready` lands.

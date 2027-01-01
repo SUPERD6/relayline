@@ -1201,8 +1201,9 @@ def _no_answer(p, it: dict, chk: dict | None, named: bool = False) -> str | None
         return None
     run_id = wq.run_that_counts(it)
     rec = _rec(p, run_id)
-    source = rec and evidence_source({**wholejob.whole(p, rec), "check": chk})
-    new = chk.get("note") == NOTE_FAILED != ((rec or {}).get("check") or {}).get("note")
+    job = wholejob.whole(p, rec) if rec else {}
+    source = rec and evidence_source({**job, "check": chk})
+    new = chk.get("note") == NOTE_FAILED != (job.get("check") or {}).get("note")
     if source == "verdict" or not new and (named or source):
         return None
     again = f", then `ccx q accept {it['id']}` again" if it.get("worktree") else ""
