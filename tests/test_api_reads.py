@@ -19,6 +19,7 @@ from ccx import check_reach, apijobs, apiread, apispec, available, holds, ledger
 from ccx import api as interface
 from ccx.api import Caller
 from ccx.config import Paths
+from _api_answers import answer_faults
 from test_adapters import AdapterEnv
 
 SPEC = apispec.load()
@@ -43,7 +44,7 @@ class TestReads(AdapterEnv):
 
     def ask(self, name, args=None, caller=ME, api=None, **more):
         answer = (api or self.api).call(name, {**(args or {}), **more}, caller)
-        self.assertEqual(apispec.answer_faults(SPEC, name, answer), [])
+        self.assertEqual(answer_faults(SPEC, name, answer), [])
         self.assertTrue(answer["ok"], answer)
         return answer["data"]
 
@@ -51,7 +52,7 @@ class TestReads(AdapterEnv):
         answer = self.api.call(name, args, caller)
         self.assertFalse(answer["ok"], answer)
         if name in SPEC["calls"]:
-            self.assertEqual(apispec.answer_faults(SPEC, name, answer), [])
+            self.assertEqual(answer_faults(SPEC, name, answer), [])
         self.assertEqual(answer["error"]["code"], code, answer)
         return answer["error"]["say"]
 
@@ -681,7 +682,7 @@ for job in (live, rid):
                 ledger.write_record(self.p.runs / rid, rec)
                 for name, args in (("look", {"only": ["jobs"]}), ("job", {"id": rid})):
                     answer = self.api.call(name, args, ME)
-                    self.assertEqual(apispec.answer_faults(SPEC, name, answer), [], (way, last, odd))
+                    self.assertEqual(answer_faults(SPEC, name, answer), [], (way, last, odd))
                     self.assertNotIn("Error", json.dumps(answer.get("error")), (way, last, odd))
 
     # ---- who is at it, and what waits ----

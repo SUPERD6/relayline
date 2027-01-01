@@ -15,6 +15,7 @@ from pathlib import Path
 from . import firstchange, holds, intake, onlyperson, printed, putoff, queue, queuecopy, remotemain, runroot, viewdata
 from .gitpaths import _group
 from .hookbudget import check
+from .safely import mtime
 
 AGAIN = "then tell {who} to send the job again"
 ODD = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, OverflowError)
@@ -122,15 +123,15 @@ def _hold(h):
     if h["kind"] == firstchange.KIND and cmd:
         return (_row("held", h["file"].stem[:16], f"an AI wants to change files in {holds.plain(Path(h['cwd']).name)}, for the first time there",
                      h["why"], f"if you agree, type `{cmd}` in a terminal; it is asked once for a project. If not, leave it: it is gone "
-                     f"from this list after {firstchange.DAYS} days", "held_first", _time(h["file"]), of=h["kind"], cmd=cmd, look_at=look),
+                     f"from this list after {firstchange.DAYS} days", "held_first", mtime(h["file"]), of=h["kind"], cmd=cmd, look_at=look),
                 h["cwd"], h["file"])
     if h["kind"] == remotemain.KIND and cmd:
         return (_row("held", h["file"].stem[:16], f"commits were pushed from here to {holds.listed(h['names'])} while an AI worked", h["why"],
-                     f"look at them in {look}; when you know of them, type `{cmd}` in a terminal", "held_main", _time(h["file"]),
+                     f"look at them in {look}; when you know of them, type `{cmd}` in a terminal", "held_main", mtime(h["file"]),
                      of=h["kind"], cmd=cmd, look_at=look), h["cwd"], h["file"])
     do = f"look at {look}, put right what is not wanted, then " + (f"type `{cmd}` in a terminal" if cmd else "start ccx again")
     return (_row("held", h.get("run_id") or h["file"].stem[:16], h["why"] + names, h["why"], do, "held" if cmd else "held_unwritten",
-                 _time(h["file"]), of=h["kind"], cmd=cmd, look_at=look), h["cwd"], h["file"])
+                 mtime(h["file"]), of=h["kind"], cmd=cmd, look_at=look), h["cwd"], h["file"])
 
 
 def _issues(p):
@@ -191,10 +192,3 @@ def _queue(p, root: Path, waits: list[dict]):
     return (_row("queue", queuecopy.file_for(p, root).stem[:12], title, why, do,
                  "queue_other" if not cmd else "queue_moved" if moved else "queue_lines",
                  queuecopy.changed(root), cmd=cmd), root, None)
-
-
-def _time(f: Path) -> float | None:
-    try:
-        return f.stat().st_mtime
-    except OSError:                                          # held in memory only
-        return None

@@ -15,6 +15,7 @@ from pathlib import Path
 from . import ledger
 from .assessment import review_of, review_word
 from .config import Paths
+from .safely import as_dict
 from .takeover_run import still_left
 from .wholejob import said as judged, whole, works_of
 
@@ -61,10 +62,6 @@ def _git(cwd: Path, *args: str) -> str | None:
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return r.stdout.rstrip("\n") if r.returncode == 0 else None
-
-
-def _dict(value) -> dict:
-    return value if isinstance(value, dict) else {}
 
 
 def changed(p, record: dict, cwd: Path) -> tuple[list[str], str]:
@@ -147,7 +144,7 @@ def _state(kind: str | None, record: dict, check: dict) -> str:
     if kind in ("user_stopped", "interrupted") or record.get("state") in ("stopped", "interrupted"):
         return "stopped"
     if record.get("state") == "finished" and record.get("ok"):         # it gave an answer: what that says is another matter
-        said = f"reported {_dict(record.get('result')).get('status')}"
+        said = f"reported {as_dict(record.get('result')).get('status')}"
         if said in NOT_DONE:
             return said
         if check.get("passed") is False:
@@ -172,7 +169,7 @@ def _who(record: dict, check: dict) -> dict:
 
 
 def _left_open(record: dict, check: dict) -> list[str]:
-    asks = _dict(record.get("result")).get("open_questions")
+    asks = as_dict(record.get("result")).get("open_questions")
     return [_line(x, SIZES["issue"]) for x in asks[:ISSUES]] if isinstance(asks, list) and _who(record, check)["state"] in NOT_DONE else []
 
 
@@ -188,9 +185,9 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     # `record` may be a question about the work: how far that is, and what it left open, its own runs say
     works, other = works_of(p, record)
     work = works[0] if works else record
-    told = next((r for r in works if _dict(r.get("result")).get("status")), work)      # one that was cut off left no word
-    own = _dict(check if check is not None else record.get("check"))
-    had = own if work is record else _dict(work.get("check"))
+    told = next((r for r in works if as_dict(r.get("result")).get("status")), work)      # one that was cut off left no word
+    own = as_dict(check if check is not None else record.get("check"))
+    had = own if work is record else as_dict(work.get("check"))
     check = own if own.get("cmd") and had.get("cmd") in (None, own["cmd"]) else had     # its own is the newer word on the same files
     pack["from"], since = _who(work, check), _who(record, own)
     if other == "taken back" or other and pack["from"]["state"] == "finished":
@@ -198,7 +195,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     if work is not record and pack["from"]["state"] == "finished":
         pack["from"] = {**since, "state": "finished"} if since["state"] == "no changes" else since       # there was nothing more to change
     elif work is not record:
-        pack["asked"] = {**since, "mode": record.get("mode"), "said": _line(_dict(record.get("result")).get("summary"), SIZES["said"])}
+        pack["asked"] = {**since, "mode": record.get("mode"), "said": _line(as_dict(record.get("result")).get("summary"), SIZES["said"])}
     text = task if task is not None else task_text(p, record)
     if text:
         pack["task"] = _block(text, SIZES["task"])
@@ -233,12 +230,12 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
             "by": by if isinstance(by, str) else None, "verdict": review_word(rv),
             "issues": [_line(x, SIZES["issue"]) for x in (issues if isinstance(issues, list) else [])[:ISSUES]]}.items() if v}
     speaker = work if pack.get("asked") else record
-    words, next_step = _dict(speaker.get("result")).get("summary"), _dict(record.get("result")).get("next_step")
-    for key, value in (("said", said or words), ("told", told is not speaker and told is not work and _dict(told.get("result")).get("summary")),
-                       ("next", next_step or _dict(told.get("result")).get("next_step"))):
+    words, next_step = as_dict(speaker.get("result")).get("summary"), as_dict(record.get("result")).get("next_step")
+    for key, value in (("said", said or words), ("told", told is not speaker and told is not work and as_dict(told.get("result")).get("summary")),
+                       ("next", next_step or as_dict(told.get("result")).get("next_step"))):
         if value and str(value).strip():
             pack[key] = _line(value, SIZES[key], tail=bool(said) and key == "said")
-    asks = _left_open(told, check if told is work else _dict(told.get("check"))) + (_left_open(record, own) if told is not record else [])
+    asks = _left_open(told, check if told is work else as_dict(told.get("check"))) + (_left_open(record, own) if told is not record else [])
     if asks:
         pack["open"] = [*dict.fromkeys(asks)]
         pack["open_before"] = told is not record
@@ -259,13 +256,13 @@ def worth_telling(pack: dict) -> bool:
 def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
     """The text for a model. Over `limit`, the least needed parts go first (the last words, then the check's output,
     then the task, which `more` still leads to); what is left out is said."""
-    frm, where = _dict(pack.get("from")), _dict(pack.get("where"))
+    frm, where = as_dict(pack.get("from")), as_dict(pack.get("where"))
     who = " ".join(str(frm[k]) for k in ("agent", "model") if frm.get(k)) or "another agent"
     done, short = frm.get("state") == "finished", NOT_DONE.get(str(frm.get("state")), "")
     parts: list[tuple[str, str]] = [("head", DONE if done else HEADER)]
     parts.append(("from", f"{'Done by' if done else 'Not finished by' if short else 'Stopped'}: {who} "
                           f"({frm.get('state', 'unknown')}{': ' + short if short else ''})" + (f": {frm['why']}" if frm.get("why") else "")))
-    asked = _dict(pack.get("asked"))
+    asked = as_dict(pack.get("asked"))
     if asked:
         by = " ".join(str(asked[k]) for k in ("agent", "model") if asked.get(k)) or "an agent"
         parts.append(("asked", f"Asked about it since{'' if asked.get('mode') == 'write' else ', which did no more of it'}: {by} ({asked.get('state', 'unknown')})"
@@ -280,7 +277,7 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
         since = "Uncommitted files (some may be older than this job)" if pack.get("changed_from") == "git" else \
             "Files changed so far"
         since += f" (paths from {where['root']})" if where.get("root") else ""
-        notes = _dict(pack.get("changed_notes"))
+        notes = as_dict(pack.get("changed_notes"))
         parts.append(("changed", since + ":\n" + "\n".join(
             f"- {n}" + (f" ({notes[n]})" if notes.get(n) else "") for n in pack["changed"]) + more))
         if not done:
@@ -291,14 +288,14 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
     if pack.get("left"):
         parts.append(("left", f"Still running, started by one before you: {', '.join(pack['left'])}. It may still change files "
                               "here: look what it is before you edit, and wait for one that writes them."))
-    check = _dict(pack.get("check"))
+    check = as_dict(pack.get("check"))
     if check:
         said = {True: "passed", False: "failed"}.get(check.get("passed"), "no result")
         tail = "\n" + "\n".join("| " + x for x in check["tail"].splitlines()) if check.get("tail") else ""
         said += (", but it ran no test" if check.get("none_ran") else
                  ", but nothing shows that it ran a test" if check.get("unconfirmed") else "")
         parts.append(("check", f"Last check ({said}{', before the latest edits' if check.get('stale') else ''}): {check.get('cmd')}" + tail))
-    rv = _dict(pack.get("review"))
+    rv = as_dict(pack.get("review"))
     if rv:
         parts.append(("review", f"Review{' by ' + rv['by'] if rv.get('by') else ''}: {rv.get('verdict')}"
                       + "".join(f"\n- {x}" for x in rv.get("issues") or [])))

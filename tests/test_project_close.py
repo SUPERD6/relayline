@@ -16,6 +16,7 @@ import pytest
 
 from ccx import archive, closing, guardrails, ledger, oslock, owed, packs, project, queue, recover, runners, tidy, workspace
 from ccx.config import Paths
+from ccx.safely import one_path
 from test_guardrails_1500 import _write_handoff, git, work_repo
 from test_tidy import DAY, REPO, printed, report, text
 
@@ -858,9 +859,9 @@ def test_a_handoff_in_git_stays_and_so_do_other_marks(proj):
     git(root, "add", "-f", str(hs[0]))
     closing._set_mark(p, root.parent / "another", {"at": 5.0, "since": 5.0, "runs": ["x"], "chats": []})
     assert closing.close(root, p)["handoffs"] == 1 and hs[0].exists() and not hs[1].exists()
-    assert closing.marks(p)[closing._key(root.parent / "another")]["runs"] == ["x"]
+    assert closing.marks(p)[one_path(root.parent / "another")]["runs"] == ["x"]
     closing.reopen(root, p)
-    assert list(closing.marks(p)) == [closing._key(root.parent / "another")]
+    assert list(closing.marks(p)) == [one_path(root.parent / "another")]
 
 
 def test_a_damaged_list_of_closed_projects_breaks_nothing(proj):
@@ -869,12 +870,12 @@ def test_a_damaged_list_of_closed_projects_breaks_nothing(proj):
     f.parent.mkdir(parents=True, exist_ok=True)
     rows = [{"path": str(root), "last_active": 0}]
     odd = {"at": time.time(), "since": "x", "runs": [1, {"a": 1}, "r-1"], "chats": 5}
-    for what in ("{", "[]", json.dumps({closing._key(root): 3}), json.dumps({closing._key(root): {"at": "x"}}),
-                 json.dumps({closing._key(root): {"at": 1e300}})):
+    for what in ("{", "[]", json.dumps({one_path(root): 3}), json.dumps({one_path(root): {"at": "x"}}),
+                 json.dumps({one_path(root): {"at": 1e300}})):
         f.write_text(what, encoding="utf-8")
         assert closing.closed(p, rows) == {}, what
-    f.write_text(json.dumps({closing._key(root): odd}), encoding="utf-8")
-    assert list(closing.closed(p, rows)) == [str(root)] and closing.marks(p)[closing._key(root)]["runs"] == ["r-1"]
+    f.write_text(json.dumps({one_path(root): odd}), encoding="utf-8")
+    assert list(closing.closed(p, rows)) == [str(root)] and closing.marks(p)[one_path(root)]["runs"] == ["r-1"]
     rows[0]["last_active"] = time.time() + 600                          # the last scan saw newer files
     assert closing.closed(p, rows) == {}
     assert closing.close(root, p)["mode"] == "applied" and closing.reopen(root, p)["mode"] == "reopened" and a.exists()

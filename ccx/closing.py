@@ -3,13 +3,13 @@
 `ccx archive` do already. Nothing is deleted but clean worktrees whose commits are merged."""
 from __future__ import annotations
 
-import os
 import time
 from pathlib import Path
 from typing import NamedTuple
 
 from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
 from .config import Paths
+from .safely import one_path
 from .transcript import claude_project_dirs, of_another_folder, redact_words
 
 SCHEMA = "ccx.tidy.v1"
@@ -36,10 +36,6 @@ def _marks_file(p: Paths) -> Path:
     return p.state / "closed-projects.json"
 
 
-def _key(root: Path | str) -> str:
-    return os.path.normcase(os.path.realpath(root))
-
-
 def marks(p: Paths) -> dict[str, dict]:
     """{folder: {"at": when it was closed, "since": the first time, when it was closed again without `reopen`, "runs",
     "chats"}}. OSError when the file is there and cannot be read; what is no such mark in it is left out."""
@@ -56,8 +52,8 @@ def marks(p: Paths) -> dict[str, dict]:
 def _set_mark(p: Paths, root: Path, mark: dict | None) -> None:
     p.state.mkdir(parents=True, exist_ok=True)
     with oslock.hold(p.state / "closed-projects.os.lock", 10.0, "the list of closed projects"):
-        rest = {k: v for k, v in marks(p).items() if k != _key(root)}
-        tailread.save_json(_marks_file(p), {**rest, **({_key(root): mark} if mark else {})})
+        rest = {k: v for k, v in marks(p).items() if k != one_path(root)}
+        tailread.save_json(_marks_file(p), {**rest, **({one_path(root): mark} if mark else {})})
 
 
 def closed(p: Paths, entries: list[dict]) -> dict[str, float]:
@@ -67,7 +63,7 @@ def closed(p: Paths, entries: list[dict]) -> dict[str, float]:
     try:
         had = marks(p)
         for e in entries if had else ():
-            m = had.get(_key(e["path"]))
+            m = had.get(one_path(e["path"]))
             if m and (e.get("last_active") or 0) <= m["at"] + 60:
                 out[e["path"]] = m["at"]
     except (OSError, ValueError):
@@ -454,7 +450,7 @@ def _close(root: Path, p: Paths, anyway: bool, worktrees: bool, cwd: Path | None
     busy = _busy(p, _runs(root, p))
     if busy or (said["unfinished_total"] and not anyway):
         return {**said, "mode": "refused", "why": "running" if busy else "unfinished", **({"next": busy} if busy else {})}
-    old = marks(p).get(_key(root)) or {}
+    old = marks(p).get(one_path(root)) or {}
     # Written before anything goes: what a closing that was cut off did can then be taken back like any other.
     now = time.time()
     mark = {"at": now, "since": old.get("since", now),
@@ -507,7 +503,7 @@ def reopen(root: Path, p: Paths, *, anyway: bool = False, cwd: Path | None = Non
     """What `close` put away, back where it was; worktrees are not made again. When something cannot come back the
     project stays closed, so that it can be tried again; `anyway` lists it again all the same."""
     with _lock(root):
-        mark = marks(p).get(_key(root))
+        mark = marks(p).get(one_path(root))
         lost = _lost(root, p, cwd)
         if not mark:
             if lost:

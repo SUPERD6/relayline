@@ -19,6 +19,7 @@ from .gitpaths import _group, _known, canonical, worktree_repo
 from .notkept import copies
 from .printed import one_line
 from .runners import git_exe, real_objects
+from .safely import as_dict
 from .stillthere import taken_out, tip_of
 
 RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
@@ -124,12 +125,8 @@ class _Asked:
         return self.got.get(tree) if isinstance(tree, str) else None
 
 
-def _dict(x: object) -> dict:
-    return x if isinstance(x, dict) else {}
-
-
 def _mark(marks: object, rel: str) -> object:
-    return next((m for raw, m in _dict(marks).items() if rel in _known([raw])), None)
+    return next((m for raw, m in as_dict(marks).items() if rel in _known([raw])), None)
 
 
 class _Run:
@@ -144,7 +141,7 @@ class _Run:
 
     def read(self) -> _Run:
         first, last = copies(self.folder)
-        self.first, self.last, self.after = first or {}, last or {}, _dict(self.snap.get("after"))
+        self.first, self.last, self.after = first or {}, last or {}, as_dict(self.snap.get("after"))
         if self.goes_on and self.snap.get("store"):         # and without git so does its copy
             self.first = {k: v for k, v in self.first.items() if k == "in_copy"}
         return self
@@ -160,12 +157,12 @@ class _Run:
     def _copied(self, asked: _Asked, copy: dict, rel: str) -> str | None:
         """The file in one of the two copies; None when it was left out there, or may have been."""
         got = asked(copy.get("tree"))
-        named = any(rel == _dict(x).get("path") for x in copy.get("not_saved") or [])
+        named = any(rel == as_dict(x).get("path") for x in copy.get("not_saved") or [])
         return None if named or got == GONE and copy.get("not_saved_more") else got
 
     def _noted(self, tree: str | None, listed: object, blob: object, big: object, rel: str) -> str | None:
         """The file by a tree of the files git tracked and the list of those it did not."""
-        if rel in _known(_dict(big)):
+        if rel in _known(as_dict(big)):
             return BIG
         if tree != GONE:
             return tree
@@ -174,7 +171,7 @@ class _Run:
     def end(self, asked: _Asked, rel: str) -> str | None:
         after = self.after
         return self._copied(asked, self.last, rel) or (self._noted(
-            asked(after.get("tree")), after.get("untracked"), _dict(self.snap.get("end_blobs")).get(rel), after.get("big"),
+            asked(after.get("tree")), after.get("untracked"), as_dict(self.snap.get("end_blobs")).get(rel), after.get("big"),
             rel) if after else None)
 
     def changed(self, asked: _Asked, rel: str, before: _Run | None) -> tuple[bool | None, list[str]]:
@@ -222,7 +219,7 @@ class _Run:
 
     def named(self, file: Path) -> bool:
         """Does the agent say that it changed the file?"""
-        said, cwd = _dict(self.rec.get("result")).get("files_changed"), Path(str(self.rec.get("cwd") or self.repo))
+        said, cwd = as_dict(self.rec.get("result")).get("files_changed"), Path(str(self.rec.get("cwd") or self.repo))
         ours = os.path.normcase(os.path.abspath(file))
         return isinstance(said, list) and any(ours in (os.path.normcase(os.path.abspath(x / str(name))) for x in (cwd, self.repo))
                                               for name in said)

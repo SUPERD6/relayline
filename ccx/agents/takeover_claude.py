@@ -277,25 +277,7 @@ def read(f: Path, size: int, deadline: float) -> dict:
 
 
 def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
-    """(where the last turn stands of a file `size` bytes long, where the earliest request it read begins), from the
-    last TAIL bytes; when they hold no request and the turn is not over (finished, or stopped by the person), the
-    last request further back (at most SCAN), for the quote and the turn's key, and whether the turn did any work
-    between that request and the tail."""
-    start, lines = tk.tail(fh, size)
-    st = state(lines)
-    if st["begun"]:
-        return st, tk.find_on(fh, start, size, (b'"user"',), _prompt) if tk.looks_back(st) else None
-    if not start or st["turn"] in ("done", "interrupted") and not tk.wakes(st):
-        return st, None
-    at = tk.rfind_back(fh, start, deadline, (b'"user"',), _prompt)
-    if at is None:
-        return {**st, "gap": True}, None
-    st = state(tk.whole_lines(fh, at, start, deadline))
-    gap = fh.tell() < start
-    st = {**state(lines, st), "gap": gap or st["gap"]}
-    if not st["work"]:
-        st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
-    return st, at
+    return tk.read_tail(fh, size, deadline, state, ((b'"user"',), _prompt), (_WORK, _work_line), ("done", "interrupted"))
 
 
 READER = tk.Reader(find=find, read=read, parent_env=PARENT_ENV, state=state)

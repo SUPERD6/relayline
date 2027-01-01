@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from . import agents, modeltable                  # `available` and `learn` only where used: every hook loads this
+from .safely import as_number
 from .small_tasks import enabled
 
 NEW_DAYS = 30          # how long a model that turned up in a tool's own list is shown as one to try
@@ -121,7 +122,7 @@ def compare(p, table: dict, agent: str, old: str, now: float | None = None) -> d
     change, before = found
     now, new, at = now or time.time(), table["use"][agent][old], change.get("at") or 0
     theirs, mine, unjudged = {}, [], 0
-    for ts, x in sorted(((_number(x.get("ts")), x) for x in ways.pieces(p, days=(now - at) / 86400 + OLD_DAYS)),
+    for ts, x in sorted(((as_number(x.get("ts")), x) for x in ways.pieces(p, days=(now - at) / 86400 + OLD_DAYS)),
                         key=lambda pair: pair[0]):
         who, model, effort = x.get("began") or (None, None, None)
         group = (str(x["kind"]), str(effort))
@@ -147,10 +148,6 @@ def compare(p, table: dict, agent: str, old: str, now: float | None = None) -> d
     if look and out["old_n"] >= OLD_MIN:
         out["worse"] = _chance(out["bad"], [(len(n), len(o), sum(n) + sum(o)) for n, o in groups.values()]) <= CHANCE
     return out
-
-
-def _number(x) -> float:
-    return x if isinstance(x, (int, float)) else 0
 
 
 def undo(table: dict, agent: str, old: str) -> str:

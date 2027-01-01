@@ -500,8 +500,8 @@ def new_tests(diff: str) -> list[str]:
     return out
 
 
-def added_to_tests(diff: str) -> list[str]:
-    """Test files that existed before the run and only gained lines (edited_tests leaves those out by design)."""
+def _old_tests_with(diff: str, line: Callable[[str], object]) -> list[str]:
+    """Test files that existed before the run and have a changed line `line` says yes to."""
     out: list[str] = []
     old = None
     for ln in diff.splitlines():
@@ -510,10 +510,15 @@ def added_to_tests(diff: str) -> list[str]:
             old = None if old == "/dev/null" else old[2:] if old.startswith("a/") else old
         elif ln.startswith("+++ "):
             continue
-        elif old and ln.startswith("+") and is_test_file(old) and old not in out:
+        elif old and line(ln) and old not in out and is_test_file(old):
             out.append(old)
+    return out
+
+
+def added_to_tests(diff: str) -> list[str]:
+    """Test files that existed before the run and only gained lines (edited_tests leaves those out by design)."""
     edited = set(edited_tests(diff))
-    return [f for f in out if f not in edited]
+    return [f for f in _old_tests_with(diff, lambda ln: ln.startswith("+")) if f not in edited]
 
 
 _REWRITE = re.compile(r"\bassert|\bdef test|\.assert[A-Z]|pytest\.raises|self\.fail|\bexpected\b")
@@ -523,17 +528,7 @@ def rewritten_tests(diff: str) -> list[str]:
     """Test files that existed before the run and lost or changed a line that tests something: an assertion, a test
     function's head, an expected value. Edits only to imports or set-up (a new name imported for a test added below)
     leave the earlier tests in force, so such a file is no sign the check's basis is the sub-agent's own (P0-8)."""
-    out: list[str] = []
-    old = None
-    for ln in diff.splitlines():
-        if ln.startswith("--- "):
-            old = ln[4:].strip()
-            old = None if old == "/dev/null" else old[2:] if old.startswith("a/") else old
-        elif ln.startswith("+++ "):
-            continue
-        elif old and ln.startswith("-") and is_test_file(old) and old not in out and _REWRITE.search(ln):
-            out.append(old)
-    return out
+    return _old_tests_with(diff, lambda ln: ln.startswith("-") and _REWRITE.search(ln))
 
 
 _RECIPES = {"make": "makefile", **dict.fromkeys(("npm", "npx", "pnpm", "yarn"), "package.json")}
