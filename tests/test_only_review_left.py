@@ -9,9 +9,10 @@ import sys
 import time
 from unittest import mock
 
-from ccx import delegate, endkept, ledger, oslock, owed, snapshots
+from ccx import delegate, endkept, latereview, ledger, oslock, owed, snapshots
 from ccx import queue as wq
 from ccx.commands import workqueue
+from ccx.config import load_config
 from test_late_review import ONE, TWO, Late as _Late
 from test_third_vendor import _path_with_only_python_and_git
 
@@ -131,8 +132,9 @@ class TestTheReview(OnlyReviewLeft):
         first, fix = self.runs()
         self.assertEqual((self.it()["status"], self.it()["run"], self.wrote(), len(self.reviews())), ("done", fix["run_id"], 2, 3))
         self.assertEqual((first["kind"], fix["review_of"], fix["resumed_from"]), ("review_issues", first["run_id"], first["run_id"]))
-        cost = sum(ledger.chain_cost(self.p, [first["run_id"], fix["run_id"]])[k] or 0 for k in ("ae_usd",))
-        self.assertAlmostEqual(self.it()["cost_usd"], cost, 4)           # the review that was cut off and the two after it, each once
+        every = [x["ae_usd"] or 0 for r in [*self.runs(), *self.runs("review:")] for x in r["attempts"]]
+        self.assertEqual((len(every), sum(map(bool, every)) >= 4), (5, True), every)
+        self.assertAlmostEqual(self.it()["cost_usd"], sum(every), 6)     # the review that was cut off and the two after it, each once
 
     def test_cut_off_in_the_review_of_the_fix(self):
         self.steps("codex", WRITES, {"files": {"two.py": TWO + "# better\n"}}, WRITES)
@@ -214,6 +216,59 @@ class TestTheReview(OnlyReviewLeft):
         self.assertIn("the budget of its list is used up", rec["review"]["error"])
         self.assertEqual((self.it()["status"], self.it()["run"]), ("done", rec["run_id"]))
 
+    def test_what_the_piece_itself_has_cost_counts(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        mine = sum(x["ae_usd"] for x in self.runs()[0]["attempts"])
+        self.assertGreater(mine, 0)
+        other = self.j("q", "--cwd", str(self.repo), "add", "two", "--brief", "x")["id"]
+        wq.update(self.repo, other, status="done", cost_usd=5 - mine / 2)
+        self.j("q", "--cwd", str(self.repo), "budget", "5")
+        self.resume()
+        self.assertEqual((self.wrote(), len(self.reviews()), self.runs()[0]["review"]["verdict"]), (1, 1, "not-run"))
+        self.assertEqual(self.runs()[0]["review"]["error"], "the budget of its list is used up")
+
+    def stopped_in_the_review_made_now(self, what):
+        """`ccx q resume` is at the review when `ccx stop` comes for what `what()` names; the piece after it must not begin."""
+        self.steps("codex", WRITES, WRITES, WRITES)
+        first = self.piece()
+        self.piece("--dep", first)
+        self.id = first
+        self.cut_in_the_review("hang")
+        run = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "q", "--cwd", str(self.repo), "resume"], env=self.env,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.repo)
+        try:
+            end = time.monotonic() + 60
+            while not (len(got := self.runs("review:")) == 2 and got[1]["state"] == "running" and got[1].get("pid")) and time.monotonic() < end:
+                time.sleep(0.05)
+            self.ccx("stop", what())
+            run.communicate(timeout=60)
+        finally:
+            run.kill()
+            run.wait()
+        rec = self.runs()[0]
+        self.assertEqual((self.it()["status"], self.it()["why"], self.wrote()), ("blocked", "stopped", 1), rec["review"])
+        self.assertEqual((rec["kind"], rec["state"], owed.is_owed(rec)), ("user_stopped", "stopped", False))
+
+    def test_the_review_made_now_is_stopped(self):
+        self.stopped_in_the_review_made_now(lambda: self.runs()[0]["run_id"])
+
+    def test_the_list_is_stopped_while_the_review_is_made(self):
+        self.stopped_in_the_review_made_now(lambda: max((self.p.state / "queue-runs").glob("q-*.json"), key=lambda f: f.stat().st_mtime).stem)
+
+    def test_somebody_else_is_at_the_fix_of_what_the_review_found(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review("hang")
+        self.killed_when(lambda: len(self.reviews()) == 2 and owed.ids(self.p), "resume")
+        rec, waited = self.runs()[0], []
+        ledger.write_record(self.p.runs / rec["run_id"], {**rec, "kind": "review_issues", "review": {"verdict": "issues"}})
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(owed, "being_made", lambda *a: len(waited) < 2), \
+                mock.patch.object(latereview, "pay_all", side_effect=oslock.Busy("x")), mock.patch.object(workqueue.time, "sleep", waited.append):
+            workqueue._what_was_missing(mock.Mock(stop_request=None), self.p, self.repo, self.it(), self.runs(), load_config(self.p))
+        self.assertEqual(len(waited), 2)
+
     def test_the_files_changed_since(self):
         for name, text in (("two.py", TWO + "# mine\n"), ("mine.txt", "x")):
             with self.subTest(name):
@@ -274,7 +329,7 @@ class TestTheReview(OnlyReviewLeft):
         with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "finish_cut_off", side_effect=OSError("no")):
             snapshots.sweep(self.p)
             last = self.runs()[0]
-            self.assertTrue(workqueue._what_was_missing(None, self.p, self.repo, self.it(), last, {}))
+            self.assertTrue(workqueue._what_was_missing(None, self.p, self.repo, self.it(), [last], {}))
         self.assertEqual(self.runs()[0]["kind"], "interrupted")
 
 

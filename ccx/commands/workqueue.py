@@ -2644,33 +2644,45 @@ def _look_after_all(a, p, root: Path, it: dict, last: dict, cfg: dict) -> None:
                                       stop_file=getattr(a, "stop_request", None)))
 
 
-def _what_was_missing(a, p, root: Path, it: dict, last: dict, cfg: dict) -> bool:
+def _what_was_missing(a, p, root: Path, it: dict, runs: list[dict], cfg: dict) -> bool:
     """A piece whose AI had ended when ccx was gone: only what was left is done now, its check and its review, and no AI writes it
     again. True when its run ended by that, or its review is over now (with `[review] late` it may wait, as any)."""
-    from .. import delegate, endkept, latereview, oslock, owed, repofiles
+    from .. import delegate, endkept, latereview, oslock, owed, piececost, repofiles
+    last = runs[-1]
     try:
         if not _stopped(p, last) and (kept := endkept.of(p.runs / last["run_id"], last)):
             if not kept.get("checked"):
                 seen = repofiles.before(Path(last["cwd"]))
                 _look_after_all(a, p, root, it, last, cfg)
                 repofiles.hold_changed(seen, Path(last["cwd"]), last)
+                kept["record"].update({k: v for k, v in last.items() if k.startswith("repo_settings")})
             last = delegate.finish_cut_off(p, cfg, last, kept) or {}
         elif last.get("cut_off_after") and owed.waits(p, last):
             delegate.count_reviews(p, last["run_id"])
         if not last.get("cut_off_after"):
             return False
-        asked_to_stop, said = getattr(a, "stop_request", None), False
-        while owed.waits(p, ledger.load_run(p, last["run_id"])) and not (asked_to_stop and asked_to_stop.exists()):
+        rid, stop, said = last["run_id"], getattr(a, "stop_request", None), False
+        # somebody else may be at it, and then at the fix of what it found
+        while (waits := owed.waits(p, ledger.load_run(p, rid))) or owed.being_made(p, rid):
+            if stop and stop.exists():
+                latereview.leave(p, rid, "`ccx stop` was asked for", stopped=True)
+                break
+            # what the piece has cost so far is not in the list yet
+            q, mine = wq.load(root), {**it, "cost_usd": float(it.get("cost_usd") or 0) + _runs_cost(item_runs(p, root, it))}
+            if waits and (gone := piececost.money_gone({**q, "items": {**q["items"], it["id"]: mine}}, mine)):
+                if not owed.on(cfg):
+                    latereview.leave(p, rid, f"the budget of its {gone[0]} is used up")
+                break
             try:
-                latereview.pay_all(p, cfg, only=last["run_id"])
+                out = latereview.pay_all(p, cfg, only=rid, queue_run=getattr(a, "queue_run", None))
             except oslock.Busy:                        # one at a time for all projects: this one's turn comes, or it was among those
                 if not said:
                     print(f"ccx: {it['id']}: its review waits until the one another ccx is at is over", file=sys.stderr)
                 said = True
                 time.sleep(1)
                 continue
-            if not owed.on(cfg):
-                latereview.leave(p, last["run_id"])
+            if (stopped := any(r.get("stopped") for r in out) or bool(stop and stop.exists())) or not owed.on(cfg):
+                latereview.leave(p, rid, stopped=stopped)
             break
     except Exception as e:  # noqa: BLE001 — the piece goes on as far as it was written down
         print(f"ccx: {it['id']}: what was left to do of its run {last.get('run_id')} could not be done: {type(e).__name__}: {e}", file=sys.stderr)
@@ -2730,7 +2742,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                  "project folder itself (it may still be in another folder of `git worktree list`, not "
                                  "committed; the queue cannot check that), else `--ok 0`"})
                     continue
-                if runs and _what_was_missing(a, p, root, it, runs[-1], cfg):
+                if runs and _what_was_missing(a, p, root, it, runs, cfg):
                     runs = item_runs(p, root, it)
                 spent = _runs_cost(runs)                     # never reached the item: run() didn't return
                 cost = round(float(it.get("cost_usd") or 0) + spent, 6)

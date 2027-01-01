@@ -130,9 +130,11 @@ def _why(e: Exception, named: bool = True) -> str:
     return cut(f"{type(e).__name__}: {e}" if named else str(e), 300)
 
 
-def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, then=lambda run_id: None) -> list[dict]:
+def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, then=lambda run_id: None,
+            queue_run: str | None = None) -> list[dict]:
     """Make what can be made now, one after the other: [{run_id, review, why}]. One process at a time (oslock.Busy).
-    `due`: leave out those that were refused moments ago or failed too often. `then` is called for each that is owed no longer."""
+    `due`: leave out those that were refused moments ago or failed too often. `then` is called for each that is owed no longer.
+    `queue_run`: the `ccx q run` that has this made, so that a stop of the list reaches it."""
     require_hub(p)                           # once for all: it is no failed attempt of theirs
     owed.restore(p)
     out = []
@@ -145,7 +147,7 @@ def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, the
             rec = ledger.look_record(p.runs / rec["run_id"] / "run.json")[0]      # the ones before it took their time
             if rec and owed.waits(p, rec):
                 try:
-                    out.append(pay(p, cfg, rec, note))
+                    out.append(pay(p, cfg, {**rec, "queue_run": queue_run}, note))
                 except Exception as e:  # noqa: BLE001 — a full disk, a file in use: the others still get their turn
                     out.append({"run_id": rec["run_id"], "review": review_word(rec["review"]),
                                 "why": _why(e)})
@@ -198,10 +200,10 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
     except Stopped as e:
         owed.change(p, rid, note, tries=MAX_TRIES)
         _still_owed(p, rid, str(e), [], _together(cost))
-        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
+        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e), "stopped": True}
     except DispatchStopped as e:                          # `ccx stop --all`, until it is lifted: no failure of the review
         _still_owed(p, rid, str(e), [], _together(cost))
-        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
+        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e), "stopped": True}
     except Exception as e:  # noqa: BLE001 — one that cannot be made leaves the debt, and the others their turn
         here = isinstance(e, NotHere)                     # a disk that only the copy of this work fills is its own trouble
         why = _why(e, named=not here)
@@ -222,7 +224,7 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         raise
     out = {"run_id": rid, "review": review_word(review)}
     if done and done.get("kind") in ("review_issues", "review_failed"):
-        out["fix"] = _fix(p, cfg, done, note)
+        out["fix"] = _fix(p, cfg, done, note, rec.get("queue_run"))
     return out
 
 
@@ -433,7 +435,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict, cost: list[dict]
     def reviewer(asked: Request, hub: Paths) -> dict:
         if owed.asked_to_stop(p, rec["run_id"]):
             raise Stopped
-        today, out = ledger.midnight(), run(asked, hub)
+        today, out = ledger.midnight(), run(replace(asked, queue_run=rec.get("queue_run")), hub)
         cost.append({"usd": sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(out)), "usd_unknown": _unknown(out),
                      "used_unknown": sum(map(ledger.usage_unread, ledger.attempts_of(out))), "used": _tokens(out) if capped else {}})
         day = (out.get("max_usd") or {}).get("day")
@@ -834,7 +836,7 @@ def _asks_first(p: Paths, *folders: str | None) -> str:
             if level.get("problem") else f"ccx only proposes in its folder now (autonomy level L0, {level['source']})")
 
 
-def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
+def _fix(p: Paths, cfg: dict, rec: dict, note: dict, queue_run: str | None = None) -> str:
     """Hand the problems back to the agent that wrote the change, once, as after any review. What came of it."""
     from . import delegate, folderhold
     from .livecap import flag
@@ -871,7 +873,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
             if fix_rereview(cfg.get("review") or {}) == "focus":
                 write_end_tree(p.runs / rid, Path(note["cwd"]))
             try:
-                asked = replace(delegate.fix_request(req, rec), before_start=last_look)
+                asked = replace(delegate.fix_request(req, rec), before_start=last_look, queue_run=queue_run)
                 fix = delegate.link_fix(p, rec, delegate.run(asked, p))
                 _take_over(p, rec, fix)
                 owed.drop(p, rid)
@@ -893,14 +895,16 @@ def _change(p: Paths, rid: str, **fields) -> None:
         ledger.write_record(p.runs / rid, {k: v for k, v in rec.items() if v is not None or k not in fields})
 
 
-def leave(p: Paths, rid: str) -> None:
-    """The review of a run that was cut off could not be made, and without `[review] late` none is made later: it says so, as it
-    would have when the run ended."""
+def leave(p: Paths, rid: str, why: str | None = None, *, stopped: bool = False) -> None:
+    """The review of a run that was cut off could not be made (`why`, else what it says already), and without `[review] late` none is
+    made later: it says so, as it would have when the run ended. `stopped`: `ccx stop` came, which ends such a run as stopped."""
     with ledger.verdict_lock(p, rid):
         rec = ledger.load_run(p, rid)
         if owed.is_owed(rec):
             rec["review"] = {k: v for k, v in rec["review"].items() if k not in ("owed", "since", "until", "waiting_for", "quota", "by_hand", "not_kept")}
-            rec["review"]["error"] = str(rec["review"].get("error") or "").removeprefix("not reviewed yet: ")
+            rec["review"]["error"] = why or str(rec["review"].get("error") or "").removeprefix("not reviewed yet: ")
+            if stopped:
+                rec.update(ok=False, kind="user_stopped", state="stopped", error="stopped by `ccx stop`", stop_requested=True)
             ledger.write_record(p.runs / rid, rec)
             owed.drop(p, rid)
 
