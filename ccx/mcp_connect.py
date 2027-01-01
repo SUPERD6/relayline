@@ -181,6 +181,7 @@ def _wanted(p: Paths, agent: str, room: str, old: Entry | None, jobs, checks, ma
     args.max_usd = max_usd if max_usd is not None else had.max_usd if had else args.max_usd
     args.check = list(dict(checks or (had.check if had else ())).items())
     args.rules_ok = bool(had and had.rules_ok)           # only the person adds it, by hand; kept, never offered
+    args.tasks = bool(had and had.tasks)                 # added by hand as long as it is experimental; kept
     # a long wait only where the tool needs nothing extra for it: `mcp add` cannot write a time limit of its own
     usual = LONG_WAIT if agent in agents.NAMES and agents.get(agent).long_wait == {} else SHORT_WAIT
     for args.wait_limit in ([had.wait_limit] if had and had.wait_limit is not None else []) + [usual]:
@@ -290,7 +291,7 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
                                        "run `ccx mcp add --apply` again") from again
                 raise
         o = _options(want)
-        does = f"--jobs {o.jobs}{' --rules-ok' if o.rules_ok else ''}"
+        does = f"--jobs {o.jobs}{' --tasks' if o.tasks else ''}{' --rules-ok' if o.rules_ok else ''}"
         try:
             plan.do(f"{label}: {'change' if old else 'add'} the MCP server {name} in {client.file()}, {does} ("
                     + ("only in this folder" if client.per_project else

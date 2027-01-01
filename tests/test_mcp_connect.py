@@ -97,16 +97,16 @@ def test_a_level_is_raised_on_request_and_kept_after_that(home):
 def test_what_the_person_added_by_hand_is_kept_or_named(home):
     home.ccx("mcp", "add", "--only", "codex", "--jobs", "write", "--apply")
     f = home.tmp / "codex" / "config.toml"
-    f.write_text(f.read_text(encoding="utf-8").replace('"--wait-limit", "50"]', '"--wait-limit", "600", "--rules-ok"]\n'
+    f.write_text(f.read_text(encoding="utf-8").replace('"--wait-limit", "50"]', '"--wait-limit", "600", "--tasks", "--rules-ok"]\n'
                                                                                  'tool_timeout_sec = 660'), encoding="utf-8")
     was = f.read_text(encoding="utf-8")
     assert "660" in was and "nothing to change" in home.ccx("mcp", "add", "--only", "codex")
     out = home.ccx("mcp", "add", "--only", "codex", "--max-usd", "1", "--apply", code=1)
     assert "tool_timeout_sec" in out and "left alone" in out and f.read_text(encoding="utf-8") == was
     out = home.ccx("mcp", "add", "--only", "codex", "--max-usd", "1", "--jobs", "write", "--apply")
-    assert "tool_timeout_sec" in out and "--rules-ok" in out
+    assert "tool_timeout_sec" in out and "--tasks --rules-ok" in out
     [e] = mc.ours(home.p, "codex")
-    assert e.options.rules_ok and e.options.wait_limit == 50              # a long wait would now run into Codex's own limit
+    assert e.options.rules_ok and e.options.tasks and e.options.wait_limit == 50              # a long wait would now run into Codex's own limit
 
 
 def test_an_entry_that_is_not_ccxs_is_left_alone(home):

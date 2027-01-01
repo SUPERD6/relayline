@@ -97,7 +97,25 @@ AI that connects, by its name in ccx, or [a program of your own](#connect-a-prog
 | `--check NAME=COMMAND` | an acceptance check a job may name. Repeatable. The AI can only pick a name |
 | `--max-usd 2` | spending cap of one job in $ at API prices (without it: `[run] max_usd`, the cap of every job however it is started, or 2 while that is 0), with all that goes on from it by `after`, whichever AI does it |
 | `--wait-limit 600` | most seconds one `ccx_show` waits. Each call makes the AI that asks read its whole conversation again, so fewer and longer waits are cheaper; a wait ends at once when the job is over, broke off or comes to need you (one that already needs you is answered at once). Clients end a slow tool call after a limit of their own, so `config` writes 600 only for the member names `claude`, `codex` and `antigravity`, with what the last two need for it in the entry, and 50 for any other name; a number you give stays, and then nothing is added. Claude Code allows 30 minutes without an answer, and moves a call of the main conversation to the background after two ([its docs](https://code.claude.com/docs/en/mcp)). Codex allows 60 seconds unless `tool_timeout_sec` says more ([its docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)), Antigravity 180 unless `timeoutSeconds` does ([its docs](https://antigravity.google/docs/mcp)). All read 2026-12-23, long waits not tried with the real programs. When a client cancels a long wait, the job goes on and this connection waits at most 50 for the next ten minutes; the same as long as an earlier call that asked the same still waits. An entry printed before this keeps its 50 |
+| `--tasks` | the client program itself waits for a long job, where it can. [See below](#let-the-client-wait---tasks) |
 | `--rules-ok` | only you can add it. See below |
+
+### Let the client wait: `--tasks`
+
+Experimental, off until you add it to the entry ([by hand](#by-hand); `ccx mcp add` does not write it, and keeps it where it finds it). Without it a long wait holds the call open for at most `--wait-limit`
+seconds, and for a job that takes longer the AI asks again and again. MCP has an official way for this, the
+[tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview). For Codex, whose own limit for a call is short, this is another way to wait long. With `--tasks`, a `ccx_show` whose `wait` is
+50 seconds or more (or the `--wait-limit`, when that is less) on a job that still runs is answered at once with a task.
+The client program then asks ccx by itself, every 2 seconds in the first minute and every 10 after it, and its AI gets
+one answer when the job is over, breaks off or comes to need you (tried up to nearly 12 minutes). `since` works the same way, is asked every 10 seconds and ends after an hour
+without news. A shorter `wait`, and a client that does not say it can follow a task, are answered as before.
+
+- To stop waiting is not to stop the job: when the client cancels the task, the job goes on. `ccx_decide` with `stop` ends it.
+- ccx keeps nothing for a task. The job runs outside the client either way, and the same task can be asked about after a restart;
+  the answer is always how the job stands then. When its record cannot be read for 5 minutes, or is gone, the wait ends and says so.
+- Claude Code 2.1.358 in a terminal went on talking and got the result as a message of its own. Codex 0.180.0 waited in
+  the call, also past its `tool_timeout_sec`. Both are the real programs with a made-up model and the pretend AIs of `practice`, on Linux
+  (2026-12-31); neither was tried with a real model, on Windows or in a desktop app. When a client does what you do not expect, take the option out again.
 
 ### What `--rules-ok` means
 
@@ -262,13 +280,13 @@ An accept or reject given here is a view. It is shown with the job and is not th
 ## What it costs to have connected
 
 The four definitions are about 3,600 characters and an ordinary answer is 200 to 600. The result is sent once, as text.
-Waiting costs one call per `--wait-limit`, not a running commentary; one waiting call can cover all jobs (`since`).
+Waiting costs one call per `--wait-limit`, not a running commentary, and one call in all where `--tasks` is used; one waiting call can cover all jobs (`since`).
 Every call adds a line to `<hub>/ccx/mcp-calls.jsonl`: the time, who asked, the tool, the job's id, the seconds and the number of characters
-both ways, never what was said. It shows how often a job was asked about; a call about all jobs (`since`, the list) has no id. The file is moved aside at 5 MB, and one old one is kept.
+both ways, never what was said. It shows how often a job was asked about; a call about all jobs (`since`, the list) has no id. A task has two lines, when it began and when its answer went out (then `seconds` is the whole wait); what the client program asks in between is not counted, one more look after the end is. The file is moved aside at 5 MB, and one old one is kept.
 
 ## How far it is tested
 
 Over real stdio with fake AI programs: the whole job, the same request sent twice, stopping while another call waits,
-cancelling, a client that leaves, a ccx process that dies, going on with the same and with another AI, two jobs that write, and the refusals above. `ccx mcp add`, `status` and `remove` ran on Linux with the real Claude Code
+cancelling, `--tasks` with a client that can follow a task and with two that cannot, a client that leaves, a ccx process that dies, going on with the same and with another AI, two jobs that write, and the refusals above. `ccx mcp add`, `status` and `remove` ran on Linux with the real Claude Code
 2.1.358, Codex 0.180.0 and Antigravity 1.6.4, not logged in (2026-12-24); not on Windows or macOS. Not yet tried with a
-real model or a desktop client. Unknown: how each client treats a long wait.
+real model or a desktop client. Unknown: how each client treats a long wait without `--tasks`.
