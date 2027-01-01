@@ -1197,7 +1197,7 @@ def _go(p, a, req: Request, caller: str, cwd: Path, background_id) -> dict:
                     next_step="wait for the run or process named in the error, then run this task again")
         raise
     except jobcost.JobSpent as e:
-        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=jobcost.NEXT)
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=e.how or jobcost.NEXT)
         raise
     except ModelNotAllowed as e:        # #1059: under --bg a finished record too, or `ccx show --wait` would wait it out
         _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
@@ -2188,7 +2188,7 @@ def _cmd_resume(a, admission=None) -> int:
         raise
     except jobcost.JobSpent as e:       # used up meanwhile
         prev = ledger.load_run(p, a.run_id)
-        _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"), next_step=jobcost.NEXT)
+        _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"), next_step=e.how or jobcost.NEXT)
         raise
     except NothingToResume as e:        # #1215: started anew meanwhile, or its task text went: a record, as below
         prev = ledger.load_run(p, a.run_id)

@@ -962,7 +962,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      whose cost nothing here tells yet (it starts as long as anything is left), or by what a piece costs above the estimate;
      side by side, by what each of them costs above what was held for it. A budget of 0 means that nothing
      may be spent: no piece starts (unlike `--max-usd 0`, which is no limit).
-     Work on a piece that `ccx q run` does not start itself has the same money: `ccx resume`, `ccx run --after` and a late review
+     Work on a piece that `ccx q run` does not start itself has the same money: `ccx resume`, `ccx run --after` or `--carry-on` and a late review
      do not begin once the budget of the list or the piece is used up (the message names it; `ccx q budget N` raises the list's),
      and what they cost is added to the piece. A `--max-usd` named there does not lift that budget. A part of a split piece goes on with its share
      of the cap, not with the cap of the whole. A late review also waits while its list is stopped. Nothing is held out of the budget

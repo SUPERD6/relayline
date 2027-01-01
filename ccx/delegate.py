@@ -1458,12 +1458,12 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
             _write_record(run_dir, record)
     except Exception:  # noqa: BLE001 — git may fail on it too; the receipt matters more
         pass
+    count_apart(record)
     try:
         ledger.append(p, record)
     except OSError as x:
         print(f"ccx: run {run_id}: its ledger row could not be written ({x}); the next command that looks for unfinished "
               "runs adds it", file=sys.stderr)
-    count_apart(record)
     board_run(record, "finished")
     return record
 
@@ -3895,8 +3895,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["stop_requested"] = True
     dispatch.receipt(record)
     _write_record(run_dir, record)
-    ledger.append(p, {**record, "agent_over": agent_over})  # only the ledger needs this if run.json is later damaged
     count_apart(record)
+    ledger.append(p, {**record, "agent_over": agent_over})  # only the ledger needs this if run.json is later damaged
     beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
     # machine is not taken for a dead closer (recover._holder_gone); a way out before here stops it too (_with_beat)

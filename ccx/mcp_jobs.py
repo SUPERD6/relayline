@@ -441,10 +441,12 @@ class Jobs:
                 jobcost.look(self.p, last, {"max_usd": self._cap_for(last), "usual_cap": True,
                                              "caps_given": ("max_usd",) if self._max_usd is not None else ()})
             except jobcost.JobSpent as exc:
+                if exc.how:
+                    raise Rejected(f"{exc} (only the person gives a list more): tell them what is done and what is left") from None
                 job, _, _, legacy = jobcost.caps_now(self.p, last)
                 how = ("--max-usd of this connection" if exc.flag == "--max-usd" and self._cap_for(last) == self.max_usd
                        and jobcost.of_connection(job, legacy) else f"`ccx resume {last['run_id']} {exc.flag} N` in a terminal")
-                raise Rejected(f"{exc.used} Only the person can raise it ({exc.how or how}): tell them what is done and what is "
+                raise Rejected(f"{exc.used} Only the person can raise it ({how}): tell them what is done and what is "
                                "left") from None
         refusal = self._consent(mode, last)
         if a.get("plan_only"):                             # also when the person has to agree: this is what to tell them
