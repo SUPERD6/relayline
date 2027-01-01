@@ -48,7 +48,10 @@ class Base(AllThree):
             "id": sid, "cwd": cwd or self.cwd, "originator": "codex_cli_rs", "source": "cli"}}
         body = [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}},
                 {"type": "event_msg", "payload": {"type": "user_message", "message": ask}}, *records]
-        return self.codex([head, *at(ago, *body)], age=ago if age is None else age, name=f"rollout-{sid}.jsonl")
+        name = f"rollout-{sid}.jsonl"
+        for before in self.home_codex.rglob(name):      # the same session made older: right after midnight it goes to the folder of
+            before.unlink()                             # the day before, and the first file would stay beside it
+        return self.codex([head, *at(ago, *body)], age=ago if age is None else age, name=name)
 
     def turn(self, f, as_="claude", sid=CSID, prompt="go on with the parser", cwd=None, env=None):
         hook = {"session_id": sid, "transcript_path": str(f), "cwd": cwd or self.cwd, "prompt": prompt,
