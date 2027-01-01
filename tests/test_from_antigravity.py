@@ -75,6 +75,55 @@ def test_what_it_waits_for_is_not_shown_in_a_claude_code_conversation(tmp_path):
         ["claude", "claude", "claude", "codex", "codex", "deepseek", "user", ""]
 
 
+@pytest.mark.parametrize("who,hears", [("antigravity", False), ("claude", True), ("user", True)])
+def test_a_list_in_the_background_promises_a_line_only_where_one_arrives(tmp_path, monkeypatch, who, hears):
+    from types import SimpleNamespace
+    from ccx.commands import common, workqueue
+    said = []
+    monkeypatch.setattr(common, "detach", lambda *a, **k: None)
+    monkeypatch.setattr(workqueue, "_out", said.append)
+    (tmp_path / ".ccx" / "queue").mkdir(parents=True)
+    assert workqueue._background(SimpleNamespace(caller=who, _queue_line=["q", "run"]), tmp_path) == 0
+    assert ("sends you one line" in said[0]["next"]) is hears and "ccx q ls: an item" in said[0]["next"]
+
+
+def test_a_look_ccx_takes_by_itself_and_a_conversation_it_opens_are_not_of_it(typed, tmp_path):
+    import subprocess
+    from types import SimpleNamespace
+    from ccx import latereview, owed
+    from ccx.commands import memory
+    for k, v in {**AGENT, **WAY_IN}.items():
+        typed.setenv(k, v)
+    typed.delenv("CCX_UNHEARD", raising=False)
+    got = []
+
+    def start(argv, *a, env=None, **k):
+        got.append(set(env))
+        return SimpleNamespace(returncode=0)
+    p = paths()
+    (p.state / owed.FOLDER).mkdir(parents=True)
+    typed.setattr(latereview, "agent_around", lambda p: False)
+    typed.setattr(owed, "on", lambda cfg: True)
+    typed.setattr("ccx.config.no_hub", lambda p: False)
+    typed.setattr(owed, "ids", lambda p: ["r"])
+    typed.setattr(owed, "file_of", lambda p, rid: p.state)
+    run = subprocess.run
+    typed.setattr(subprocess, "run", start)
+    assert latereview.kick(p) is True
+    typed.setattr(subprocess, "run", run)
+    (tmp_path / "w").mkdir()
+    typed.chdir(tmp_path / "w")
+    typed.setenv("CCX_CLAUDE_BIN", str(Path(__file__).resolve().parent / "fakes" / "fake_claude.py"))
+    typed.setattr(memory, "transcript_handoff", lambda *a, **k: (tmp_path / "s.jsonl", "what it was about"))
+    typed.setattr(memory, "_suggest_quietly", lambda *a: [])
+    typed.setattr(memory, "_out", lambda out: None)
+    typed.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    typed.setattr(subprocess, "call", lambda argv, cwd=None, env=None: got.append(set(env)) or 0)
+    assert memory.cmd_fresh(SimpleNamespace(launch=True, as_="claude", session=None, max_chars=None, no_model=True, note=None,
+                                            minutes=None, b=None, risk=None)) == 0
+    assert len(got) == 2 and not {*AGENT, *WAY_IN} & (got[0] | got[1]) and "PATH" in got[1]
+
+
 class TestFromThere(Env):
     def test_the_record_says_who_gave_the_job_out_and_the_child_knows_nothing_of_it(self):
         r = self.ccx("run", "say hi", "--to", "claude", "--mode", "read", "--force",
@@ -102,7 +151,7 @@ class TestFromThere(Env):
 
 @pytest.mark.skipif(os.name == "nt", reason="a pseudo-terminal of the system's: not on Windows")
 def test_a_real_terminal_of_its_is_not_the_person_s(tmp_path):
-    """Antigravity gives each command a terminal. Without its words the same line is asked, so the refusal is theirs."""
+    """A command of Antigravity's agent is known as one in a real terminal too."""
     import pty
     import subprocess
     (tmp_path / "w").mkdir()

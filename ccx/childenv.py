@@ -39,7 +39,7 @@ NATIVE_OWN = {"claude": CLAUDE_LOGIN + SHARED_LOGIN + CLAUDE_ROUTE, "codex": OPE
               "dsh": ("DEEPSEEK_API_KEY",), "gemini": GEMINI_LOGIN}
 
 # the way into the lead's open conversation: Claude Code's inbox (ccx/wake.py), and the address and token Antigravity gives
-# its own commands (1.6.7). Never handed to any child, switch or not
+# its own commands (1.6.7). Never handed to an AI that ccx starts, switch or not
 INBOX = ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN")
 # Antigravity's word that it runs a command is looked at before Claude Code's or Codex's (lead.lead_identity): what ccx starts
 # from there is somebody else, so it does not get it

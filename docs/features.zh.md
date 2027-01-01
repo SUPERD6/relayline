@@ -994,7 +994,7 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 别处的改动它看不到、不审查、也撤销不了。可写运行什么都没改时，看运行目录里的 `stderr.<n>.log`：`auto` 用不了的警告会在那里。没获批准的工具调用会被拒绝，ccx 从不点同意，
 所以可写任务请带 `--check`。用 API key（`GEMINI_API_KEY`）的话，要把这个变量名写进
 `security.env_pass`。Antigravity 里的 AI 自己敲的 `ccx` 命令算 AI 敲的，和 Claude Code、Codex 里一样；它派出去的活，记录里写的是
-`antigravity`（在 Linux 上用 `agy` 1.6.7 接假模型看到的；Windows、桌面版和 IDE 还没试过）。
+`antigravity`（在 Linux 上用 `agy` 1.6.7 接假模型看到的；Windows、桌面版和 IDE 还没试过）。从 Antigravity 的命令里再开的别家工具，也会被认成 Antigravity，用 `CCX_LEAD` 点名就不会（`CCX_LEAD=claude`）。
 
 ## 实验性、已测不推荐
 
