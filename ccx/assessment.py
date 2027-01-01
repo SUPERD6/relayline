@@ -264,17 +264,16 @@ def files_before(record: dict) -> dict | None:
 
 
 def unseen_before(record: dict) -> dict | None:
-    """files_before of a run in a copy of its own, without what the reviews of the runs before it saw: nobody has looked at that,
-    whatever the review of this one says ("files" is empty when it could not be told). When this one had none as none was due, also
-    without what earlier ones left that needed none either. None when reviews are switched off. Its piece waits for the person: accepting
-    takes the whole copy, and they would take all of it for reviewed."""
+    """files_before of a run in a copy of its own, without what the reviews of the runs before it saw and what was done, checked and
+    too small for one (delegate._needs_none): nobody has looked at the rest, whatever the review of this one says ("files" is empty
+    when it could not be told). None when reviews are switched off. Its piece waits for the person: accepting takes the whole copy,
+    and they would take all of it for reviewed."""
     if reviews_off(record) or worktree_repo(record.get("cwd")) is None:
         return None
     left = files_before(record)
     if left is None or record.get("files_before_error"):
         return left or ({"run": None, "files": []} if record.get("files_before_error") else None)
-    keys = ("undecided", "unseen") if none_due(record) else ("unseen",)
-    return next((left[k] or None for k in keys if left.get(k) is not None), left)
+    return next((left[k] or None for k in ("undecided", "unseen") if left.get(k) is not None), left)
 
 
 def reviews_off(record: dict) -> bool:

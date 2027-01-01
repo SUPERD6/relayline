@@ -95,6 +95,15 @@ def begins_later(p, it: dict) -> str:
                             + (f" and {more} more" if more > 0 else "") + ("; no review was due for what came after that" if none else "; the review saw only what came after that"), 400)
 
 
+def half_unseen(p, it: dict) -> str:
+    """begins_later for a piece that stands as done and that nobody said yes to, "" for any other: an older ccx called it done, or
+    its work went on after that by hand."""
+    if it.get("status") != "done" or it.get("verdict") is True or it.get("merged") or not it.get("run"):
+        return ""
+    rec = _rec(p, wq.run_that_counts(it)) or {}
+    return "" if assess(rec)["decision"] == "accepted" else begins_later(p, it)
+
+
 def how_reviewed(p, it: dict) -> str:
     """What `ccx q ls` says of the review of a piece, "" when there is nothing to know about it."""
     return not_reviewed(p, it) or begins_later(p, it) or by_each_other(p, it)
@@ -957,7 +966,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         wq.judged(p, q)  # match the grant's preview
     put_aside = {i for i in asked if all_ready and known and i in known and known[i].aside}
     not_tested = {i: why for i in asked if all_ready and i not in put_aside and (why := wq.not_tested(p, items[i]))}
-    asked = [i for i in asked if i not in put_aside and i not in not_tested]   # "all of them" is no word about one that nobody wanted, or looked at
+    not_seen = {i: why for i in asked if all_ready and i not in put_aside and i not in not_tested and (why := half_unseen(p, items[i]))}
+    asked = [i for i in asked if i not in put_aside and i not in not_tested and i not in not_seen]   # "all of them" is no word about one that nobody wanted, or looked at
     if pinned is not None and not dry_run:
         from .grantcheck import merge_change
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
@@ -982,9 +992,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         out["running"] = running                     # not refused: they are simply not finished yet
     if all_ready:                                    # left out, not refused; said, or they would wait unseen
         out["left_unverified"] = [
-            {"id": i, "why": ("its check passes without its change too" if i in not_tested else
+            {"id": i, "why": ("its check passes without its change too" if i in not_tested else not_seen.get(i) or
                               check_not_counted(_rec(p, items[i].get("run"))) or begins_later(p, items[i]) or "it is not verified yet")
-             + "; read its changes, then " + ", then ".join(f"`{x}`" for x in (wq.how_to_take(items[i]) if i in not_tested else [f"ccx q accept {i}"]))} for i in q["order"] if items[i]["status"] == "unverified" or i in not_tested]
+             + "; read its changes, then " + ", then ".join(f"`{x}`" for x in (wq.how_to_take(items[i]) if i in not_tested else [f"ccx q accept {i}"]))} for i in q["order"] if items[i]["status"] == "unverified" or i in not_tested or i in not_seen]
     if put_aside:
         out["left_aside"] = [{"id": i, "why": f"it was put aside; `ccx q accept {i}` takes it in all the same"}
                              for i in q["order"] if i in put_aside]

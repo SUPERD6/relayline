@@ -1654,10 +1654,10 @@ def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict, asides=()) 
 
 
 def _needs_none(run: dict) -> bool:
-    """It ended done and checked, and ccx started no review as none was due: a small change. Not one that was cut off or
-    stopped, or whose review was due and did not come: whether it needs one was never settled."""
+    """It ended well, done and checked, and ccx started no review as none was due: a small change. Not one that was cut off or
+    stopped or ended with an error, or whose review was due and did not come: whether it needs one was never settled."""
     said = assess(run)
-    return (said["execution"] == "finished" and said["delivery"] == "done" and said["decision"] != "rejected" and not unverified_write(run)
+    return (run.get("ok") is True and run.get("kind") in (None, "ok", "ok_self_checked") and said["execution"] == "finished" and said["delivery"] == "done" and said["decision"] != "rejected" and not unverified_write(run)
             and own_review(run) in ("missing", "skipped") and not review_gap(run) and not reviews_off(run))
 
 

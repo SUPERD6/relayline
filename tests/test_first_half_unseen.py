@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from _own_procs import end_own
-from ccx import assessment, autonomy, ledger, queue as wq, workspace
+from ccx import assessment, autonomy, delegate, ledger, queue as wq, workspace
 from test_ccx import ROOT
 from test_late_review import ONE, Late
 from test_stop import wait_for
@@ -89,20 +89,24 @@ class TestFirstHalf(Late):
         self.assertIn("q1", self.all_ready())
 
     def test_finished_by_hand_or_begun_anew_nothing_of_it_is_lost(self):
-        for by_hand in (True, False):
-            with self.subTest(by_hand=by_hand):
+        for way in ("by hand", "given up", "anew"):
+            with self.subTest(way=way):
                 self.tearDown()
                 self.setUp()
                 _, where = self.stopped("zero = 0\n")
-                if by_hand:
+                if way == "by hand":
                     (where / "one.py").write_text(ONE, encoding="utf-8")
                     self.q("done", "q1", "--ok", "1")
                     got = self.q("accept", "q1").stdout
                     self.assertTrue((self.repo / "zero.py").exists() and (self.repo / "one.py").exists(), got)
                 else:
-                    wq.update(self.repo, "q1", resume=False)             # as when its conversation cannot go on
-                    self.q("run", "--retry", "q1")
-                    self.assertNotEqual(Path(self.it()["worktree"]), where)
+                    if way == "given up":
+                        self.q("done", "q1", "--ok", "0")
+                    else:
+                        wq.update(self.repo, "q1", resume=False)             # as when its conversation cannot go on
+                        self.q("run", "--retry", "q1")
+                        self.assertNotEqual(Path(self.it()["worktree"]), where)
+                    self.assertEqual(self.git("-C", str(where), "status", "--porcelain"), "")
                     self.assertIn("zero.py", self.git("-C", str(where), "show", "--stat", "HEAD"))
 
     def test_a_rest_too_small_for_a_review_does_not_hide_the_half_before_it(self):
@@ -143,6 +147,41 @@ class TestFirstHalf(Late):
                 unseen = assessment.unseen_before(last)
                 self.assertEqual(unseen and [f for f in unseen["files"] if f == "zero.py"], left, last["files_before"])
 
+    def test_a_piece_that_stands_as_done_is_looked_at_again_before_all_are_taken(self):
+        """An older ccx called it done; or its work went on by hand after that, a big part of it stopped."""
+        for by_hand in (False, True):
+            with self.subTest(by_hand=by_hand):
+                self.tearDown()
+                self.setUp()
+                first, where = self.stopped("zero = 0\n" if by_hand else BIG)
+                if not by_hand:
+                    (where / "note.txt").write_text("somebody looked\n", encoding="utf-8")
+                one = self.goes_on(first, where)
+                if by_hand:
+                    self.assertEqual(self.it()["status"], "done")
+                    self.steps("codex", {"files": {"big.py": BIG}}, {"files": {"three.py": "three = 3\n"}})
+                    half = json.loads(self.ccx("resume", one["run_id"], "go on").stdout)["run_id"]
+                    cut = {k: v for k, v in self.rec(half).items() if k != "review"}              # as one that `ccx stop` ended
+                    ledger.write_record(self.p.runs / half, {**cut, "ok": False, "kind": "user_stopped", "state": "stopped", "stop_requested": True})
+                    (where / "note.txt").write_text("somebody looked\n", encoding="utf-8")
+                    last = json.loads(self.ccx("resume", half, "the rest").stdout)["run_id"]
+                    self.assertEqual(self.rec(last)["files_before"]["undecided"]["files"], ["big.py"])
+                else:
+                    wq.update(self.repo, "q1", status="done")
+                got = json.loads(self.q("accept", "--all-ready").stdout)
+                self.assertNotIn("q1", [x["id"] for x in got["accepted"]])
+                self.assertIn("nobody reviewed what run", next(x["why"] for x in got["left_unverified"] if x["id"] == "q1"))
+                self.assertFalse((self.repo / "zero.py").exists())
+                self.assertIn("q1", [x["id"] for x in json.loads(self.q("accept", "q1").stdout)["accepted"]])
+
+    def test_a_half_that_ended_with_an_error_was_never_weighed(self):
+        good = {"run_id": "r", "mode": "write", "state": "finished", "ok": True, "result": {"status": "done"}, "check": {"cmd": "pytest -q", "passed": True, "exit": 0}}
+        self.assertTrue(delegate._needs_none(good))
+        for more in ({"ok": False, "kind": "env"}, {"state": "stopped"}, {"result": {"status": "partial"}}, {"check": None}, {"review_mode": "on"}, {"review_off": True},
+                     {"review_mode": "off"}, {"review": {"verdict": "not-run", "error": "x"}}, {"check": {"cmd": "pytest -q", "passed": False, "exit": 1}}):
+            with self.subTest(more=more):
+                self.assertFalse(delegate._needs_none({**good, **more}))
+
 
 class TestUnseenBefore(unittest.TestCase):
     def test_by_what_the_last_review_was(self):
@@ -151,7 +190,7 @@ class TestUnseenBefore(unittest.TestCase):
         for review, more, left in (
                 (good, {}, before), ({**good, "status": "not all seen"}, {}, before), ({**good, "independent": False}, {}, before),
                 ({**good, "mutual": True}, {}, before), (None, {}, before), ({"verdict": "skipped"}, {}, before),
-                (good, {"unseen": {}}, None), (good, {"unseen": part, "undecided": {}}, part), ({**good, "status": "not all seen"}, {"undecided": {}}, before),
+                (good, {"unseen": {}}, None), (good, {"unseen": part, "undecided": {}}, None), ({**good, "status": "not all seen"}, {"undecided": part}, part),
                 (None, {"undecided": {}}, None), (None, {"unseen": part, "undecided": {}}, None), (None, {"unseen": part}, part),
                 ({"verdict": "skipped"}, {"undecided": part}, part)):
             with self.subTest(review=review, more=more), mock.patch.object(assessment, "worktree_repo", return_value=Path("p")):
