@@ -35,7 +35,7 @@ if sys.version_info >= (3, 11):
 
 from . import backup, bashname, memory, synced, waitlist
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
-from .marked import BEGIN, END, upsert_block
+from .marked import BEGIN, END, block_of, upsert_block
 from .agents import all_adapters, bin_argv, find_bin, get
 from .childenv import for_questions
 from .semantic_cli import direct_argv
@@ -344,7 +344,7 @@ def sync_memory(p: Paths, plan: Plan, *, existing_only: bool = False) -> None:
             body = lead_memory_block(p, agent) + ("" if p.memory_index.exists() or minimal_context_on(p)
                                                   else "\n" + memory.SNAPSHOT_TEMPLATE)
         new = upsert_block(old, "memory", body)
-        _note_parts(p, plan, upsert_block("", "memory", body).strip("\n"))
+        _note_parts(p, plan, block_of("memory", body))
         if new != old:
             plan.do(f"{'update managed block in' if cf.exists() else 'create'} {cf}"
                     + ("" if cf.exists() else " with the managed block"), lambda cf=cf, new=new: _write(cf, new))
