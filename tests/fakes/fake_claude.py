@@ -102,7 +102,7 @@ for n, cmd in enumerate(filter(None, os.environ.get("FAKE_BASH", "").split(";;")
     given = json.loads(given if given.startswith("{") else Path(given).read_text(encoding="utf-8"))
     refused = ""
     for entry in given.get("hooks", {}).get("PreToolUse", []) if os.environ.get("FAKE_HOOKS") != "0" else []:
-        for hook in entry["hooks"] if entry["matcher"] == "Bash" else []:
+        for hook in entry["hooks"] if "Bash" in entry["matcher"].split("|") else []:
             r = subprocess.run([hook["command"], *hook["args"]], capture_output=True, encoding="utf-8",
                                input=json.dumps({"tool_name": call["name"], "tool_input": call["input"]}))
             refused = r.stderr if r.returncode == 2 else refused
