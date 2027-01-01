@@ -252,12 +252,13 @@ ccx skills antigravity on             # 先看会改什么
 ccx skills antigravity on --apply     # 把 agent-delegate 技能链接进 ~/.gemini/config/skills，桌面应用、agy 和 IDE 都从这里读
 ```
 
-然后在 Antigravity 里新开一个对话（或输入 `/skills reload`）；`/skills` 里能看到 `agent-delegate`。Windows 上要 `agy` 1.6.2 或更新：
+然后在 Antigravity 里新开一个对话。在 `agy` 里打 `/skills` 能看到 `agent-delegate`（已经开着的对话打 `/skills reload` 重读）。Windows 上要 `agy` 1.6.2 或更新：
 更早的版本认不出 ccx 在那里建的那种链接（[它的更新记录](https://antigravity.google/changelog)）。
 
 - **问不问你**：Antigravity 跑命令前问不问你、让命令出沙箱前问不问你（ccx 必须出去跑，在沙箱里它写不了记录，也连不到另一家），看你在
   Antigravity 里选的权限模式，有的模式不问就放行。想每件派出去之前都看一眼，就选会问的模式，并且只准这一次，不选总是允许。
-- ccx 自己要问你的事，比如[某个项目第一次让 AI 改文件](#first-edit-in-a-new-project)、调高花费上限，还是要在你自己的终端里打。
+- ccx 自己要问你的事，比如[某个项目第一次让 AI 改文件](#first-edit-in-a-new-project)、给正在做的活调高上限，还是要在你自己的终端里打；
+  全部列在[只有你能定的事](threat-model.zh.md#只有你能定的事)。
 - 技能的介绍在 Antigravity 里每轮约占 100 token。
 - 关掉：`ccx skills antigravity off --apply`；`ccx uninstall --apply` 也会拿掉链接。同名的文件夹或链接不是 ccx 建的、或者 ccx 没有记录的，
   只点名，不动。

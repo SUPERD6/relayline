@@ -305,13 +305,15 @@ ccx skills antigravity on             # shows what it would do
 ccx skills antigravity on --apply     # links the agent-delegate skill into ~/.gemini/config/skills, where the app, agy and the IDE look
 ```
 
-Then open a new conversation in Antigravity (or type `/skills reload`); `/skills` lists `agent-delegate`. On Windows it takes
+Then open a new conversation in Antigravity. In `agy`, `/skills` lists `agent-delegate` (`/skills reload` reads it in a conversation
+that is open). On Windows it takes
 `agy` 1.6.2 or later: before that it did not follow the kind of link ccx makes there ([its changelog](https://antigravity.google/changelog)).
 
 - **Whether you are asked** before Antigravity runs a command, and before it runs one outside its sandbox (ccx has to: in there it
   cannot write its records or reach the other agent), depends on the permission mode you chose in Antigravity: some let it
   through without a question. To see each job before it goes out, choose one that asks, and allow it this once, not always.
-- What ccx asks you yourself, such as the [first time AIs may change a project](#first-edit-in-a-new-project) or a higher spending limit, you still type in a terminal of your own.
+- What ccx asks you yourself, such as the [first time AIs may change a project](#first-edit-in-a-new-project) or a higher limit for a
+  job that is under way, you still type in a terminal of your own; the whole list: [what only you decide](threat-model.md#what-only-you-decide).
 - The skill's description takes about 100 tokens of every turn in Antigravity.
 - Off again: `ccx skills antigravity off --apply`; `ccx uninstall --apply` takes the link out too. A folder or link of that name that
   ccx did not make, or has no record of, is named and left.

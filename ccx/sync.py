@@ -700,6 +700,7 @@ def sync_skills(p: Paths, plan: Plan) -> None:
 
 AGY_SKILL = "agent-delegate"
 AGY_SKILL_ON = "ccx skills antigravity on --apply"
+AGY_SKILL_AGAIN = f"ccx has no record that it made it, so remove it yourself, then `{AGY_SKILL_ON}`"
 
 
 def agy_skill_link() -> Path:
@@ -719,9 +720,10 @@ def agy_skill_state(p: Paths) -> tuple[str, str]:
     """("" | ok | missing | info, what to say) for `ccx doctor` and the end of `ccx setup`."""
     link = agy_skill_link()
     if (link / "SKILL.md").exists():
-        return "ok", str(link.parent)
+        return "ok", f"{link}" + (f" -> {_target(link)}" if _is_link(link) else " (a folder of your own)")
     if _is_link(link):
-        return "missing", f"{link} leads nowhere: `ccx sync --apply` puts it right, if ccx made it"
+        noted = str(link) in synced.record(p)[0]["links"]
+        return ("missing", f"{link} leads nowhere: run `ccx sync --apply`") if noted else ("info", f"{link} leads nowhere: {AGY_SKILL_AGAIN}")
     return ("info", f"to give work out from Antigravity as well (experimental): `{AGY_SKILL_ON}`") if _agy_here() else ("", "")
 
 
@@ -749,6 +751,8 @@ def sync_antigravity_skill(p: Paths, plan: Plan, on: bool | None = None) -> None
     elif ours:
         if _norm(Path(made)) != _norm(src):                # ccx stands elsewhere by now
             plan.do(f"point skill link {link} to {src}", lambda: make(old=True))
+    elif there and not link.exists():
+        plan.warnings.append(f"{link} leads nowhere: {AGY_SKILL_AGAIN}")
     elif on and there:
         plan.warnings.append(f"{yours}, so Antigravity goes by that one")
     elif on and not _agy_here():

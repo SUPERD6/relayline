@@ -128,6 +128,15 @@ class TestSkill(Env):
         self.run_ok(*OFF, "--apply")
         self.assertGone()
 
+    def test_moved_and_no_record_of_it_as_in_another_hub(self):
+        self.moved()
+        self.record.unlink()
+        for said in (self.ccx("doctor").stdout, self.run_ok("sync", "--only", "skills", "--apply"), self.run_ok(*ON, "--apply")):
+            self.assertIn(sync.AGY_SKILL_AGAIN, said)
+        sync._unlink(self.link)
+        self.run_ok(*ON, "--apply")
+        self.assertOurs()
+
     def test_also_where_the_persons_own_script_links_the_other_skills(self):
         self.run_ok("init", "--external-sync", f'"{sys.executable}" --version', "--force")
         self.moved()
