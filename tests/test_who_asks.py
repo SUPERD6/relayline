@@ -22,7 +22,7 @@ from test_adapters import AdapterEnv
 
 ROOT = Path(__file__).resolve().parents[1]
 WHY = "this AI is doing a job ccx gave it"
-ROUTES = sorted(set(re.findall(r'"(/api/[a-z0-9/-]+)"', inspect.getsource(ui.UI.__init__).partition("def _post(self)")[2].partition("def _chat_page")[0])))
+ROUTES = sorted(set(re.findall(r'"(/api/[a-z0-9/-]+)"', inspect.getsource(ui.Handler._post))))
 STAY = {"/api/alive", "/api/v1/"}               # the page is open; asks with the name of whoever opened it
 
 

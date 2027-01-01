@@ -1,4 +1,4 @@
-"""No new import from an earlier layer of ccx to a later one (scripts/layers.py, scripts/layers.toml), and five amounts
+"""No new import from an earlier layer of ccx to a later one (scripts/layers.py, scripts/layers.toml), and six amounts
 that may only go down (`AT_MOST`)."""
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ TABLE = {"layers": {"low": ["__init__", "a", "b"], "high": ["c", "d", "d.e", "no
 # text file of the page's own and a hint for people.
 AT_MOST = {
     "lines of delegate.run": (1722, "put the new part in a function of its own that `run` calls"),
+    "lines past 300 in one function": (1480, "put the new part, or an old one, in a function of its own"),
     "inner names of another module": (584, "use what that module offers without a `_`, or make the name one of those"),
     "JSON files named in a shell": (89, "use the module that owns the file: for ccx's own one in `records`, for another tool's "
                                         "one in `tools`"),
@@ -134,6 +135,10 @@ class TheAmounts(unittest.TestCase):
     def test_the_length_of_run_and_the_settings(self):
         text = "def run():\n    def run():\n        pass\n\n    return 1\n"
         self.assertEqual(len(self.of("lines of delegate.run", {"delegate": text, "a": text})), 5)
+        what, long = "lines past 300 in one function", "    pass\n" * 301
+        for head in ("def", "async def"):
+            self.assertEqual(self.of(what, {"delegate": "def run():\n" + long, "a": f"{head} f():\n" + long + "def g():\n    pass\n"}),
+                             ["ccx/a.py f"] * 2)
         text = 'OTHER = {"x": 1}\nSETTINGS = {\n    "a.b": 1,\n    "a.c": 2}\n'
         self.assertEqual(self.of("settings", {"settings": text, "a": text}),
                          ["ccx/settings.py 'a.b'", "ccx/settings.py 'a.c'"])
