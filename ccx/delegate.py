@@ -33,7 +33,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 from typing import NamedTuple
 
-from . import agents, allowlist, alongside, beside, check_programs, check_shell, checkerrors, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
+from . import agents, allowlist, alongside, beside, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
 from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, pictures, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
                recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob, worktree_files)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
@@ -62,6 +62,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
 from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
 from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_status
+from . import checkerrors
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
