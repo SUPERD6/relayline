@@ -15,6 +15,7 @@ from itertools import islice
 from pathlib import Path
 
 from .osproc import exe_path
+from .safely import one_path
 
 GROUP = "CodexSandboxUsers"          # the group the elevated sandbox's accounts are in (codex-cli 0.164.0)
 MOST = 200                           # files one pattern may stand for: Windows is asked about each, one at a time
@@ -51,13 +52,8 @@ def marked(path: str) -> bool | None:
     return any(b"(DENY)" in x and b"(I)" not in x for x in rights)
 
 
-def _one(f: str) -> str:
-    """The same text for every way to write one file."""
-    return os.path.normcase(os.path.realpath(f))
-
-
 def _notes(state: Path) -> tuple[dict[str, str], set[str], list[str], list[str]]:
-    """(every file ccx named, by `_one`; those of them that had an entry before ccx; notes that cannot be read; paths
+    """(every file ccx named, by `one_path`; those of them that had an entry before ccx; notes that cannot be read; paths
     that stand for nothing now)."""
     named, had, bad, gone = {}, set(), [], []
     for note in sorted(_folder(state).glob("*.json")):
@@ -68,8 +64,8 @@ def _notes(state: Path) -> tuple[dict[str, str], set[str], list[str], list[str]]
             bad.append(str(note))
             continue
         files = _files(path)
-        named.update({_one(f): f for f in files})
-        had.update(map(_one, before))
+        named.update({one_path(f): f for f in files})
+        had.update(map(one_path, before))
         if not files:
             gone.append(path)
     return named, had, bad, gone
@@ -89,7 +85,7 @@ def remember(state: Path, paths: list[str]) -> None:
             named, before, *_ = _notes(state)
             ours = set(named) - before
         # not sure counts as there: then it is left alone
-        had = [f for f in _files(path, MOST) if _one(f) not in ours and marked(f) is not False and os.path.lexists(f)]
+        had = [f for f in _files(path, MOST) if one_path(f) not in ours and marked(f) is not False and os.path.lexists(f)]
         try:
             out = open(note, "x", encoding="utf-8")
         except FileExistsError:                  # a job that started at the same time was first

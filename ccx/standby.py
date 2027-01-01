@@ -21,6 +21,7 @@ from .gitpaths import unquoted
 from .gitstate import git, git_z
 from .queueruns import runner
 from .receipt import _tokens
+from .safely import mtime
 from .stop import dispatch_mark
 from .untracked import blobs
 from .wake import trial_hub
@@ -310,10 +311,7 @@ def taken_out(p, rec: dict) -> str | None:
 
 
 def _mtime(f: Path) -> float:
-    try:
-        return f.stat().st_mtime
-    except OSError:
-        return 0.0
+    return mtime(f) or 0.0
 
 
 def _ended(run_dir: Path) -> float:

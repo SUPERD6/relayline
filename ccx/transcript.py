@@ -27,6 +27,7 @@ from pathlib import Path
 from .config import loads_deep_safe
 from .logfile import WRONG_FORM, log_lines, read_records, take_each, text_or_none
 from .osproc import git_exe
+from .safely import mtime
 
 
 class _Later:
@@ -764,14 +765,7 @@ def claude_session_file(session: str, home: Path | None = None) -> Path | None:
     hits = list(base.glob(f"*/{session}.jsonl"))
     if not hits and long_path(base, 260) != base:      # a session in a long-named folder: only seen with the prefix
         hits = list(long_path(base, 260).glob(f"*/{session}.jsonl"))
-    return max(hits, key=_written) if hits else None          # one id in two folders: the one still written to
-
-
-def _written(f: Path) -> float:
-    try:
-        return f.stat().st_mtime
-    except OSError:
-        return 0.0
+    return max(hits, key=lambda f: mtime(f) or 0.0) if hits else None          # one id in two folders: the one still written to
 
 
 def _resolved(cwd) -> str:

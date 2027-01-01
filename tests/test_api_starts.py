@@ -13,6 +13,7 @@ from ccx.api import Caller
 from ccx.commands.ui import _opened_in
 from ccx.config import Paths
 from ccx.lang import table
+from _api_answers import answer_faults
 from test_adapters import FAKES, AdapterEnv
 from test_api_reads import Api
 from test_modules import on, plugin, put
@@ -62,13 +63,13 @@ class Calls(AdapterEnv):
 
     def ask(self, name, caller=ME, **args):
         answer = recorded(lambda: self.api.call(name, args, caller))
-        self.assertEqual(apispec.answer_faults(SPEC, name, answer), [])
+        self.assertEqual(answer_faults(SPEC, name, answer), [])
         self.assertTrue(answer["ok"], answer)
         return answer["data"]
 
     def no(self, code, name, caller=ME, **args):
         answer = self.api.call(name, args, caller)
-        self.assertEqual(apispec.answer_faults(SPEC, name, answer), [])
+        self.assertEqual(answer_faults(SPEC, name, answer), [])
         self.assertFalse(answer["ok"], answer)
         self.assertEqual(answer["error"]["code"], code, answer)
         return answer["error"]["say"]

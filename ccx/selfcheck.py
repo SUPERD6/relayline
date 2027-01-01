@@ -27,6 +27,7 @@ from .gitpaths import remove_tree
 from .jsonfile import atomic_json
 from .ledger import look_record
 from .osproc import ask_text, git_exe, group_flags, kill_tree
+from .safely import as_number
 from .settings import toml_value
 
 LOOK_EVERY_S = 86400       # also a program that looks the same: one started through a small file may have changed behind it
@@ -74,9 +75,9 @@ def check_later(p, cfg: dict) -> bool:
 
 def to_tell(p, cfg: dict) -> list[str]:
     """The lines about tools found broken that no session was told of (`told`) yet; none with routing.self_check off."""
-    told_at = _number(_read_stamp(p))
+    told_at = as_number(_read_stamp(p))
     return [agents.broken_line(a, what) for a, row in agents.self_checks(p).items()
-            if _number(row.get("found")) > told_at and (what := agents.broken(p, cfg, a))]
+            if as_number(row.get("found")) > told_at and (what := agents.broken(p, cfg, a))]
 
 
 def told(p) -> None:
@@ -96,11 +97,7 @@ def names() -> list[str]:
 
 
 def _due(row: dict | None, program: list, now: float) -> bool:
-    return not row or row.get("program") != program or not 0 <= now - _number(row.get("looked")) < LOOK_EVERY_S
-
-
-def _number(value) -> float:
-    return value if isinstance(value, (int, float)) else 0
+    return not row or row.get("program") != program or not 0 <= now - as_number(row.get("looked")) < LOOK_EVERY_S
 
 
 def look(p, cfg: dict, only: str = "due") -> dict[str, dict]:
@@ -126,7 +123,7 @@ def look(p, cfg: dict, only: str = "due") -> dict[str, dict]:
                 row = _still_broken(old, new) if same and old.get("result") == "broken" else new
             out[agent] = row
             kept = agents.self_checks_kept(p)
-            rows = sorted({**kept.get(agent, {}), program[0]: row}.items(), key=lambda x: -_number(x[1].get("looked")))
+            rows = sorted({**kept.get(agent, {}), program[0]: row}.items(), key=lambda x: -as_number(x[1].get("looked")))
             atomic_json(p.state / "cli-check.json",
                         {"fmt": agents.SELF_CHECK_FMT, "agents": {**kept, agent: dict(rows[:PROGRAMS_KEPT])}})
     return out
@@ -149,7 +146,7 @@ def _version(agent: str) -> str:
 
 def line(row: dict) -> tuple[str, str]:
     """(state, text) of one tool's row, for `ccx doctor`."""
-    at = time.strftime("%Y-%m-%d %H:%M", time.localtime(_number(row.get("at"))))
+    at = time.strftime("%Y-%m-%d %H:%M", time.localtime(as_number(row.get("at"))))
     text = f"{row.get('version') or 'version unknown'}, looked at {at}: "
     if row.get("result") == "broken":
         return "FAIL", text + f"{agents.BROKEN.get(row.get('what'), row.get('what'))}. It said: {row.get('said') or 'nothing'}" + (

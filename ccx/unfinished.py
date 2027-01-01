@@ -26,6 +26,7 @@ from pathlib import Path
 from . import autonomy, landing, printed, queue
 from .gitpaths import canonical
 from .jsonfile import atomic_json, read_json
+from .safely import delete
 
 
 def _stem(top: Path) -> str:
@@ -60,14 +61,7 @@ def merged(f: Path | None, head: str) -> None:
 
 
 def drop(p, top: Path, ref: str) -> None:
-    _unlink(record_file(p, top, ref))
-
-
-def _unlink(f: Path) -> None:
-    try:
-        f.unlink()
-    except OSError:
-        pass
+    delete(record_file(p, top, ref))
 
 
 def on_tip(root: Path, tip: str, head: str, prev: str, sha: str) -> bool:
@@ -120,7 +114,7 @@ def look(p, root: Path, top: Path, items, ref: str, clear: bool,
         found, why = _judge(p, root, top, f, items, ref, own)
         if found is None:
             if clear:
-                _unlink(f)
+                delete(f)
                 cleared.append(why)
         elif found["ref"] == ref:
             cut = cut if cut and not cut["id"] else found          # one that cannot be read first: this one waits behind it
@@ -147,7 +141,7 @@ def settle(p, root: Path, top: Path, cut: dict, items: dict) -> bool:
     f = Path(cut["record"])
     found, _ = _judge(p, root, top, f, items, cut["ref"])
     if found is None:
-        _unlink(f)
+        delete(f)
     return found is not None
 
 

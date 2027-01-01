@@ -24,6 +24,8 @@ import re
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+from .safely import one_path
+
 PATHEXT = ".COM;.EXE;.BAT;.CMD"
 PROGRAMS = (".com", ".exe", ".bat", ".cmd")     # started by a bare name from anywhere; other PATHEXT types only by cmd.exe
 # what cmd.exe runs itself: the commands `cmd /?` lists (the file that holds them is cmd.exe)
@@ -50,7 +52,7 @@ class Start(NamedTuple):
 
 def programs_in(cwd: Path) -> dict:
     """For undo.json when a run begins: git says nothing about the files it ignores."""
-    return {"folder": _real(cwd), "names": sorted(f for f in _files(Path(cwd)) if os.path.splitext(f)[1] in PROGRAMS)}
+    return {"folder": one_path(cwd), "names": sorted(f for f in _files(Path(cwd)) if os.path.splitext(f)[1] in PROGRAMS)}
 
 
 def begin(cwd: Path, ref: str | None) -> Start:
@@ -81,10 +83,6 @@ def first_start(snap: dict | None) -> dict | None:
     """For the undo.json of a run that goes on from the one that began with `snap`: where that work began."""
     return snap and (snap.get("chain_start") or
                      {k: snap[k] for k in ("base", "start_tree", "programs", "untracked") if k in snap})
-
-
-def _real(folder: Path | str) -> str:
-    return os.path.normcase(os.path.realpath(folder))
 
 
 def commands(ran: str, cwd: Path) -> list[tuple[str, Path]]:
@@ -162,7 +160,7 @@ def _since(folder: Path, name: str, start: Start, git: Callable) -> str:
         if git(folder, "diff", "--no-ext-diff", "--quiet", at, "--", name)[0] != 0:
             return "changed"
         return "unknown" if start.ref and not ref else "same"       # in HEAD, and since when cannot be read any more
-    if start.folder == _real(folder) and os.path.splitext(name)[1].lower() in PROGRAMS:
+    if start.folder == one_path(folder) and os.path.splitext(name)[1].lower() in PROGRAMS:
         return "unknown" if name.lower() in start.programs else "new"
     if not ref:
         return "unknown"
@@ -181,10 +179,10 @@ def look(ran: str, cwd: Path, env: dict[str, str], git: Callable, start: Start =
     upper = {k.upper(): v for k, v in env.items()}
     exts = [e for e in (upper.get("PATHEXT") or PATHEXT).split(";") if e]
     cwd = Path(os.path.abspath(cwd))
-    root = _real(cwd)
+    root = one_path(cwd)
 
     def inside(entry: str) -> bool:
-        real = _real(entry.strip().strip('"') or ".")
+        real = one_path(entry.strip().strip('"') or ".")
         return real == root or real.startswith(root.rstrip(os.sep) + os.sep)
 
     path = os.pathsep.join(e for e in (upper.get("PATH") or "").split(os.pathsep) if e.strip() and not inside(e))

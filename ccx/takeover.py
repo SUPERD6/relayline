@@ -44,6 +44,7 @@ from typing import Callable
 from . import handoff_files, hookbudget, hooktimeout
 from .jsonfile import atomic_json
 from .logfile import text_or_none
+from .safely import dict_in
 
 TAIL = 256 * 1024           # bytes parsed from the end of a session file
 GLANCE = 16 * 1024          # bytes of it parsed first: most sessions end finished, and that is all there is to know
@@ -359,6 +360,29 @@ def wakes(st: dict) -> bool:
     return st["turn"] in ("done", "stopped") and any(x["now"] and x["wakes"] for x in st["going"].values())
 
 
+def read_tail(fh, size: int, deadline: float, state: Callable, asked: tuple[tuple[bytes, ...], Callable],
+              work: tuple[tuple[bytes, ...], Callable], over: tuple[str, ...] = ("done",)) -> tuple[dict, int | None]:
+    """(where the last turn stands of a file `size` bytes long, where the earliest request it read begins), from the
+    last TAIL bytes; when they hold no request and the turn is not `over`, the last request further back (at most
+    SCAN), for the quote and the turn's key, and whether the turn did any work between that request and the tail.
+    `asked` and `work`: what a line of a request, and of work, holds, and the check that it is one."""
+    start, lines = tail(fh, size)
+    st = state(lines)
+    if st["begun"]:
+        return st, find_on(fh, start, size, *asked) if looks_back(st) else None
+    if not start or st["turn"] in over and not wakes(st):
+        return st, None
+    at = rfind_back(fh, start, deadline, *asked)
+    if at is None:
+        return {**st, "gap": True}, None
+    st = state(whole_lines(fh, at, start, deadline))
+    gap = fh.tell() < start
+    st = {**state(lines, st), "gap": gap or st["gap"]}
+    if not st["work"]:
+        st["work"] = rfind_back(fh, start, deadline, *work, floor=at) is not None
+    return st, at
+
+
 def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callable, waits: tuple[bytes, ...] = (),
               settle: Callable | None = None) -> dict:
     """What `Reader.read` returns, for a file of JSON lines. `state(lines)`: a reader's own parsing; `read_end(size)`
@@ -480,11 +504,7 @@ def _seen_file(p) -> Path:
 
 
 def _seen(p) -> dict:
-    try:
-        d = json.loads(_seen_file(p).read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return dict_in(_seen_file(p))
 
 
 def commit(p) -> None:
