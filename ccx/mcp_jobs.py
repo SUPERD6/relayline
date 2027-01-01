@@ -969,14 +969,14 @@ class Jobs:
 
     def _limits(self, last: dict | None) -> list[str]:
         """The cap of the job as its command line has it. A default is looked up at the other end, including after --bg, and so is
-        the share of a part of a split piece: passing its value would name a cap for the job."""
+        what a part of a split piece may cost: passing its value would name a cap for the job."""
         from . import jobcost
         part = last and jobcost.part_of(self.p, last)
         if self._max_usd is None:
             other = None if part else self._outside_cap(last)
             return ["--max-usd", str(other)] if other and other < self.max_usd else ["--usual-cap"]
-        cap = self._cap_for(last)
-        return ["--max-usd", str(cap), *(["--usual-cap"] if part or cap == self.max_usd else [])]
+        cap = self.max_usd if part else self._cap_for(last)
+        return ["--max-usd", str(cap), *(["--usual-cap"] if cap == self.max_usd else [])]
 
     @property
     def max_usd(self) -> float:
@@ -994,7 +994,7 @@ class Jobs:
         found = jobcost.runs(self.p, last)[0] if last else {}
         theirs = jobcost.named_last({rid: r for rid, r in found.items() if not self._started_here(rid)}, "max_usd") or {}
         part = last and jobcost.part_of(self.p, last)
-        return jobcost.now_for(self.p, part, theirs) if part else theirs.get("max_usd_cap")
+        return jobcost.now_for(self.p, part, found) if part else theirs.get("max_usd_cap")
 
     def _place(self) -> list[str]:
         """The bound project: by its catalog entry when it has one, so that the job is told about it."""

@@ -70,6 +70,15 @@ class _Piece(_Late):
     def count(self):
         return len(list(self.p.runs.iterdir()))
 
+    def went_on(self, rec, name, cost, **more):
+        """Another run with this record's work, written down and not yet in the ledger."""
+        d = self.p.runs / name
+        d.mkdir()
+        got = {**{k: v for k, v in rec.items() if k not in ("queue_run", "parent_run", "queue_dispatch_id", "attempts", "review", "label", "finished_at")},
+               "run_id": d.name, "ts": time.time(), "attempts": [{**ledger.attempts_of(rec)[-1], "ae_usd": cost}], **more}
+        ledger.write_record(d, got)
+        return got
+
 
 class TestGoingOnWithAPieceByHand(_Piece):
     def test_its_cost_is_counted_in_the_list_once(self):
@@ -129,15 +138,6 @@ class TestGoingOnWithAPieceByHand(_Piece):
             told = self.went_on(rec, "20270101-000000-claude-dddddd", 0.25, resumed_from=rec["run_id"], resume_chain=0, label=rec["label"])
             again = {**told, "run_id": "20270101-000000-claude-eeeeee", "resumed_from": told["run_id"], "resume_chain": 1}
             self.assertEqual(list(piececost.pieces_of(self.p, again)), [], "what went on from that answer")
-
-    def went_on(self, rec, name, cost, **more):
-        """Another run with this record's work, written down and not yet in the ledger."""
-        d = self.p.runs / name
-        d.mkdir()
-        got = {**{k: v for k, v in rec.items() if k not in ("queue_run", "parent_run", "queue_dispatch_id", "attempts", "review", "label", "finished_at")},
-               "run_id": d.name, "ts": time.time(), "attempts": [{**ledger.attempts_of(rec)[-1], "ae_usd": cost}], **more}
-        ledger.write_record(d, got)
-        return got
 
     def test_one_that_took_over_the_conversation_is_work_on_the_piece(self):
         """`ccx run --carry-on`: no run it is resumed from, only the conversation (delegate.carried_on names the run in it)."""
@@ -319,6 +319,39 @@ class TestAPartOfASplitPiece(_Piece):
                 got, raised = self.connection(rid, own)
                 self.assertAlmostEqual(got, cap, 6)
                 self.assertEqual(raised, [])
+
+    def on(self, prev, name, own):
+        """That connection's run, written down: what it was held to, as `ccx` records it. (its id, its cap)"""
+        cap, raised = self.connection(prev, own)
+        self.assertEqual(raised, [])
+        rec = self.rec(prev)
+        self.went_on(rec, name, 0.01, resumed_from=prev, resume_chain=1, label=rec["label"], max_usd_cap=cap, usual_cap=True,
+                     caps_given=["max_usd"], caps_named=["max_usd"] if own else [])
+        return name, cap
+
+    def test_a_connection_goes_on_twice_and_the_share_has_grown(self):
+        self.parts(0, "--max-usd", "1")
+        rid = self.it(self.a)["run"]
+        for own in (None, 5):
+            with self.subTest(own=own):
+                wq.update(self.repo, self.b, cost_usd=0.45)
+                first, cap = self.on(rid, f"20270101-00000{own or 0}-claude-aaaaaa", own)
+                self.assertAlmostEqual(cap, 0.55, 6)
+                wq.update(self.repo, self.b, cost_usd=0.2)
+                self.assertAlmostEqual(self.connection(first, own)[0], 0.8, 6)
+                self.assertEqual(self.connection(first, own)[1], [])
+                self.assertAlmostEqual(self.asked(first)[0], 0.8, 6)                # and a plain resume after it
+
+    def test_a_cap_that_a_person_named_outlives_a_connection(self):
+        self.parts(1.0)
+        wq.update(self.repo, self.b, cost_usd=1.0)
+        rid = json.loads(self.resume(self.it(self.a)["run"], "--max-usd", "3").stdout)["run_id"]
+        for own, cap in ((5, 3), (2, 2), (None, 1.0)):                  # without an entry of its own: the usual cap, as for any job
+            with self.subTest(own=own):
+                first, got = self.on(rid, f"20270101-00000{own or 0}-claude-bbbbbb", own)
+                self.assertEqual(got, cap)
+                self.assertEqual(self.connection(first, own), (cap, []))
+                self.assertEqual(self.asked(first)[0], 3)
 
     def test_a_connection_and_the_share_of_the_usual_cap(self):
         self.parts(8)
