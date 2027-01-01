@@ -468,7 +468,8 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
     job, kept, limits, legacy = caps_now(p, prev)
     part = piece if piece and piece[1].get("part") else None
     if part:
-        limits["max_usd"] = now_for(p, part, job[0] if job else {})
+        work = job[0] if job else {prev["run_id"]: prev}
+        limits["max_usd"] = now_for(p, part, work)
     req.legacy_max_usd = None if "max_usd" in req.caps_named else legacy
     # A connection can carry on with its own cap. Its flag alone cannot lift the limit of a job inherited from elsewhere.
     usual = req.usual_cap and of_connection(job, legacy)
@@ -478,7 +479,8 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
         if part and k == "max_usd" and (req.usual_cap or k not in req.caps_named):
             # a connection's cap is a ceiling: it asks for no more than there is. What was not named is what the part may cost now.
             req.max_usd = min(filter(None, (now, had)), default=None) if req.usual_cap else had
-            req.caps_given = tuple(dict.fromkeys((*req.caps_given, k)))
+            if req.usual_cap or not had or _named_for_part(work):      # a share is nobody's `--max-usd` (daymoney.start)
+                req.caps_given = tuple(dict.fromkeys((*req.caps_given, k)))
             continue
         if k in req.caps_named and had and (not now or now > had) and not (usual and k == "max_usd"):
             raised.append(f"--{k.replace('_', '-')} {now or 0}")
@@ -547,12 +549,18 @@ def part_of(p, rec: dict) -> tuple[dict, dict] | None:
     return piece[1:] if piece and piece[2].get("part") else None
 
 
+def _named_for_part(job: dict[str, dict]) -> dict | None:
+    """The run on whose command a person named a cap last for the work on a part itself: not for its list, not by a connection."""
+    named = named_last({rid: r for rid, r in job.items() if queue_piece(r) or not r.get("usual_cap")}, "max_usd")
+    return None if named and queue_piece(named) else named
+
+
 def now_for(p, part: tuple[dict, dict], job: dict[str, dict]) -> float | None:
     """What may be spent in all on this part now, by the runs of its job: the cap that a person named last for the work itself
     (`ccx resume ... --max-usd N`), else its share, not what that was once or the cap of the whole. What an MCP connection passes
     is a ceiling for the run it starts, and no cap of the part."""
-    named = named_last({rid: r for rid, r in job.items() if queue_piece(r) or not r.get("usual_cap")}, "max_usd")
-    return _share(p, *part) if not named or queue_piece(named) else named.get("max_usd_cap")
+    named = _named_for_part(job)
+    return named.get("max_usd_cap") if named else _share(p, *part)
 
 
 def _share(p, q: dict, it: dict) -> float | None:
@@ -607,6 +615,8 @@ def later(p, req, rec: dict, counted: dict) -> None:
         if part := part_of(p, rec):                                 # the others may have used up what it was given then
             req.max_usd = _share(p, *part)
         return
+    if rec.get("usual_cap") and part_of(p, rec):
+        req.usual_cap = True                                        # what its connection allowed holds for its review, too
     try:
         take_over(p, req, rec)
     except JobSpent:

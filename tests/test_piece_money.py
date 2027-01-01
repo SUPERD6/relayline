@@ -342,6 +342,38 @@ class TestAPartOfASplitPiece(_Piece):
                 self.assertEqual(self.connection(first, own)[1], [])
                 self.assertAlmostEqual(self.asked(first)[0], 0.8, 6)                # and a plain resume after it
 
+    def test_the_review_of_a_connections_run_is_held_by_what_the_connection_allowed(self):
+        self.parts(0, "--max-usd", "5")
+        first, cap = self.on(self.it(self.a)["run"], "20270101-000009-claude-cccccc", 0.5)
+        self.assertEqual(cap, 0.5)
+        rec, req = self.rec(first), Request(to="", brief="", max_usd=0.5)
+        with mock.patch.dict(os.environ, self.env):
+            jobcost.later(self.p, req, rec, rec)
+        self.assertEqual(req.max_usd, 0.5)
+
+    def given(self, rid, **named):
+        """Is the cap of a run that goes on with this one somebody's own, for the day's money (daymoney.start)?"""
+        req = Request(to="", brief="", **named)
+        with mock.patch.dict(os.environ, self.env):
+            jobcost.take_over(self.p, req, self.rec(rid))
+        return "max_usd" in req.caps_given and not req.usual_cap
+
+    def test_a_share_is_no_cap_that_somebody_named(self):
+        self.parts(1.0)
+        rid = self.it(self.a)["run"]
+        self.assertFalse(self.given(rid))
+        named = json.loads(self.resume(rid, "--max-usd", "3").stdout)["run_id"]
+        self.assertTrue(self.given(named))
+
+    def test_runs_that_cannot_be_read_leave_the_cap_a_person_named(self):
+        self.parts(1.0)
+        rid = json.loads(self.resume(self.it(self.a)["run"], "--max-usd", "0.1").stdout)["run_id"]
+        with mock.patch.object(jobcost, "runs", side_effect=TypeError("a damaged row")):
+            try:
+                self.assertEqual(self.asked(rid)[0], 0.1)
+            except jobcost.JobSpent as e:
+                self.assertEqual(e.hit["cap"], 0.1)
+
     def test_a_cap_that_a_person_named_outlives_a_connection(self):
         self.parts(1.0)
         wq.update(self.repo, self.b, cost_usd=1.0)
