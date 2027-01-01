@@ -204,6 +204,7 @@ def not_seen_to_run(check: dict) -> str:
     return str(check.get("none_ran") or check.get("unconfirmed") or "")
 
 
+# the note of such a check in its record, and how that is known later: to change these words, go on knowing the old ones
 NOTE_FAILED = ("something in the command hides the exit code of the tests, such as `| tail`, `|| true` or `; echo done`: look at the "
                "failure, and give the check the test command alone, or `set -o pipefail` before a pipe. Or a second try of the tests "
                "passed: then look at the first")

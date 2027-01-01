@@ -583,8 +583,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
               **({"held": held} if held else {})}
     baseline_held = (not (stop_kind or held) and any(x["state"] == BASELINE_FAILED for x in pieces)
                      and all(x["ok"] or x["state"] == BASELINE_FAILED for x in pieces))
-    lacks = {key: ids for key, says in (("pieces_not_tested", misses_the_change), ("pieces_failed_anyway", hides_a_failure))
-             if (ids := [x["id"] for x in pieces if says(x.get("check")) and not x.get("spun_off")])}       # one with a run of its own: that says it
+    lacks = {key: those for key, says in (("pieces_not_tested", misses_the_change), ("pieces_failed_anyway", hides_a_failure))
+             if (those := [x["id"] for x in pieces if says(x.get("check")) and not x.get("spun_off")])}       # one with a run of its own: that says it
     _write_down(p, rec, first, fix_id, pieces, merged, baseline_held, lacks)
     results = []
     unbegun = f"nothing more was started for it: {no_more}" if no_more else ""

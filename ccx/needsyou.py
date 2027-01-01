@@ -282,9 +282,9 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         review = review_of(rec)
         seen = review_shown(review)
         waits = str(review.get("error") or "").removeprefix("not reviewed yet: ")
-        why = (["w_owed_by_hand" if owed.left_to_you(rec) else "w_owed", {"s": waits}] if seen == "owed" else
+        why = (["w_failed_anyway", {}] if failed_anyway(rec) and not_verified(rec) else ["w_owed_by_hand" if owed.left_to_you(rec) else "w_owed", {"s": waits}] if seen == "owed" else
                ["w_mutual", {}] if seen == "mutual" else ["w_part", {"files": _names(files_before(rec))}] if seen == "part" else
-               ["w_failed_anyway" if failed_anyway(rec) else "w_not_tested", {}] if not_verified(rec) else ["w_self_checked", {}] if kind == "ok_self_checked" else None)
+               ["w_not_tested", {}] if not_verified(rec) else ["w_self_checked", {}] if kind == "ok_self_checked" else None)
         ok = _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good")
         # a run in a copy of its own: accepting it is putting it into the project. A piece of a queue has its own order
         apart = None if str(rec.get("label") or "").startswith("q:") or rec.get("main_moved_from") else notin.project_of(rec)

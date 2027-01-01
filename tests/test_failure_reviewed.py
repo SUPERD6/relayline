@@ -80,6 +80,23 @@ class TestSeveral(Env):
         self.j("verify", rec["run_id"], "--ok", "1")
         self.assertEqual(self.told(self.rec(rec["run_id"]))[:3], ("DONE", "DONE", "done"))
 
+    def test_put_right_by_the_run_that_went_on_nothing_of_it_stays(self):
+        """`b` fails and sends the work back once; the tests of `a` pass from then on."""
+        right = FAILS.replace("self.fail('no')", "pass").replace("\n\n\n", "\n")
+        a, b = self.batch(("a", HIDES, "test_bad.py"), ("b", OWN, "page.py"), FAKE_WRITE="side.py=x = 1", FAKE_WRITE_RESUMED=FOOTER + ";test_bad.py=" + right)
+        self.assertEqual((a["ok"], b["ok"]), (True, True), (a, b))
+        fix = self.rec(b["piece_fix"])
+        self.assertNotIn("pieces_failed_anyway", fix)
+        self.assertEqual(self.told(fix)[2:5], ("done", "done", "reviewed"))            # its headline names the edited test
+
+    def test_the_run_that_put_another_piece_right_says_it_too(self):
+        a, b = self.batch(("a", HIDES, "side.py"), ("b", OWN, "page.py"), FAKE_WRITE="side.py=x = 1", FAKE_WRITE_RESUMED=FOOTER)
+        self.assertEqual((a["ok"], b["ok"]), (False, True))
+        fix = self.rec(b["piece_fix"])
+        self.assertEqual(fix["pieces_failed_anyway"], ["a"])
+        self.assertEqual(self.told(fix)[:5], ("UNVERIFIED", "UNVERIFIED", "not verified", "said_done", "not_tested"))
+        self.assertIn(f"ccx verify {fix['run_id']} --ok 1", a["needs_lead"])
+
 
 class TestQueue(RejectEnv):
     def setUp(self):
@@ -111,6 +128,14 @@ class TestQueue(RejectEnv):
         # somebody looked
         self.j("verify", rec["run_id"], "--ok", "1")
         self.assertEqual((self.items()[a]["status"], self.ready()), ("done", [b]))
+
+    def test_gone_on_with_after_it_was_done_the_list_says_what_failed(self):
+        a = self.add("one", check=OWN)
+        self.q("run")
+        self.assertEqual(self.items()[a]["status"], "done")
+        self.j("resume", self.items()[a]["run"], "--check", HIDES, "go on", env={"FAKE_WRITE": FOOTER + "# more\n"})
+        self.assertIn("not verified: its check reports a failed test", self.row(a))
+        self.assertIn(f"{a}: done, but not verified: its check reports a failed test", self.q("run")["next"])
 
     def test_named_it_is_accepted_and_with_all_that_is_ready_it_is_not(self):
         a, b = self.add("one"), self.add("two", check=OWN)

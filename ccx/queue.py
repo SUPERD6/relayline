@@ -1066,7 +1066,7 @@ def run_that_counts(it: dict) -> str | None:
 
 def not_tested(p, it: dict) -> str:
     """assessment.not_verified for a finished piece that nobody accepted and that is not merged yet, "" for any other: its check
-    misses its change. What builds on such a piece goes on all the same. `it`: marked by `judged`."""
+    misses its change, or the newest run of its work reports a failed test. What builds on such a piece goes on all the same. `it`: marked by `judged`."""
     from . import ledger
     from .assessment import not_verified
     from .wholejob import whole
@@ -1076,6 +1076,18 @@ def not_tested(p, it: dict) -> str:
         return not_verified(whole(p, ledger.load_run(p, run_that_counts(it))))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
         return ""
+
+
+def why_not_tested(p, it: dict) -> str:
+    """The same in a few words, for one that `not_tested` names."""
+    from . import ledger
+    from .assessment import failed_anyway
+    from .wholejob import whole
+    try:
+        failed = failed_anyway(whole(p, ledger.load_run(p, run_that_counts(it))))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        failed = False
+    return "its check reports a failed test" if failed else "its check passes without its change too (normal for work that only tidies)"
 
 
 def yes_is_older(it: dict) -> str | None:

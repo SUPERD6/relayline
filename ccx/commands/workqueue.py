@@ -587,7 +587,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             if said:
                 row += f" {said}"
         if wq.not_tested(p, it):
-            row += (" not verified: its check passes without its change too, so look at the change" +
+            row += (f" not verified: {wq.why_not_tested(p, it)}, so look at the change" +
                     ("" if unm or gate and it.get("newer_run") else f"; if it is right: {', then '.join(wq.how_to_take(it))}"))
         if pending := wq.open_question(it):
             row += "; question " + decisions.describe(pending)
@@ -2542,8 +2542,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                            "`ccx q ls` names it, read it first")
     if missed:
         out["not_tested"] = missed
-        actions.append(f"{', '.join(missed)}: done, but not verified: the check passes without that change too, so it says nothing about "
-                       "it (normal for work that only tidies). Look at the change, then " +
+        actions.append(f"{', '.join(missed)}: done, but not verified: " +
+                       "; ".join(dict.fromkeys(wq.why_not_tested(paths(), q["items"][i]) for i in missed)) + ". Look at the change, then " +
                        ", ".join(" then ".join(f"`{x}`" for x in wq.how_to_take(q["items"][i])) for i in missed))
     if gone := [r["id"] for r in out["results"] if r.get("refused") == BRANCH]:
         actions.append(f"{', '.join(gone)}: no start without its branch (see `skipped`): put that branch back, or add the piece again with another one and "

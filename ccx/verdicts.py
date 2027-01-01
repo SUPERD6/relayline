@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from . import lead, learn, ledger, notin, oslock, waitlist, wholejob
-from .assessment import assess, check_status, evidence_source, open_issues, review_status, task_program, unseen_before, unverified_write
+from .assessment import assess, check_status, evidence_source, failed_anyway, open_issues, review_status, task_program, unseen_before, unverified_write
 from .assessment import CHECK_NOT_COUNTED as NOT_COUNTED, check_not_counted, shows_nothing  # noqa: F401 — old imports (#2303)
 from .coverage import reviewed_ok, text
 from .config import Paths
@@ -73,7 +73,7 @@ def how_it_ended(rec: dict) -> tuple[str, str | None]:
         return "failed", None
     if open_issues(rec):                # found in the work before it, no review since: a person looks, nothing does it again
         return "unverified", None
-    if status == PARTIAL or unverified_write(rec) or said["review"] in ("owed", "mutual") or unseen_before(rec):
+    if status == PARTIAL or unverified_write(rec) or said["review"] in ("owed", "mutual") or unseen_before(rec) or failed_anyway(rec):
         return "unverified", None
     return "done", None
 
