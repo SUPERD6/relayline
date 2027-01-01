@@ -8,8 +8,9 @@ from pathlib import Path
 from unittest import mock
 
 from _own_procs import end_own
-from ccx import assessment, autonomy, delegate, ledger, queue as wq, workspace
+from ccx import assessment, autonomy, cli, delegate, grant_actions, ledger, queue as wq, ui_grants, workspace
 from test_ccx import ROOT
+from test_grants_actions_1358 import Verifier
 from test_late_review import ONE, Late
 from test_stop import wait_for
 
@@ -89,7 +90,7 @@ class TestFirstHalf(Late):
         self.assertIn("q1", self.all_ready())
 
     def test_finished_by_hand_or_begun_anew_nothing_of_it_is_lost(self):
-        for way in ("by hand", "given up", "anew"):
+        for way in ("by hand", "given up", "given up by a button", "anew"):
             with self.subTest(way=way):
                 self.tearDown()
                 self.setUp()
@@ -102,6 +103,12 @@ class TestFirstHalf(Late):
                 else:
                     if way == "given up":
                         self.q("done", "q1", "--ok", "0")
+                    elif way == "given up by a button":
+                        argv = ["q", "done", "q1", "--ok", "0", "--cwd", str(self.repo)]
+                        guard = grant_actions.guard(self.p)
+                        guard.approve(gid := guard.draft(**ui_grants.op_for(self.p, ["ccx", *argv], cli.parse), strength="verified")["id"], Verifier())
+                        self.j(*argv, "--grant", gid)
+                        self.assertIs(self.it()["verdict"], False)
                     else:
                         wq.update(self.repo, "q1", resume=False)             # as when its conversation cannot go on
                         self.q("run", "--retry", "q1")
@@ -173,6 +180,33 @@ class TestFirstHalf(Late):
                 self.assertIn("nobody reviewed what run", next(x["why"] for x in got["left_unverified"] if x["id"] == "q1"))
                 self.assertFalse((self.repo / "zero.py").exists())
                 self.assertIn("q1", [x["id"] for x in json.loads(self.q("accept", "q1").stdout)["accepted"]])
+
+    def test_what_was_added_by_hand_and_still_waits_for_its_review(self):
+        one = self.goes_on(*self.stopped("zero = 0\n"))
+        self.steps("codex", {"files": {"big.py": BIG}})
+        last = json.loads(self.ccx("resume", one["run_id"], "go on").stdout)["run_id"]
+        ledger.write_record(self.p.runs / last, {**self.rec(last), "review": {"verdict": "not-run", "error": "nobody could", "reason": "80 changed code lines", "owed": True}})
+        self.assertEqual(self.it()["status"], "done")
+        got = json.loads(self.q("accept", "--all-ready").stdout)
+        why = next(x["why"] for x in got["left_unverified"] if x["id"] == "q1")
+        self.assertIn(f"not reviewed: nobody could; read its changes, then `ccx verify {last} --ok 1`, then `ccx q accept q1`", why)
+        self.assertNotIn("q1", [x["id"] for x in got["accepted"] + got.get("refused", [])])
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nmode = "off"\n', encoding="utf-8")       # then nobody waits for one
+        self.assertIn("q1", self.all_ready())
+
+    def test_what_stands_in_its_way_is_said_first(self):
+        """Judged wrong, and its repair failed: reading it is not what it waits for."""
+        first, where = self.stopped("zero = 0\n")
+        one = self.goes_on(first, where)
+        self.ccx("verify", one["run_id"], "--ok", "0")
+        self.steps("codex", {"files": {"three.py": "three = 3\n"}})
+        last = json.loads(self.ccx("resume", one["run_id"], "mend it").stdout)["run_id"]
+        ledger.write_record(self.p.runs / last, {**self.rec(last), "ok": False, "kind": "check_failed", "check": {"cmd": "pytest -q", "passed": False, "exit": 1}})
+        self.assertTrue(assessment.unseen_before(self.rec(last)))
+        out = self.q("accept", "--all-ready")
+        got = json.loads(out.stdout)
+        self.assertEqual((out.returncode, [x["id"] for x in got["refused"]], got.get("left_unverified")), (2, ["q1"], None), got)
+        self.assertNotIn("nobody reviewed", got["refused"][0]["why"])
 
     def test_a_half_that_ended_with_an_error_was_never_weighed(self):
         good = {"run_id": "r", "mode": "write", "state": "finished", "ok": True, "result": {"status": "done"}, "check": {"cmd": "pytest -q", "passed": True, "exit": 0}}

@@ -62,7 +62,12 @@ def _cli_changes(rows: list[dict]) -> list[dict]:
 def _cmd_q(a) -> int:
     if a.q_cmd in ("budget", "done", "accept") and a.grant is not None:
         from ..grant_actions import run_action
-        return run_action(paths(), a)
+        code = run_action(p := paths(), a)
+        if code == 0 and a.q_cmd == "done" and not a.ok:       # as below; not before, the yes was given for the copy as it was
+            items = wq.load(root_of(a))["items"]
+            for i in a.id:
+                _commit_left(p, items.get(wq.norm_id(i, items)) or {})
+        return code
     root = root_of(a)
     if a.q_cmd == "add":
         if a.plan:

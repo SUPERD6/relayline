@@ -9,7 +9,8 @@ unverified piece here and gave no --check. A merged piece is accepted as `ccx q
 done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
---all-ready skips unverified pieces, those whose check misses their change (#2380) and those put aside (`ccx verify --dismiss`) and names them (`left_unverified`, `left_aside`). Naming one in `q accept` manually accepts it
+--all-ready skips unverified pieces, those whose check misses their change (#2380), those with a part that nobody reviewed though
+they stand as done (half_unseen), and those put aside (`ccx verify --dismiss`) and names them (`left_unverified`, `left_aside`). Naming one in `q accept` manually accepts it
 and lands its branch, if any. Alternatively, `ccx verify <run_id> --ok 1` confirms the run
 first. Use `q accept` for any branch still outstanding.
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
@@ -96,12 +97,15 @@ def begins_later(p, it: dict) -> str:
 
 
 def half_unseen(p, it: dict) -> str:
-    """begins_later for a piece that stands as done and that nobody said yes to, "" for any other: an older ccx called it done, or
-    its work went on after that by hand."""
+    """Of a piece that stands as done and that nobody said yes to: begins_later, or that the review of the run in which its work went
+    on by hand is still due; "" for any other. An older ccx may have called it done too."""
+    from .verdicts import how_it_ended
     if it.get("status") != "done" or it.get("verdict") is True or it.get("merged") or not it.get("run"):
         return ""
-    rec = _rec(p, wq.run_that_counts(it)) or {}
-    return "" if assess(rec)["decision"] == "accepted" else begins_later(p, it)
+    rec = _rec(p, wq.run_that_counts(it))
+    if not rec or assess(rec)["decision"] == "accepted":
+        return ""
+    return begins_later(p, it) or (not_reviewed(p, it) if it.get("newer_run") and how_it_ended(rec)[0] == "unverified" else "")
 
 
 def how_reviewed(p, it: dict) -> str:
@@ -966,7 +970,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         wq.judged(p, q)  # match the grant's preview
     put_aside = {i for i in asked if all_ready and known and i in known and known[i].aside}
     not_tested = {i: why for i in asked if all_ready and i not in put_aside and (why := wq.not_tested(p, items[i]))}
-    not_seen = {i: why for i in asked if all_ready and i not in put_aside and i not in not_tested and (why := half_unseen(p, items[i]))}
+    off = not all_ready or (cfg.get("review") or {}).get("mode") == "off"
+    not_seen = {i: why for i in asked if not off and i not in put_aside and i not in not_tested and (why := half_unseen(p, items[i]))
+                and not (known and i in known and known[i].error or why_not(p, q, items[i], bool(check), root, coming=asked))}    # refused below
     asked = [i for i in asked if i not in put_aside and i not in not_tested and i not in not_seen]   # "all of them" is no word about one that nobody wanted, or looked at
     if pinned is not None and not dry_run:
         from .grantcheck import merge_change
@@ -994,7 +1000,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         out["left_unverified"] = [
             {"id": i, "why": ("its check passes without its change too" if i in not_tested else not_seen.get(i) or
                               check_not_counted(_rec(p, items[i].get("run"))) or begins_later(p, items[i]) or "it is not verified yet")
-             + "; read its changes, then " + ", then ".join(f"`{x}`" for x in (wq.how_to_take(items[i]) if i in not_tested else [f"ccx q accept {i}"]))} for i in q["order"] if items[i]["status"] == "unverified" or i in not_tested or i in not_seen]
+             + "; read its changes, then " + ", then ".join(f"`{x}`" for x in (wq.how_to_take(items[i]) if i in not_tested or i in not_seen else [f"ccx q accept {i}"]))} for i in q["order"] if items[i]["status"] == "unverified" or i in not_tested or i in not_seen]
     if put_aside:
         out["left_aside"] = [{"id": i, "why": f"it was put aside; `ccx q accept {i}` takes it in all the same"}
                              for i in q["order"] if i in put_aside]
