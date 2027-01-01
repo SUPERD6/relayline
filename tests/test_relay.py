@@ -915,9 +915,9 @@ def test_disabled_sync_does_not_modify_foreign_empty_groups():
 
 RELAY_CALLER = {n: "fake-" + n for n in (
     "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "ZAI_API_KEY", "GEMINI_API_KEY", "GH_TOKEN",
-    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN",
     "MYTOOL_API_KEY")}          # on no list; the suffix rule behind a provider address takes it all the same
-RELAY_INBOX = {"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"}
+RELAY_INBOX = {"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"}
 # the target -> what of RELAY_CALLER it keeps: its own login, and what is on no list
 RELAY_KEEPS = {"claude": {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "MYTOOL_API_KEY"},
                "codex": {"OPENAI_API_KEY", "GH_TOKEN", "MYTOOL_API_KEY"}}
