@@ -374,22 +374,46 @@ def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float
         return None
 
 
-def _rises(was, now) -> list[str]:
-    """Of two answers of `_money`: what lets more be spent than before, each in a few words for the person's window; [] for nothing.
-    One that cannot be read counts as more, each part by itself."""
+def _rises(was, now) -> dict[tuple[str, str], str]:
+    """Of two answers of `_money`: what lets more be spent than before, {(which amount, whose): how it changes}; {} for nothing. One
+    that cannot be read counts as more, each part by itself."""
     if was is None or now is None:
-        return ["ccx cannot read how much"]
+        return {("读不出最多能花多少 / ccx cannot read what may be spent then", ""): ""}
 
-    def usd(x: float) -> str:
-        return "no limit" if x == math.inf else f"${x:.15g}"
-    out = [f"queue {usd(was[0])} -> {usd(now[0])}"] * (now[0] > was[0])
-    out += [f"queue spent {usd(was[1])} -> {usd(now[1])}"] * (was[0] < math.inf and now[1] < was[1])
+    def change(had: float, has: float, more: str = "") -> str:
+        return " -> ".join("不限 no limit" if x == math.inf else f"${x:.15g}" for x in (had, has)) + more
+    out, cap_, own_, spent_ = {}, "上限 cap", "预算 budget", "已花 spent"
+    if now[0] > was[0]:
+        out[cap_, "queue"] = change(was[0], now[0])
+    if was[0] < math.inf and now[1] < was[1]:
+        out[spent_, "queue"] = change(was[1], now[1])
     for i, (cap, own, cost) in now[2].items():
-        had = was[2].get(i, (was[3], math.inf, 0))
-        out += [f"{i} cap {usd(had[0])} -> {usd(cap)}"] * (cap > had[0])
-        out += [f"{i} budget {usd(had[1])} -> {usd(own)}"] * (own > had[1])
-        out += [f"{i} spent {usd(had[2])} -> {usd(cost)}"] * (min(cap, own) < math.inf and cost < had[2])
-    return out + [f"{i} cap of its own" for i in sorted(now[4] - was[4])]
+        had, new = was[2].get(i, (was[3], math.inf, 0)), "" if i in was[2] else " (新的 new)"
+        if cap > had[0]:
+            out[cap_, i] = change(had[0], cap, new)
+        if own > had[1]:
+            out[own_, i] = change(had[1], own, new)
+        if min(cap, own) < math.inf and cost < had[2]:
+            out[spent_, i] = change(had[2], cost)
+    return out | {("单算上限 a cap of its own", i): "" for i in now[4] - was[4]}
+
+
+def _rises_said(rises: dict) -> str:
+    """`_rises` for the window, which has little room: pieces with the same change together, and q2 q3 q4 as q2-q4."""
+    same: dict[tuple, list[str]] = {}
+    for (amount, whose), how in rises.items():
+        same.setdefault((amount, how), []).append(whose)
+    out = []
+    for (amount, how), ids in same.items():
+        runs: list[list[int]] = []
+        for n in sorted(int(i[1:]) for i in ids if i[1:].isdecimal()):
+            if runs and runs[-1][1] == n - 1:
+                runs[-1][1] = n
+            else:
+                runs.append([n, n])
+        names = [i for i in ids if not i[1:].isdecimal()] + [f"q{x}" if x == y else f"q{x}-q{y}" for x, y in runs]
+        out.append(" ".join(x for x in (amount, ", ".join(names), how) if x))
+    return "; ".join(out)
 
 
 def _more(was, now) -> bool:
@@ -409,17 +433,18 @@ def _asks_whose(root: Path) -> bool:
         return True
 
 
-def _ask_rise(a, root: Path, rises: list[str]) -> bool:
+def _ask_rise(a, root: Path, rises: dict) -> bool:
     """The Windows Hello window, before lines that let more be spent are taken over. False: no yes, and that is said."""
     line = ["q", "confirm", *(a.ids or ["--all"]), "--ok", str(int(a.ok))]
-    answer, why = personcheck.check("cap", line, str(root), says="; ".join(rises))
+    answer, why = personcheck.check("cap", line, str(root), says=_rises_said(rises))
     if answer == "ok":
         return True
     _out({"ok": False, "refused": "person check", "answer": answer, "why": "nothing was taken over: more could be spent after it, so "
           "the person has to agree in the Windows Hello window, and " + (
               "they did not" if answer == "no" else "they could not be asked, or nobody answered") + f" ({why})",
           "next": "an AI does not try another way and tells the person. The person: type it again and agree in that window; "
-                  "`ccx doctor --person-check check` says what is missing"})
+                  "`ccx doctor --person-check check` says what is missing" + (
+                      "; too much for one window: name a few pieces at a time, `ccx q confirm q1 q2`" if len(rises) > 1 else "")})
     return False
 
 
@@ -437,8 +462,12 @@ def _confirm(a, root: Path) -> int:
     agreed = None                                           # what may be spent after it, as the person agreed to in the window
 
     def may(now: dict, q: dict) -> None:                    # under the lock: `was` may be old by then
+        nonlocal was
         before, after = _money(root, now), _money(root, q)
-        if not (rises := _rises(before, after)) or agreed and (after == agreed[0] or after and not _more(agreed[0], after)):
+        was = before if agreed and was else was             # a minute may have gone by with the window open
+        rises = _rises(before, after)
+        # agreed: no more than they saw, and nothing that they did not see
+        if not rises or agreed and rises.keys() <= agreed[1].keys() and (after == agreed[0] or after and not _more(agreed[0], after)):
             return
         if personcheck.asks():
             raise _AskFirst(after, rises)
