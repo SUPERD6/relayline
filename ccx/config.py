@@ -18,6 +18,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from . import modelswaps, modules
@@ -64,10 +65,20 @@ def lead_name(value: str) -> str:
     return LEAD_ALIASES.get(v.lower(), v)
 
 
+@lru_cache(maxsize=16)
+def _toml_once(text: str) -> dict:
+    return tomllib.loads(text)
+
+
+def parsed_toml(text: str | bytes) -> dict:
+    """`tomllib.loads`, where the same text is asked for again and again: a command reads the settings up to 14 times, and
+    each parse takes longer than the rest of it. The files are read each time all the same. What comes back is the caller's own."""
+    return copy.deepcopy(_toml_once(text if isinstance(text, str) else text.decode()))
+
+
 def _default_providers() -> tuple[str, ...]:
     try:
-        with open(DEFAULT_TIERS, "rb") as f:
-            return tuple(tomllib.load(f).get("providers") or ())
+        return tuple(parsed_toml(DEFAULT_TIERS.read_bytes()).get("providers") or ())
     except (OSError, tomllib.TOMLDecodeError):
         return ("deepseek",)
 
@@ -127,7 +138,7 @@ def user_config() -> dict:
         if any(os.path.lexists(x) and not x.exists() for x in (f, *f.parents)):     # a link to a place that is away now
             raise
         return {}
-    return tomllib.loads(text)
+    return parsed_toml(text)
 
 
 class HubGone(FileNotFoundError):
@@ -365,7 +376,7 @@ def _read_modules_on(p: Paths) -> dict[str, dict]:
     on, providers = [], ()
     for f in (p.user_tiers, p.settings):
         try:
-            got = tomllib.loads(f.read_text(encoding="utf-8"))
+            got = parsed_toml(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         providers = (*providers, *(got["providers"] if isinstance(got.get("providers"), dict) else ()))
@@ -473,7 +484,7 @@ def _read_override(path: Path) -> dict | None:
             time.sleep(0.01)
         else:
             with fh:
-                return tomllib.load(fh)
+                return parsed_toml(fh.read())
         may_be_missing = False  # after any failed open, disappearance is an error
 
 
@@ -483,8 +494,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None, unread
     snapshot = current_snapshot(p)
     if snapshot is not None and documents is None:
         return snapshot
-    with open(DEFAULT_TIERS, "rb") as f:
-        cfg = tomllib.load(f)
+    cfg = parsed_toml(DEFAULT_TIERS.read_bytes())
     for name, module in (MODULES if str(p.hub) == MODULES_HUB else {}).items():     # its own read / write arguments; the person's files go over them
         cfg.setdefault("permissions", {})[name] = copy.deepcopy(module["permissions"])
         if module["billing"] == "per_token":
