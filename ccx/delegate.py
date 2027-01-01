@@ -293,14 +293,14 @@ def _git_stop(oc: Outcome, record: dict) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": record["error"]})
 
 
-def _start_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, result: dict | None) -> dict:
+def _start_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, result: dict | None, prev: dict | None = None) -> dict:
     """Start the independent review in a thread while ccx runs the check. It works on a copy of the record whose
     check is the command as if it passed (what the review is told when its verdict counts at all), so the check's
     own result never races with it."""
     from .workspace import _check_doubt
     shadow = dict(record, result=result)
     shadow["check"] = {"cmd": req.check, "passed": True, **_check_doubt(req.check, cwd),
-                       **check_script.noted(req.check, cwd, run_snapshot(p, record))}
+                       **check_script.noted(req.check, cwd, run_snapshot(p, record), _script_in_doubt(p, prev, req.check))}
     cancel, asked = threading.Event(), []
 
     def go() -> None:
@@ -1588,14 +1588,27 @@ def _settled(run: dict) -> bool:
 
 
 def _script_in_doubt(p: Paths, prev: dict | None, cmd: str) -> tuple[str, dict, list[str]] | None:
-    """`earlier` of check_script.before: the run this one goes on from changed what this check runs, and nobody who may has said yes."""
-    check = (prev or {}).get("check")
-    if not script_in_doubt(check) or check.get("cmd") != cmd or assess(prev)["decision"] == "accepted" or not unproven(check) and review_status(prev) == "passed":
-        return None
-    said = check["script_changed"]
-    since = str(said.get("since") or prev.get("run_id"))
-    snap = run_snapshot(p, {"run_id": since} if since != prev.get("run_id") else prev)
-    return (since, snap, said["files"]) if snap else None
+    """`earlier` of check_script.before: a run of this job before this one changed what its check runs, and nobody who may has said yes."""
+    for _ in range(20):
+        if not isinstance(prev, dict) or assess(prev)["decision"] == "accepted":
+            return None
+        check = prev.get("check")
+        if script_in_doubt(check):
+            if not unproven(check) and review_status(prev) == "passed":
+                return None
+            said = check["script_changed"]
+            since = str(said.get("since") or prev.get("run_id"))
+            snap = run_snapshot(p, {"run_id": since} if since != prev.get("run_id") else prev)
+            return (since, snap, said["files"]) if snap else None
+        if isinstance(check, dict) and check.get("passed") is True and check.get("cmd") == cmd:
+            return None                                       # that one looked already
+        if not is_run_id(before := prev.get("resumed_from")):
+            return None
+        try:
+            prev = ledger.read_record(p.runs / before / "run.json")
+        except (OSError, ValueError):
+            return None
+    return None
 
 
 def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: bool) -> None:
@@ -3566,7 +3579,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Before, only blocked/failed escalated, and a cheap model that wrongly said done stopped there
             # (needed once tradeoff = save picks cheap models first, 2026-10-25)
             if want_review and not defer_review and not stop_file.exists():
-                bg_review = beat.review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result)
+                bg_review = beat.review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result, None if cont else prev)
             # did this attempt change anything: told before the check runs, so files the check writes don't count
             left = _left_unchanged(p, record) if req.mode == "write" else None
             focused = focused_retry(cfg)
@@ -3763,7 +3776,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if not reuse and want_review and bg_review is None and not defer_review and not stop_file.exists():
             # the review runs while ccx runs the check (it needs only the command, not its result); it counts
             # only if the check passes, and is stopped otherwise
-            bg_review = beat.review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result)
+            bg_review = beat.review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result, None if cont else prev)
         if reuse:
             record["check"] = early_check[1]
         else:

@@ -88,9 +88,9 @@ def _joined(base: str, name: str) -> str | None:
     return None if got.startswith(("..", "/")) else got
 
 
-def _asked(cmd: str, top: Path, cwd: Path) -> tuple[dict[str, None], dict[str, list[str]], list[str] | None]:
-    """(the files the command names; those that say what it does, by its program, each with what is asked of it; the settings files that
-    pytest is told of, None when it is not run), from the top of the repository. They need not be there."""
+def _asked(cmd: str, top: Path, cwd: Path) -> tuple[dict[str, None], dict[str, list[list[str]]], list[str] | None]:
+    """(the files the command names; those that say what it does, by its program, each with what every call asks of it; the settings files
+    that pytest is told of, None when it is not run), from the top of the repository. They need not be there."""
     tops = sorted({top.as_posix(), top.resolve().as_posix()}, key=len, reverse=True)
 
     def seen(base: str, name: str) -> str | None:
@@ -112,7 +112,8 @@ def _asked(cmd: str, top: Path, cwd: Path) -> tuple[dict[str, None], dict[str, l
             continue
         run = _runner(toks)
         if run and run[0] == "pytest":
-            pytest = [*(pytest or []), *(x for a, b in zip(run[1], [*run[1][1:], ""]) if a in ("-c", "--config-file") and (x := seen(base, b)))]
+            pytest = [*(pytest or []), *(x for a, b in zip(run[1], [*run[1][1:], ""]) if a in ("-c", "--config-file") and (x := seen(base, b))),
+                      *(x for a in run[1] if a.startswith("--config-file=") and (x := seen(base, a.partition("=")[2])))]
         for i, t in enumerate(toks):
             if t == "-m" and i + 1 < len(toks):                    # python -m tools.verify
                 path = toks[i + 1].replace(".", "/")
@@ -124,7 +125,10 @@ def _asked(cmd: str, top: Path, cwd: Path) -> tuple[dict[str, None], dict[str, l
         program = next((t for t in started[1:] if t in ("tox", "nox")), program) if program.startswith("python") else program
         at = next((seen(base, v) for i, t in enumerate(toks) for f in _FOLDER
                    if (v := toks[i + 1] if t == f and i + 1 < len(toks) else t.partition("=")[2] if t.startswith(f + "=") else "")), None) or base
-        recipes |= {x: [*recipes.get(x, []), *_words(started[1:])] for n in _RECIPES.get(program, ()) if (x := _joined(at, n))}
+        files = _RECIPES.get(program, ())
+        if files == _MAKE and (own := next((b for a, b in zip(started, started[1:]) if a in ("-f", "--file")), None)):
+            files = (own,)
+        recipes |= {x: [*recipes.get(x, []), _words(started[1:])] for n in files if (x := _joined(at, n))}
         if raw[-1].endswith(")") and outside and not _HERE.match(raw[-1]):
             base = outside.pop()
     return named, recipes, pytest
@@ -139,17 +143,21 @@ def _scripts(text: str | None) -> dict | None:
         return None
 
 
-def _is_new(name: str, asked: list[str], was: str | None, now: str | None) -> bool:
-    """Did the recipe file not have yet what the command asks of it? Then it is as new as a new script: `npm run typecheck`, when the task is
-    to add that."""
-    if name.endswith("package.json"):
-        want = next((w for w in asked if w not in ("run", "run-script")), None)
-        want = "test" if want in ("t", "tst") else want
-        old, new = _scripts(was), _scripts(now)
-        return bool(want) and old is not None and new is not None and want not in old and want in new
-    targets = [w for w in asked if "=" not in w]
-    if not name.rpartition("/")[2].lower().endswith("makefile") or not targets or was is None or re.search(r"^[ \t]*[-s]?include\b|%|^[^\t\n#]*\$[^\n=]*:", was, re.M):
-        return False                                                # a target may come from elsewhere
+def _with_old_scripts(asked: list[list[str]], was: str | None, now: str | None) -> dict | None:
+    """The `scripts` of a package.json as they were, with those that the command asks for and that were not there yet, which are as new as a
+    new script: `npm run typecheck`, when the task is to add that. None when one of the two cannot be read."""
+    old, new = _scripts(was), _scripts(now)
+    if old is None or new is None:
+        return None
+    wanted = [next((w for w in call if w not in ("run", "run-script")), "") for call in asked]
+    return {**old, **{w: new[w] for w in wanted if w in new and w not in old}}
+
+
+def _new_targets(asked: list[list[str]], was: str | None, now: str | None) -> bool:
+    """Did the Makefile have none of the targets that the command asks for? Not where one may come from elsewhere."""
+    targets = [w for call in asked for w in call if "=" not in w and not w.isdigit()]
+    if not targets or was is None or not all(asked) or re.search(r"^[ \t]*[-s]?include\b|^[^\t\n#=]*[%$][^\n=]*:(?!=)", was, re.M):
+        return False
 
     def has(text: str | None, target: str) -> bool:
         return bool(re.search(rf"^(?:[^\t\n#:=]*[ ])?{re.escape(target)}(?:[ ][^\n:=]*)?:(?!=)", text or "", re.M))
@@ -179,7 +187,7 @@ def _named_inside(name: str, text: str) -> dict[str, None]:
     return dict.fromkeys(filter(None, (_joined(base, w) for w in words if _for_checks(w) for base in dict.fromkeys(("", posixpath.dirname(name))))))
 
 
-def _handed_on(name: str, text: str, top: Path, cwd: Path) -> tuple[dict[str, list[str]], list[str] | None]:
+def _handed_on(name: str, text: str, top: Path, cwd: Path) -> tuple[dict[str, list[list[str]]], list[str] | None]:
     """The recipe files that a recipe or a shell script hands on to (`test: ; npm test`), and the same of pytest as in _asked."""
     lines = map(str, (_scripts(text) or {}).values()) if name.endswith("package.json") else text[:200_000].splitlines()
     at = cwd if _SHELL.search(name) else (top / name).parent
@@ -217,12 +225,8 @@ def _differs(top: Path, base: str, names: list[str]) -> dict[str, str]:
     return dict(zip(parts[1::2], parts[::2]))
 
 
-def changed(cmd: str, cwd: Path, snap: dict | None) -> dict[str, bool]:
-    """{file the command runs, that was there before the run and is not as it was: does `snap` have its old text}. {} when nothing says
-    so. Raises OSError, ValueError or subprocess.SubprocessError when Git cannot tell."""
-    if not cmd or not snap:
-        return {}
-    top = Path(snap["repo"])
+def _runs(cmd: str, top: Path, cwd: Path) -> tuple[list[str], dict[str, list[list[str]]], list[str] | None]:
+    """_asked, and one step further: what a recipe or a shell script names or hands on to."""
     named, recipes, pytest = _asked(cmd, top, cwd)
     inside: dict[str, None] = {}
     for n in [*named, *recipes]:
@@ -232,10 +236,19 @@ def changed(cmd: str, cwd: Path, snap: dict | None) -> dict[str, bool]:
             further, told = _handed_on(n, text, top, cwd)
             recipes = {**further, **recipes}
             pytest = pytest if told is None else [*(pytest or []), *told]
+    return [*named, *recipes, *inside], recipes, pytest
+
+
+def changed(cmd: str, cwd: Path, snap: dict | None) -> dict[str, bool]:
+    """{file the command runs, that was there before the run and is not as it was: does `snap` have its old text}. {} when nothing says
+    so. Raises OSError, ValueError or subprocess.SubprocessError when Git cannot tell."""
+    if not cmd or not snap:
+        return {}
+    top = Path(snap["repo"])
+    names, recipes, pytest = _runs(cmd, top, cwd)
     told = {n.casefold() for n in pytest or []}
     settings = [*(f"**/{n}" for n in _SETTINGS), *pytest] if pytest is not None else []
     base = diff_base(cwd, snap)
-    names = [*named, *recipes, *inside]
     if not names and not settings:
         return {}
     keys, by_recipe = {n.casefold() for n in names}, {n.casefold(): asked for n, asked in recipes.items()}
@@ -258,9 +271,9 @@ def changed(cmd: str, cwd: Path, snap: dict | None) -> dict[str, bool]:
             if not found[n]:
                 return True
             was, now = show_file(top, base, n), _now(top / n)
-            if _is_new(n, by_recipe[n.casefold()], was, now):
-                return False
-            return last != "package.json" or None in (_scripts(was), _scripts(now)) or _scripts(was) != _scripts(now)
+            if last == "package.json":
+                return (kept := _with_old_scripts(by_recipe[n.casefold()], was, now)) is None or kept != _scripts(now)
+            return not (last.endswith("makefile") and _new_targets(by_recipe[n.casefold()], was, now))
         # not one that only lies in a folder which the command names
         return n.casefold() in keys and (_checks(n) if _IS_SCRIPT.search(n) or "." not in last else _for_checks(last) and not _TEST.search(n))
     return {n: old for n, old in found.items() if not n.startswith(".ccx/") and counts(n)}
@@ -270,10 +283,10 @@ def _now(file: Path) -> str | None:
     return file_text(file) if file.is_file() else None
 
 
-def noted(cmd: str, cwd: Path, snap: dict | None) -> dict:
+def noted(cmd: str, cwd: Path, snap: dict | None, earlier: tuple[str, dict, list[str]] | None = None) -> dict:
     """What the record of a check holds before anybody knows what came of it, for a review that starts beside it."""
     try:
-        files = [*map(_written, changed(cmd, cwd, snap))]
+        files = [*map(_written, _since(cmd, cwd, snap, earlier)[1])]
     except _FAILS:
         return {}
     return {"script_changed": {"files": files[:SHOWN]}} if files else {}
@@ -284,19 +297,24 @@ def _written(name: str) -> str:
     return name.encode("utf-8", "replace").decode("utf-8")
 
 
+def _since(cmd: str, cwd: Path, snap: dict | None, earlier: tuple[str, dict, list[str]] | None) -> tuple[dict | None, dict[str, bool], str | None]:
+    """(what to compare with, `changed` since then, the earlier run when it is that one's start). See `before`."""
+    found = changed(cmd, cwd, snap)
+    if earlier:
+        whole = changed(cmd, cwd, earlier[1])
+        if any(_written(n) in earlier[2] for n in whole):
+            return earlier[1], {n: old for n, old in whole.items() if n in found or _written(n) in earlier[2]}, earlier[0]
+    return snap, found, None
+
+
 def before(checks, cmd: str, cwd: Path, snap: dict | None, task: str = "", *, second: Path | None = None,
            earlier: tuple[str, dict, list[str]] | None = None) -> Callable[[dict], None] | None:
     """To be called before the check runs: None when it is not about this, else what looks at the check once it passed. The folder is
     taken as it is now. `second`: the other folder of a job in two repositories, which lies beside the copy as it is. `earlier`: (the run
     before this one in the job that changed such files and that nobody said yes to, how the folder was before it, those files): where
     this run began is not where they were right."""
-    since = None
     try:
-        found = changed(cmd, cwd, snap)
-        if earlier:
-            all_ = changed(cmd, cwd, earlier[1])
-            if any(_written(n) in earlier[2] for n in all_):
-                since, snap, found = earlier[0], earlier[1], {n: old for n, old in all_.items() if n in found or _written(n) in earlier[2]}
+        snap, found, since = _since(cmd, cwd, snap, earlier)
         if not found:
             return None
     except _FAILS:
@@ -339,9 +357,11 @@ def _again(check: dict, checks, cwd: Path, snap: dict, found: dict[str, bool], t
         if x["status"] != "ready":
             return "unknown", x["reason"]
     top, base = Path(start["repo"]), diff_base(cwd, snap)
+    _, recipes, pytest = _runs(check["cmd"], top, cwd)
+    asked = {n.casefold(): calls for n, calls in recipes.items()}
     texts = {}
     for n in found:                       # its other lines may be what the work needs: new dependencies
-        if n.lower().endswith("package.json") and (old := _scripts(show_file(top, base, n))) is not None and _scripts(now := _now(top / n)) is not None:
+        if n.lower().endswith("package.json") and (old := _with_old_scripts(asked.get(n.casefold(), []), show_file(top, base, n), now := _now(top / n))) is not None:
             texts[n] = json.dumps({**json.loads(now.removeprefix("\ufeff")), "scripts": old}, indent=2, ensure_ascii=False) + "\n"
 
     def run(name: str, **kwargs) -> tuple[bool | None, str, dict]:
@@ -359,79 +379,46 @@ def _again(check: dict, checks, cwd: Path, snap: dict, found: dict[str, bool], t
             return None, "there the command could not test anything", ran
         said = str(ran.get("tail") or "")
         return ran["passed"] and not (one_failed(said) and not one_failed(str(check.get("tail") or ""))), "", ran
-    was = {"put_back": (base, {n: True for n in found if n not in texts}), "texts": texts}
-    old, why, ran = run("old-script", **was)
-    if not old and not set(map(_last, found)) - set(_SETTINGS):           # of pytest. New tests may need what the run added there, a fixture
-        new = _Added(top, base, snap, tree)
-        if not old and (files := _not_loaded(ran)) and all(new.file(_at(top, start["relative_cwd"], f)) for f in files):
-            old, why, ran = run("old-script-and-tests", **{**was, "texts": {**texts, **{_at(top, start["relative_cwd"], f): "" for f in files}}})
-            if ran.get("exit") == 5:                                       # there were no tests but those
-                return "passes", "with them as they were, nothing fails but what the run added"
-        if not old and _only_new(ran, top, start["relative_cwd"], new):
-            return "passes", "with them as they were, no test fails but those the run added"
+
+    def none_there(ran: dict) -> bool:                       # the code is that of `make`, where that runs them
+        return "no tests ran" in (said := str(ran.get("tail") or "")) and not one_failed(said)
+    back = {n: True for n in found if n not in texts}
+    old, why, ran = run("old-script", put_back=(base, back), texts=texts)
+    fine = "it passes with them as they were too"
+    if not old and ran and pytest is not None:               # new tests may need what the run added to the settings, a fixture: without them
+        new, other, gone = _tests_since(top, base, snap, tree)
+        empty = dict.fromkeys(new, "")
+        for name, files in [*([("no-new-tests", {})] if new and not gone else []), *([("old-tests", dict.fromkeys(other, True))] if other else [])]:
+            got, _, ran = run(f"old-script.{name}", put_back=(base, {**back, **files}), texts={**texts, **empty})
+            if got or none_there(ran):
+                old, fine = True, "with them as they were, no test fails but those the run added or changed"
+                break
+            old = old if got is None else False
     if old is None:
         return "unknown", why
     if old:
         if _AWAY.search(check["cmd"]):
             return "unknown", "the command reaches outside the copy, so it may have run the new one"
-        return "passes", "it passes with them as they were too"
+        return "passes", fine
     now, why, _ = run("new-script")
     if not now:
         return "unknown", why or "in a copy of the folder it does not pass with the change either"
     return "fails", "it does not pass with them as they were"
 
 
-def _last(name: str) -> str:
-    return name.rpartition("/")[2].lower()
+_TESTS = re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def[ \t]+(test\w*)|class[ \t]+(Test\w*))", re.M)
 
 
-def _at(top: Path, folder: str, file: str) -> str | None:
-    """A file as pytest names it, from the top of the repository."""
-    return next((x for x in (_joined(folder, file), _joined("", file)) if x and (top / x).is_file()), None)
-
-
-def _not_loaded(ran: dict) -> list[str]:
-    """The files of tests that pytest could not read, when it ended for that."""
-    if ran.get("exit") != 2:
-        return []
-    return list(dict.fromkeys(m[1].replace("\\", "/") for m in re.finditer(r"^ERROR ((?:(?! - |::).)+\.py)(?: - .*)?\s*$", str(ran.get("tail") or ""), re.M)))
-
-
-_DEF = re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)", re.M)
-
-
-class _Added:
-    """Which tests the run added: those in a file that was not there, or whose `def` was not, and that were not elsewhere before."""
-
-    def __init__(self, top: Path, base: str, snap: dict, tree: str) -> None:
-        self.top, self.base = top, base
-        got = subprocess.run([git_exe(top), "diff", "--name-status", "--no-renames", "--no-ext-diff", "-z", base, tree, "--", ":(top,icase)*.py"], cwd=top,
-                             capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", stdin=subprocess.DEVNULL, timeout=60, env=real_objects())
-        if got.returncode:
-            raise OSError("Git could not say what changed")
-        parts = got.stdout.split("\0")
-        self.how = dict(zip(parts[1::2], parts[::2]))
-        self.loose = {unquoted(raw) for raw in snap.get("untracked") or []}
-        # tests that were taken out of a file, or went with it: under another roof they are not new
-        self.gone = {name for n, how in self.how.items() if how != "A" for name in self.defs(show_file(top, base, n)) - self.defs(_now(top / n))}
-        self.lost = any(n.endswith(".py") and not (top / n).is_file() for n in self.loose)          # what was in it is not known
-
-    @staticmethod
-    def defs(text: str | None) -> set[str]:
-        return set(_DEF.findall(text or ""))
-
-    def file(self, at: str | None) -> bool:
-        return bool(at) and self.how.get(at) == "A" and at not in self.loose and not self.lost and not self.defs(_now(self.top / at)) & self.gone
-
-    def test(self, at: str | None, name: str) -> bool:
-        if not at or self.lost or at in self.loose or name in self.gone:
-            return False
-        return self.how.get(at) == "A" or name in self.defs(_now(self.top / at)) - self.defs(show_file(self.top, self.base, at))
-
-
-def _only_new(ran: dict, top: Path, folder: str, new: _Added) -> bool:
-    """Are all tests that fail with pytest's old settings ones that the run added?"""
-    def added(case: str) -> bool:
-        file, _, name = case.partition("::")
-        return new.test(_at(top, folder, file), re.split(r"[\[ ]", name)[0].rpartition("::")[2])
-    return bool(cases := ran.get("failed_cases")) and all(map(added, cases))
+def _tests_since(top: Path, base: str, snap: dict, tree: str) -> tuple[list[str], list[str], bool]:
+    """(the test files that the run added, those that it changed or deleted, did a test go from where it was): a test that only moved or has
+    another name is no new one."""
+    got = subprocess.run([git_exe(top), "diff", "--name-status", "--no-renames", "--no-ext-diff", "-z", base, tree, "--", ":(top,icase)*.py"], cwd=top,
+                         capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", stdin=subprocess.DEVNULL, timeout=60, env=real_objects())
+    if got.returncode:
+        raise OSError("Git could not say what changed")
+    parts = got.stdout.split("\0")
+    how = {n: x for n, x in zip(parts[1::2], parts[::2]) if _TEST.search(n)}
+    loose = {unquoted(raw) for raw in snap.get("untracked") or []}               # they were there, and may fail on purpose
+    new, old = [n for n, x in how.items() if x == "A" and n not in loose], [n for n, x in how.items() if x != "A"]
+    gone = any(set(_TESTS.findall(show_file(top, base, n) or "")) - set(_TESTS.findall(_now(top / n) or "")) for n in old)
+    return new, old, gone or any(_TEST.search(n) and not (top / n).is_file() for n in loose)

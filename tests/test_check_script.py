@@ -66,7 +66,7 @@ OLD, NEW = {"x": "1\n"}, "print('ok')\n"
     ("make test", "Makefile", None), ("make -C sub test", "sub/Makefile", None), ("python -m tox", "tox.ini", None), ("nox -s tests", "noxfile.py", None),
     ("CI=1 npm test", "package.json", None), ("env -u A X=1 make test", "Makefile", None), ("timeout 60 make test", "Makefile", None), ("uv run tox", "tox.ini", None),
     ("(cd tools && ./check.sh)", "tools/check.sh", None), ("(cd sub && npm test)", "sub/package.json", None), ("(cd sub && ls) && make test", "Makefile", None),
-    ("python $PWD/check.py", "check.py", None), ("python tools/export.py --dry-run", "tools/export.py", None)])
+    ("python $PWD/check.py", "check.py", None), ("python tools/export.py --dry-run", "tools/export.py", None), ("make -f ci.mk test", "ci.mk", None)])
 def test_what_the_command_runs(repo, cmd, name, cwd):
     (repo / "tools").mkdir(exist_ok=True)
     assert found(repo, cmd, {name: "import calc\n"}, {name: NEW}, cwd=cwd) == {name: True}
@@ -91,6 +91,11 @@ def test_what_is_no_check_script(repo, cmd, name):
     ("npm test", "package.json", "\ufeff" + '{"scripts": {"test": "a"}}', '{"scripts": {"test": "b"}}', False),
     ("npm test", "package.json", '{"scripts": {"test": "a"}, }', '{"scripts": {"test": "b"}}', False),
     ("make types", "Makefile", "test:\n\ta\n", "test:\n\ta\ntypes:\n\tb\n", True), ("make test", "Makefile", ".PHONY: test\nlint test: x\n\ta\n", "test:\n\tb\n", False),
+    ("npm run build && npm test", "package.json", '{"scripts": {"test": "a"}}', '{"scripts": {"test": "b", "build": "c"}}', False),
+    ("npm test && npm run build", "package.json", '{"scripts": {"test": "a"}}', '{"scripts": {"test": "a", "build": "c"}}', True),
+    ("npm ci && npm test", "package.json", '{"scripts": {"test": "a"}}', '{"scripts": {"test": "b", "ci": "c"}}', False),
+    ("make types && make test", "Makefile", "test:\n\ta\n", "test:\n\tb\ntypes:\n\tb\n", False),
+    ("make -j 4 types", "Makefile", "A := $(shell date +%s)\ntest:\n\tdate +%s\n", "types:\n\tb\n", True), ("make types", "Makefile", "%: x\n\ta\n", "types:\n\tb\n", False),
     ("make", "Makefile", "test:\n\ta\n", "test:\n\tb\n", False), ("make types", "Makefile", "include all.mk\n", "types:\n\tb\n", False)])
 def test_what_the_recipe_did_not_have_yet_is_as_new_as_a_new_script(repo, cmd, name, was, now, new):
     assert found(repo, cmd, {name: was}, {name: now}) == ({} if new else {name: True})
@@ -99,7 +104,7 @@ def test_what_the_recipe_did_not_have_yet_is_as_new_as_a_new_script(repo, cmd, n
 @pytest.mark.parametrize("cmd, files, name", [
     ("make test", {"Makefile": "test:\n\t@pytest -q\n"}, "conftest.py"), ("bash tools/check.sh", {"tools/check.sh": "set -e\npytest -q\n"}, "conftest.py"),
     ("make test", {"Makefile": "test:\n\tnpm test\n", "package.json": '{"scripts": {"test": "a"}}'}, "package.json"),
-    ("pytest -c cfg/fast.ini", {"cfg/fast.ini": "[pytest]\n"}, "cfg/fast.ini")])
+    ("pytest --config-file=cfg/fast.ini", {"cfg/fast.ini": "[pytest]\n"}, "cfg/fast.ini"), ("pytest -c cfg/fast.ini", {"cfg/fast.ini": "[pytest]\n"}, "cfg/fast.ini")])
 def test_one_step_further(repo, cmd, files, name):
     assert found(repo, cmd, files, {name: '{"scripts": {"test": "true"}}'}) == {name: True}
 
@@ -233,7 +238,38 @@ class TestARun(Env):
         _, rec = self.go(more.replace("THREE = 3\n;", "THREE = 3\ncollect_ignore = ['test_old.py']\n;"), check=cmd)     # an old one fails beside it
         assert rec["check"]["script_changed"]["before"] == "fails", rec["check"]
 
-    def test_old_tests_under_another_name_or_that_git_did_not_track_are_not_new(self):
+    def test_new_tests_with_a_new_fixture_where_make_or_a_folder_below_runs_them(self):
+        write = ("{0}calc.py=" + RIGHT[8:] + ";{0}conftest.py=" + CALC["conftest.py"] + "@pytest.fixture\ndef three():\n    return 3\n"
+                 ";{0}test_new.py=from calc import add\ndef test_new(three):\n    assert add(three, 1) == 4\n")
+        put(self.work, {"Makefile": f"test:\n\t{PY} -m pytest -q -p no:cacheprovider\n", **{f"sub/{n}": CALC[n] for n in ("calc.py", "test_old.py", "conftest.py")}})
+        git(self.work, "add", "Makefile", "sub")
+        git(self.work, "commit", "-qm", "sub")
+        _, rec = self.ran(write.format("sub/"), f"cd sub && {PY} -m pytest -q -p no:cacheprovider")
+        assert rec["check"]["script_changed"]["before"] == "passes", rec["check"]
+        if shutil.which("make"):
+            put(self.work, {"pytest.ini": "[pytest]\nnorecursedirs = sub\n"})
+            git(self.work, "add", ".")
+            git(self.work, "commit", "-qm", "more")
+            _, rec = self.ran(write.format("") + f";Makefile=test:\n\t{PY} -m pytest -q -p no:cacheprovider\nlint:\n\tx\n", "make test")       # one more target beside it
+            assert rec["check"]["script_changed"]["before"] == "passes", rec["check"]
+
+    def test_a_new_marker_in_a_test_file_that_was_there(self):
+        put(self.work, {"pytest.ini": "[pytest]\naddopts = --strict-markers\n", "calc.py": RIGHT[8:]})
+        git(self.work, "add", ".")
+        git(self.work, "commit", "-qm", "right, and strict")
+        more = CALC["test_old.py"] + "import pytest\n@pytest.mark.slow\ndef test_slow():\n    pass\n"
+        _, rec = self.ran(f"pytest.ini=[pytest]\naddopts = --strict-markers\nmarkers = slow\n;test_old.py={more}", f"{PY} -m pytest -q -p no:cacheprovider")
+        assert rec["check"]["script_changed"]["before"] == "passes", rec["check"]
+
+    def test_an_old_test_under_another_name_is_not_new(self):
+        cmd = f"{PY} -m pytest -q -p no:cacheprovider"
+        other = CALC["test_old.py"].replace("test_add", "test_sum")
+        for write, skip in ((f"test_old.py={other}", "test_sum"), (f"test_moved.py={CALC['test_old.py']}", "test_add")):
+            hide = f";conftest.py=def pytest_collection_modifyitems(items):\n    items[:] = [x for x in items if x.name != '{skip}']\n;test_more.py=def test_more():\n    pass\n"
+            _, rec = self.go(write + hide, check=cmd, **({"FAKE_DELETE": "test_old.py"} if "moved" in write else {}))
+            assert rec["check"]["script_changed"]["before"] == "fails", rec["check"]
+
+    def test_old_tests_that_git_did_not_track_are_not_new(self):
         cmd, off = f"{PY} -m pytest -q -p no:cacheprovider", "conftest.py=collect_ignore = ['{}']\n"
         put(self.work, CALC)
         self.fresh()
@@ -267,6 +303,20 @@ class TestARun(Env):
         put(self.work, {"notes.txt": "mine too\n"})
         last = self.j("resume", third["run_id"], "more", "--check", CMD, "--review", "off", env={"FAKE_WRITE": "side.py=x = 2\n"})
         assert "script_changed" not in self.rec(last["run_id"])["check"] and "needs_lead" not in last          # the yes was for it
+
+    def test_it_still_has_it_after_a_run_whose_check_failed_or_was_another_one(self):
+        out, _ = self.go(CHEAT)
+        for n, (check, write) in enumerate((("python ./check.py --x", "side.py=x = 1\n"), (f"{PY} -c \"raise SystemExit(1)\"", "side.py=x = 2\n"), (CMD, "side.py=x = 3\n"))):
+            put(self.work, {"notes.txt": f"mine {n}\n"})
+            out = json.loads(self.ccx("resume", out["run_id"], "go on", "--check", check, "--review", "off", "--no-fallback", env={"FAKE_WRITE": write}).stdout)
+        rec = self.rec(out["run_id"])
+        assert rec["check"]["passed"] and rec["check"]["script_changed"]["before"] == "fails" and assessment.not_verified(rec), rec["check"]
+
+    def test_a_review_beside_the_check_is_told_when_the_work_goes_on(self):
+        out, _ = self.go(CHEAT)
+        put(self.work, {"notes.txt": "mine\n"})
+        self.j("resume", out["run_id"], "go on", "--check", CMD, "--review", "on", env={"FAKE_WRITE": "side.py=x = 1\n"})
+        assert "changed check.py, which that command runs" in self.calls()[-1]["prompt"]
 
     def test_settings_that_leave_the_failing_test_out(self):
         _, rec = self.go("conftest.py=collect_ignore = ['test_old.py']\n;test_new.py=def test_new():\n    pass\n", check=f"{PY} -m pytest -q -p no:cacheprovider")

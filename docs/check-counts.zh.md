@@ -35,9 +35,10 @@ AI 把 `check.py` 改成一定通过，`python check.py` 就会过。所以一�
   `python export.py`）要你点一次头：写它的人也写了判它的东西；
 - `npm test`（还有 pnpm、yarn、bun）看 `package.json` 里的 `scripts`，`make` 看 `Makefile`，`just`、`task`、`tox`、`nox` 看各自的文件；
 - 上面这些和 shell 脚本再往下一步写到或转交的：`npm test` 里写着 `"test": "node tools/check.mjs"`，`make test` 里跑 `npm test` 或 `pytest`。
-  旧文件里还没有的脚本或目标（任务就是加一个 `npm run typecheck`）算新的，不算改了检查；
-- `pytest` 看它的设置（`pytest.ini`、`pyproject.toml`、`setup.cfg`、`tox.ini` 里和它有关的部分）和 `conftest.py`。换回原来的以后，没过的全是
-  这件活新加的测试（可能要用它新加的 fixture），算过了。只是改名、搬家的测试，和 Git 没跟踪的测试，不算新加的。
+  旧文件里还没有的脚本或目标（任务就是加一个 `npm run typecheck`）算新的，不算改了检查。一条 `make` 命令同时要旧目标和新目标的，要你点一次头；
+- `pytest` 看它的设置（`pytest.ini`、`pyproject.toml`、`setup.cfg`、`tox.ini` 里和它有关的部分）和 `conftest.py`。新测试可能要用这件活
+  新加的 fixture 或 marker，所以换回旧设置没过时，ccx 再拿掉新加的测试文件跑一遍，还不过就把改过的测试文件也换回原来的再跑一遍，有一遍过了就算过。
+  只是搬家、改名的测试，和 Git 没跟踪的测试，仍然要能过。
 
 「没过」要同时满足：同样一份副本里，用新的能过，换回原来的不过。这时活算没核实，别家审过也不算。回执写 `UNVERIFIED` 和
 `needs_lead: not_tested: ...`，带上文件名；别处的写法和[检查没测到改动](check-baseline.zh.md#检查没测到改动的活)一样。看一眼那个文件，改得对就
@@ -45,9 +46,9 @@ AI 把 `check.py` 改成一定通过，`python check.py` 就会过。所以一�
 这件活换一次运行接着做，仍算没核实，直到有人点头，或者原来的脚本换了回来。这不算失败，也不会重做。
 副本里没能跑（命令写了这个文件夹的全路径，或者副本里缺东西）时，有审查通过就够：审查的人会被告知改了哪个文件。
 
-看不出来的：新写的脚本，脚本再去导入或读取的文件，被 Git 忽略的文件，用 `npm -w`、`pnpm --filter` 点名的包，jest 等别的测试工具的设置，
+看不出来的：新写的脚本（新加的 `conftest.py`、`pytest.ini` 也是），脚本再去导入或读取的文件，被 Git 忽略的文件，用 `npm -w`、`pnpm --filter` 点名的包，jest 等别的测试工具的设置，
 没用 Git 的文件夹，还有 `ccx relay` 自己跑的检查（它快要退掉了）。改了测试文件（`test_*.py`）仍按原来的规矩。
-多花的时间：换回原来的也过，多跑一遍检查；没过，多跑两遍；没改这类文件就不多跑。
+多花的时间：换回原来的也过，多跑一遍检查；没过，多跑两遍，改了 pytest 设置的最多四遍；没改这类文件就不多跑。
 
 ## 怎么办
 

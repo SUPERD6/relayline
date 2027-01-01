@@ -39,10 +39,11 @@ What counts as run by the command:
 - the `scripts` in `package.json` for `npm test` (also pnpm, yarn, bun), the `Makefile` for `make`, and the files of `just`, `task`, `tox` and `nox`;
 - what one of these, or a shell script, names or hands on to, one step further: `npm test` with `"test": "node tools/check.mjs"`,
   `make test` that runs `npm test` or `pytest`. A script or target that was not in the old file (`npm run typecheck`, when the task is to
-  add it) is new and does not count;
-- for `pytest`, what its settings say (`pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`) and `conftest.py`. When with the old ones only
-  tests fail that the run added, which may need its new fixture, that counts as passed. A test that was only renamed or moved, or that Git did
-  not track, is not one of those.
+  add it) is new and does not count. A `make` command that asks for an old target and a new one needs your yes;
+- for `pytest`, what its settings say (`pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`) and `conftest.py`. New tests may
+  need what the run added there, a fixture or a marker. So when it does not pass with the old settings, ccx runs it once more without the
+  test files that the run added, and once more with the changed ones as they were: when one of these passes, that counts as passed. A test that
+  was only moved or renamed, or that Git did not track, still has to pass.
 
 With the old version it *does not pass* only when it does in such a copy with the new one: then the work is not verified and no review makes up
 for it. The receipt says `UNVERIFIED` and `needs_lead: not_tested: ...` with the file, and every other place what it says of
@@ -52,10 +53,10 @@ another run, it stays not verified until somebody says yes or the old script is 
 done again. When the command *could not be run* there (it names the folder by its full path, or the copy lacks what it needs),
 a review that passed is enough: the reviewer is told which file was changed.
 
-Not seen: a new script, a file that the script imports or reads, one that Git ignores, a package named by `npm -w` or `pnpm --filter`, settings of
+Not seen: a new script, also a new `conftest.py` or `pytest.ini`, a file that the script imports or reads, one that Git ignores, a package named by `npm -w` or `pnpm --filter`, settings of
 jest and other runners, a folder without Git, and the check of `ccx relay`, which is on its way out.
 Changed test files (`test_*.py`) keep their own rules. It costs one more run of the check when it passes with the old version,
-and two when it does not; nothing when no such file was changed.
+and two when it does not, up to four with pytest's settings; nothing when no such file was changed.
 
 ## What to do
 
