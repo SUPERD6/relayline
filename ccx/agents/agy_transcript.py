@@ -340,24 +340,7 @@ def read(f: Path, size: int, deadline: float) -> dict:
 
 
 def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
-    """(where the last turn stands of a log `size` bytes long, where the earliest request it read begins), from the
-    last TAIL bytes; with no request in them and the turn not settled, the last request further back (at most SCAN)
-    for the quote and the turn's key, and whether work was done in between."""
-    start, lines = tk.tail(fh, size)
-    st = state(lines)
-    if st["begun"]:
-        return st, tk.find_on(fh, start, size, (b'"USER_INPUT"',), _prompt) if tk.looks_back(st) else None
-    if not start or st["turn"] == "done" and not tk.wakes(st):
-        return st, None
-    at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
-    if at is None:
-        return {**st, "gap": True}, None
-    st = state(tk.whole_lines(fh, at, start, deadline))
-    gap = fh.tell() < start
-    st = {**state(lines, st), "gap": gap or st["gap"]}
-    if not st["work"]:
-        st["work"] = tk.rfind_back(fh, start, deadline, (b'"PLANNER_RESPONSE"',), _work_line, floor=at) is not None
-    return st, at
+    return tk.read_tail(fh, size, deadline, state, ((b'"USER_INPUT"',), _prompt), ((b'"PLANNER_RESPONSE"',), _work_line))
 
 
 READER = tk.Reader(find=find, read=read, state=state, settle=_settle)

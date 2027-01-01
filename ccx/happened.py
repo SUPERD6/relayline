@@ -13,6 +13,7 @@ from . import events, hookbudget
 from .assessment import in_words, not_seen_to_run, review_shown
 from .jsonfile import read_json
 from .printed import one_line
+from .safely import as_dict, as_number
 
 WAIT = 0.3                      # for another ccx that writes there: the caller may hold a lock others wait for
 # what undone.json says was not taken back
@@ -21,16 +22,8 @@ _APART = ("dismissed", "left_out", "piece", "abandoned")        # each of these 
 _said: set[str] = set()
 
 
-def _dict(v) -> dict:
-    return v if isinstance(v, dict) else {}
-
-
 def _rows(v) -> list[dict]:
-    return [_dict(x) for x in v] if isinstance(v, list) else []
-
-
-def number(v) -> float:
-    return v if isinstance(v, (int, float)) else 0
+    return [as_dict(x) for x in v] if isinstance(v, list) else []
 
 
 def _data(**fields) -> dict:
@@ -57,7 +50,7 @@ def _check(chk: dict, **more) -> tuple[str, str, dict]:
 def facts(run_dir: Path, rec: dict) -> list[tuple[str, str, dict]]:
     """[(kind, who, data)] that this record, its stop.request and its undone.json say, oldest first; [] for a run of an
     older ccx, which did not write down who: its lines would have wrong times."""
-    began = _dict(rec.get("started_by"))
+    began = as_dict(rec.get("started_by"))
     if "who" not in began:
         return []
     who, more = _by(began)
@@ -69,11 +62,11 @@ def facts(run_dir: Path, rec: dict) -> list[tuple[str, str, dict]]:
             "agent", "model", "effort", "ok", "kind", "seconds")})))
     checks = [] if rec.get("checks_of") else _rows(rec.get("checks"))       # else of the run that finished this one's work
     out += [_check(c, n=n) for n, c in enumerate(checks, 1)]
-    if last := _dict(rec.get("check")):                     # the one that counts, when it is not the last of them as it was
+    if last := as_dict(rec.get("check")):                     # the one that counts, when it is not the last of them as it was
         row = _check(last)
         if not checks or row != _check(checks[-1]):
             out.append(("check", "ccx", {**row[2], "counts": True}))
-    if review := _dict(rec.get("review")):
+    if review := as_dict(rec.get("review")):
         found, shown = review.get("issues"), review_shown(review)
         out.append(("review", "ccx", _data(run=review.get("run_id"), verdict=review.get("verdict"), by=review.get("by"),
                                            shown=shown if shown != review.get("verdict") else None, late=review.get("late") or None,
@@ -81,12 +74,12 @@ def facts(run_dir: Path, rec: dict) -> list[tuple[str, str, dict]]:
     asked, why = read_json(run_dir / "stop.request")
     if asked or why:
         who, more = _by(asked or {})
-        out.append(("stop", who, _data(ts=_dict(asked).get("ts"), **more)))
+        out.append(("stop", who, _data(ts=as_dict(asked).get("ts"), **more)))
     if rec.get("state") not in (None, "running"):
         out.append(("end", "ccx", _data(state=rec["state"], ok=rec.get("ok"), kind=rec.get("kind"))))
     later = []
     for name in ("verdict", "dismissed", "left_out"):
-        if said := _dict(rec.get(name)):
+        if said := as_dict(rec.get(name)):
             who, more = _by(said)
             later.append(("verdict", who, _data(ts=said.get("ts"), **more, **(
                 {"ok": said.get("ok"), "soft": said.get("soft")} if name == "verdict" else {name: True}))))
@@ -96,7 +89,7 @@ def facts(run_dir: Path, rec: dict) -> list[tuple[str, str, dict]]:
         who, more = _by(done)
         out_of = [x for k in UNDO_LISTS if isinstance(done.get(k), list) for x in done[k]]
         later.append(("undo", who, _data(ts=done.get("ts"), **more, **{"with": done.get("undone_with")}, left=len(out_of) or None)))
-    return out + sorted(later, key=lambda r: number(r[2].get("ts")))
+    return out + sorted(later, key=lambda r: as_number(r[2].get("ts")))
 
 
 def _which(kind: str, data: dict) -> tuple:
@@ -106,9 +99,9 @@ def _which(kind: str, data: dict) -> tuple:
 def missing(rows: list[dict], said: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
     """Those of `said` that are not the last word of `rows` on the same thing. What was said and is not any more is no
     event: an older copy of the record may have been written over it."""
-    last = {_which(r["kind"], _dict(r.get("data"))): (r.get("who"), r.get("data")) for r in rows}
+    last = {_which(r["kind"], as_dict(r.get("data"))): (r.get("who"), r.get("data")) for r in rows}
     out = [(kind, who, data) for kind, who, data in said if last.get(_which(kind, data)) != (who, data)]
-    ended = _dict(last.get(_which("end", {}), (None, None))[1]).get("state")
+    ended = as_dict(last.get(_which("end", {}), (None, None))[1]).get("state")
     if any(kind == "review" and data.get("late") for kind, _, data in said):    # what it found is the record's kind now: no second end
         out = [x for x in out if x[0] != "end" or x[2].get("state") != ended]
     return out
@@ -142,7 +135,7 @@ def note(run_dir: Path, rec: dict | None, kind: str, data: dict, behind: dict) -
 def began(run_dir: Path) -> dict:
     """What was written down when this run began (`facts`), for when its record does not say. {}: nothing."""
     try:
-        return _dict(next((r for r in events.read(run_dir)[0] if r["kind"] == "start"), {}).get("data"))
+        return as_dict(next((r for r in events.read(run_dir)[0] if r["kind"] == "start"), {}).get("data"))
     except OSError:
         return {}
 
@@ -174,7 +167,7 @@ def lines(run_dir: Path, rec: dict | None) -> list[tuple[str, str]]:
         rows, bad = events.read(run_dir)
         if bad:
             out.append(("", f"{bad} damaged line(s) in {events.NAME}"))
-        told = [(_when(r), _words(r["kind"], r.get("who"), _dict(r.get("data")))) for r in rows]
+        told = [(_when(r), _words(r["kind"], r.get("who"), as_dict(r.get("data")))) for r in rows]
         told += [(_when({"data": data}), _words(kind, who, data) + " (from its record: it was not written down when it happened)")
                  for kind, who, data in missing(rows, facts(run_dir, rec or {}))]
     except Exception as e:  # noqa: BLE001
@@ -184,7 +177,7 @@ def lines(run_dir: Path, rec: dict | None) -> list[tuple[str, str]]:
 
 def _when(row: dict) -> str:
     """Its own time, else that of the line; the person's clock."""
-    ts = _dict(row.get("data")).get("ts")
+    ts = as_dict(row.get("data")).get("ts")
     try:
         at = datetime.fromtimestamp(ts) if ts else datetime.fromisoformat(row["at"].replace("Z", "+00:00")).astimezone()
         return at.strftime("%Y-%m-%d %H:%M:%S")

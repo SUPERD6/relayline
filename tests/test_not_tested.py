@@ -13,6 +13,7 @@ from ccx import api as interface
 from ccx import apispec, assessment, desk_events, lang, leadview, mcp_jobs, needsyou, workbench
 from ccx.api import Caller
 from ccx.config import Paths
+from _api_answers import answer_faults
 from test_adapters import AdapterEnv
 from test_check_baseline import git
 from test_mcp_jobs import SERVER
@@ -62,7 +63,7 @@ class Env(AdapterEnv):
 
     def api(self, rec, lang="en"):
         answer = interface.Api(self.p).call("job", {"id": rec["run_id"], "trial": True, "lang": lang}, Caller("person"))
-        self.assertEqual(apispec.answer_faults(apispec.load(), "job", answer), [])
+        self.assertEqual(answer_faults(apispec.load(), "job", answer), [])
         return answer["data"]["job"]
 
     def desk(self, rec):

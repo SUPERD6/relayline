@@ -1152,317 +1152,346 @@ def _task_folders(p: Paths, rd: Reader) -> set[Path]:
     return folders
 
 
+class _Page:
+    """What `collect` puts together for one look at the page, step by step: each step needs what the ones before it found."""
+
+    def __init__(self, p: Paths, project: Path | None, days: float, rd: Reader | None, now: float | None):
+        self.p, self.rd, self.now = p, rd or Reader(p), now or time.time()
+        self.since = self.now - days * 86400
+        self.cfg = load_config(self.p)
+        from . import ledger
+        self.billing = ledger.billing_config(self.cfg)
+        self.rd.skipped.clear()                               # counted again below, for the files this page shows
+        rows = self.rd.ledger_rows()
+        booked = {r.get("run_id"): r for r in rows if not r.get("type")}
+        self.verdicts = ledger.last_verdicts(rows)
+        self.recs: dict[str, dict] = {}
+        self.scratch, self.starts, self.unread_starts = scratch_roots(self.p), {}, 0
+        if self.p.runs.exists():
+            for d in self.p.runs.iterdir():
+                f = d / "run.json"
+                try:
+                    st, start = record_or_start(d, self.now, self.since, self.scratch)
+                except (OSError, ValueError, RuntimeError):
+                    self.unread_starts += 1
+                    continue
+                if start:
+                    self.starts[d.name] = start
+                if st is None or st.st_mtime < self.since:
+                    continue
+                rec = self.rd.json_file(f, stat=st)
+                if (not isinstance(rec, dict) or rec.get("run_id") != d.name) and (d / "bg.pending").exists():
+                    self.unread_starts += 1           # a damaged first record must not bring the pending row back
+                    continue
+                if isinstance(rec, dict) and rec.get("run_id"):
+                    if rec["run_id"] in booked and rec.get("state") != "running":
+                        rec = {**rec, "quota_units": ledger.row_quota(booked[rec["run_id"]])}
+                    self.recs[rec["run_id"]] = rec
+        self.proj = project.resolve() if project else None
+        self.shown = {rid: r for rid, r in self.recs.items() if _ordinary_run(r)}
+        self.mine = {s for r in self.recs.values() for s in [r.get("session_id"), *[a.get("session_id") for a in r.get("attempts") or []]] if s}
+
+    def find_folders(self) -> None:
+        """Every folder with work or a queue, and the project each shows under."""
+        self.roots: dict[Path, dict] = {}
+        self.homes_of: dict[str | None, Path] = {}            # many runs share a folder: looked up once for this page
+        for r in self.shown.values():
+            self.roots.setdefault(self.root_of(r), {})
+        self.catalog = catalog_of(self.rd)                           # K6: every project `ccx projects` knows, by its folder
+        for root in self.catalog:                             # ... a queue there shows even without a recent run here
+            if root not in self.roots and wq.journal(root, self.p).exists():
+                self.roots[root] = {}
+        self.tops: dict[Path, Path] = {}                      # a folder of records -> the project it shows under (#1174)
+        if self.proj:                                         # --project names any folder of the repository
+            self.roots = {k: v for k, v in self.roots.items() if self.top_of(k) == self.top_of(self.proj)}
+            self.roots.setdefault(self.proj, {})
+        self.tasks_by_root: dict[Path, list[dict]] = {k: [] for k in self.roots}
+
+    def root_of(self, r: dict) -> Path:
+        if (cwd := r.get("cwd") or None) not in self.homes_of:
+            self.homes_of[cwd] = project_root(cwd) or Path(".")
+        return self.homes_of[cwd]
+
+    def top_of(self, folder: Path) -> Path:
+        if folder not in self.tops:
+            self.tops[folder] = shown_project(folder)
+        return self.tops[folder]
+
+    def add_queues(self) -> None:
+        """One task for each queue."""
+        self.in_queue: set[str] = set()
+        for root in self.roots:
+            q = wq.from_events(root, self.rd.records(wq.journal(root, self.p), wq.read_event))
+            if not q["items"]:
+                continue
+            last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
+            open_ = any(it["status"] not in ("done", "failed") for it in q["items"].values())  # keep unverified visible
+            if not open_ and last < self.since:
+                continue
+            self.in_queue |= {it["run"] for it in q["items"].values() if it.get("run")}
+            self.in_queue |= {x for it in q["items"].values() if it.get("adopted") for x in notin.earlier(self.recs, it.get("run"))
+                              if x not in self.recs or not notin.kept(self.p.runs, self.recs, x, (x, it["run"]), it["run"])}
+            self.in_queue |= {rid for rid, r in self.shown.items() if str(r.get("label") or "").startswith("q:") and self.root_of(r) == root}
+            pieces = _queue_pieces(self.rd, root, q, self.recs, self.verdicts, self.now)
+            q_runs = [self.recs[rid] for it in q["items"].values() if (rid := _run_of(it, self.recs)) in self.recs]
+            lead_sid = next((r.get("lead_session") for r in q_runs if r.get("lead_session")), None)
+            lead = _lead_of_session(self.rd, lead_sid, q_runs[0].get("caller")) if lead_sid else \
+                {"agent": (q_runs[0].get("caller") if q_runs else None), "model": "", "title": ""}
+            roots_items = [q["items"][i] for i in q["order"] if not q["items"][i].get("parent")]
+            hist, titles = [], {}
+            for it in q["items"].values():
+                titles.setdefault(_run_of(it, self.recs), it.get("title"))
+            for r in sorted(q_runs, key=lambda r: r.get("ts") or 0):
+                hist += hist_of_run(r, titles.get(r["run_id"]) or "")
+            aside = self.top_of(root) != root                 # each linked worktree keeps its own queue and buttons
+            self.tasks_by_root[root].append({
+                "id": f"queue-{project_key(root)}" if aside else "queue", **({"folder": root.name} if aside else {}),
+                "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
+                "asked": min(float(it.get("added") or self.now) for it in q["items"].values()), "last": last,
+                "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
+                "spent": wq.spent(q), "spent_unknown": wq.cost_open(q),
+                "budget": q["budget_usd"] if is_finite_num(q.get("budget_usd")) else None, "pieces": pieces,
+                "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
+                "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
+
+    def add_starts(self) -> None:
+        """Runs that began and have no record yet."""
+        # Starts are display-only. Their folders do not supply queues, boards or handoff targets.
+        self.starts_by_project: dict[Path, list[dict]] = {}
+        for rid, start in self.starts.items():
+            top, at = self.top_of(start.root), start.at
+            if (self.proj and top != self.top_of(self.proj)) or rid in self.in_queue:
+                continue
+            title = f"{rid} · {start.title(ui_lang(self.cfg))}"
+            pc = _queued_piece({"id": rid, "run": rid, "added": at}, rid)
+            pc["status"] = "start_gone" if start.gone else "starting"
+            pc["test"] = False  # test starts have already been filtered out
+            self.starts_by_project.setdefault(top, []).append({
+                "id": _sid(f"run-{rid}"), "kind": "start", "title": title, "test": False,
+                "asked": at, "last": at, "lead": {"agent": None, "model": ""}, "helpers": [],
+                "spent": 0, "spent_unknown": 0, "budget": None, "pieces": [pc], "ctl": [], "hist": []})
+
+    def add_conversations(self) -> None:
+        """The rest: one task per lead conversation (or per run when no lead is known)."""
+        chains: dict[str, str] = {}
+        self.piece_run: dict[str, str] = {}
+        for rid, r in sorted(self.shown.items(), key=lambda x: x[1].get("ts") or 0):
+            if rid in self.in_queue:
+                continue
+            base = r.get("review_of") or (r.get("resumed_from") if not r.get("continued") else None)
+            chains[rid] = chains.get(base, base) if base and base in self.shown else rid
+        groups: dict[tuple[Path, str], list[str]] = {}         # one conversation may lead work in several projects
+        runs_of: dict[str, list[str]] = {}
+        for rid, head in chains.items():
+            runs_of.setdefault(head, []).append(rid)
+            r = self.shown[head]
+            key = self.top_of(self.root_of(r)), r.get("lead_session") or f"run-{head}"
+            if self.proj and self.top_of(self.root_of(r)) != self.top_of(self.proj):
+                continue
+            groups.setdefault(key, [])
+            if head not in groups[key]:
+                groups[key].append(head)
+        for (_, key), heads in groups.items():
+            first = self.shown[heads[0]]
+            root = self.root_of(first)
+            lead = _lead_of_session(self.rd, first["lead_session"], first.get("caller")) if first.get("lead_session") else \
+                {"agent": first.get("caller") if _can_lead(first.get("caller")) else None, "model": "", "title": ""}
+            pieces, hist, last, earlier = [], [], 0.0, _earlier(self.rd)
+            for head in heads:
+                runs = sorted(runs_of[head], key=lambda x: self.shown[x].get("ts") or 0)
+                latest = self.shown[runs[-1]]
+                keeps = [x for x in runs[:-1] if notin.kept(self.p.runs, self.shown, x, runs, runs[-1])]
+                own = [x for x in runs if x not in keeps]
+                self.piece_run.update({x: x if x in keeps else latest["run_id"] for x in runs})     # P2-10: a receipt opens its piece
+                title = (self.shown[head].get("label") if self.shown[head].get("label") and not str(self.shown[head]["label"]).startswith("q:")
+                         else "") or _short(brief_of(self.p.runs / head, self.rd)) or head
+                pc = piece_of_run(self.rd, latest, self.verdicts.get(latest["run_id"]), self.now, title, earlier)
+                pc["id"] = _sid(head)
+                pc["test"] = any(is_test(self.shown[x], self.scratch) for x in own)
+                pc["usd"] = round(sum(_usd(self.shown[x]) for x in own), 6)
+                pc.update(_usd_unknown(self.shown[x] for x in own))
+                pc["rounds"] = len(own)
+                pieces.append(pc)
+                for x in keeps:                          # judged right and not in the project yet: it does not go with the later ones
+                    pieces.append({**piece_of_run(self.rd, self.shown[x], self.verdicts.get(x), self.now, title, earlier), "id": _sid(x), "rounds": 1,
+                                   "test": is_test(self.shown[x], self.scratch), "usd": round(_usd(self.shown[x]), 6), **_usd_unknown([self.shown[x]])})
+                for x in runs:
+                    hist += hist_of_run(self.shown[x], title)
+                    last = max(last, float(self.shown[x].get("ts") or 0) + sum(a.get("seconds") or 0 for a in self.shown[x].get("attempts") or []))
+            self.tasks_by_root.setdefault(root, []).append({
+                "id": _sid(key), "kind": "lead" if first.get("lead_session") else "run",
+                "title": lead.get("title") or pieces[0]["title"],     # no lead title: its first piece's (never blank)
+                "asked": min(float(self.shown[h].get("ts") or self.now) for h in heads), "last": last,
+                "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
+                "spent": round(sum(x["usd"] for x in pieces), 6), "spent_unknown": sum(x.get("usd_unknown", 0) for x in pieces),
+                "budget": None, "pieces": pieces, "ctl": [],
+                "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
+
+    def make_projects(self) -> None:
+        """The tasks by the project they show under, the latest first."""
+        self.current = [{**x, "test": is_scratch(x.get("cwd"), self.scratch)} for x in leads(self.rd, self.mine)]
+        by_session = {x["session"]: x for x in self.current}
+        self.projects = []
+        self.folders: dict[Path, list[Path]] = {}             # a shown project -> the folders whose records it holds
+        for root, tasks in self.tasks_by_root.items():
+            if tasks:
+                self.folders.setdefault(self.top_of(root), []).append(root)
+        for top in self.starts_by_project:
+            self.folders.setdefault(top, [])
+        for top, homes in self.folders.items():
+            # newest first: the switch-lead panel and its command are for the folder of the latest work
+            homes.sort(key=lambda r: -max(t["last"] or t["asked"] or 0 for t in self.tasks_by_root[r]))
+            tasks = [t for r in homes for t in self.tasks_by_root[r]]
+            for t in tasks:
+                for pc in _walk(t["pieces"]):                # queue pieces: by their run (the lead pieces are set above)
+                    if "test" not in pc:
+                        pc["test"] = bool(pc.get("run_id") in self.recs and is_test(self.recs[pc["run_id"]], self.scratch))
+                t["test"] = all(pc["test"] for pc in t["pieces"])
+                if t["kind"] == "lead":
+                    cur = by_session.get(t["id"])
+                    if cur:
+                        t["helpers"] = cur["helpers"]
+                        t["lead"]["model"] = t["lead"]["model"] or cur["model"]
+            e = self.catalog.get(top) or next((self.catalog[r] for r in homes if r in self.catalog), None)
+            sw = {"current": None, "ctl": [], "periods": [], "switches": []}
+            if homes:
+                try:
+                    sw = lead_switch(self.rd, homes[0], tasks)
+                except Exception:  # noqa: BLE001 — an odd handoff file never breaks the page
+                    pass
+            for t in tasks:
+                extra = lead_hist(sw, t)
+                if extra:
+                    t["hist"] = sorted(t["hist"] + extra, key=lambda h: h.get("ts") or 0)[-40:]
+            tasks.extend(self.starts_by_project.get(top, []))
+            tasks.sort(key=lambda t: -(t["last"] or t["asked"] or 0))
+            self.projects.append({"id": project_key(top), "name": (e or {}).get("name") or top.name or str(top), "path": str(top),
+                             "folders": [str(r) for r in homes if r != top],
+                             "tasks": _visible_tasks(tasks), "test": is_scratch(top, self.scratch) or all(t["test"] for t in tasks),
+                             "rules": _rules(self.rd, e) if e else [], "level": _level(self.rd, e), "lead_switch": sw})
+        # The first project is the composer's initial choice. A start alone must never move it.
+        self.projects.sort(key=lambda pr: -next((t["last"] or t["asked"] or 0 for t in pr["tasks"] if t["kind"] != "start"), 0))
+
+    def chat_target(self, root: Path) -> dict:
+        return {"id": project_key(root), "name": self.catalog.get(root, {}).get("name") or root.name or str(root),
+                "test": is_scratch(root, self.scratch), "scoped": self.scope is not None}
+
+    def add_boards(self) -> None:
+        """The agents' boards, what waits for the person (U2)."""
+        self.convs: list[dict] = []
+        self.linked: dict[str, list[tuple[Path, dict]]] = {}           # a project's id -> its linked worktrees' boards
+        for root in board_roots(self.rd, list(self.tasks_by_root), self.proj).values():
+            try:
+                c = conv_summary(self.rd, root, self.since, self.cfg, self.catalog.get(root), self.scratch)
+            except Exception:  # noqa: BLE001 — an odd board never breaks the page
+                c = None
+            if c:
+                top = self.top_of(root)
+                here = self.scope and (root == self.top_of(self.scope) or (root == _resolved(str(self.proj)) and root not in self.catalog))
+                c["chat_target"] = self.chat_target(self.scope if here else root)      # the window's own folder, else the board's
+                if top != root:                   # its own board and replies, listed under its repository (#1174)
+                    c.update(group=project_key(top), name=f"{(self.catalog.get(top) or {}).get('name') or top.name} · {c['name']}")
+                    c["chat_target"]["name"] = c["name"]
+                    self.linked.setdefault(c["group"], []).append((root, c))
+                self.convs.append(c)
+        self.convs.sort(key=lambda c: -(c["last"] or 0))
+
+    def maps(self) -> list[dict]:
+        """The home page, one map per project (P2-10)."""
+        maps = []
+        conv_of = {c["id"]: c for c in self.convs}
+        real_by_root: dict[Path, list[dict]] = {}                 # a test or evaluation run is not the project's work
+        for r in self.shown.values():
+            if not is_test(r, self.scratch):
+                real_by_root.setdefault(self.top_of(self.root_of(r)), []).append(r)
+        for pr in self.projects:
+            # A start can be listed before any task exists. It cannot supply a board to the map.
+            if all(t["kind"] == "start" for t in pr["tasks"]):
+                continue
+            root = _resolved(pr["path"])
+            try:
+                maps.append(project_map(self.rd, self.p, pr, real_by_root.get(root, []), self.verdicts,
+                                        self.piece_run, conv_of.get(pr["id"]), self.talks, self.now - 7 * 86400, self.since,
+                                        self.linked.get(pr["id"], [])))
+            except Exception:  # noqa: BLE001 — the page still shows the rest
+                continue
+        return maps
+
+    def answer(self, quota_wait: bool) -> dict:
+        """What the page is given: all of the above, and what it shows beside its projects."""
+        running = running_now(self.projects)
+        quiet = sorted((e for root, e in self.catalog.items() if not self.proj and self.top_of(root) not in self.folders),
+                       key=lambda e: -float(e.get("last_active") or 0))
+        others = [{"name": e.get("name"), "path": e.get("path"), "last": e.get("last_active"),
+                   "summary": _short(e.get("summary") or ""), "test": is_scratch(e.get("path"), self.scratch)}
+                  for e in quiet[:12]]
+        # A first task needs no run and goes to the repository, never to a start. The box beside a conversation sends to
+        # that conversation's checkout: a linked worktree's to the worktree, not to the repository it is listed under (#1174).
+        self.scope = _chat_scope(self.proj) if self.proj else None
+        known = {self.scope} if self.scope else {self.top_of(root) for root in self.catalog}
+        if not known and not any(t["kind"] != "start" and not t["test"] for pr in self.projects if not pr["test"] for t in pr["tasks"]):
+            # Nothing to pick on the page (only older runs, tests or a start): the one repository known, if it is one.
+            known = {self.top_of(root) for root in _task_folders(self.p, self.rd)}
+        chat_default = self.chat_target(*known) if len(known) == 1 else None
+
+        providers = set((self.cfg.get("providers") or {}).keys())
+        week = [r for r in self.shown.values() if float(r.get("ts") or 0) >= self.now - 7 * 86400]   # a review is in its run's
+        hard = [v for v in self.verdicts.values() if not v.get("soft")]
+        workers = sorted({pc["worker"] for pr in self.projects for t in pr["tasks"] for pc in _walk(t["pieces"])
+                         if pc.get("worker")} | {x["agent"] for x in self.current})
+        from . import discuss, ways
+        try:
+            track = self.rd.every("track", 60, lambda: ways.track(self.p))      # H9: who is good at what (judged pieces)
+        except Exception:  # noqa: BLE001 — the page still shows the rest
+            track = {}
+        self.talks = [{**discuss.view(d), "test": is_scratch(d.get("cwd"), self.scratch)} for d in discuss.recent(self.p, self.since)
+                      if not self.proj or (d.get("cwd") and shown_root(d["cwd"]) == self.top_of(self.proj))][:10]
+        self.add_boards()
+        maps = self.maps()
+        from . import holds, memsuggest, waiting as asked
+        asks, unread = asked.asks(self.p, self.proj, self.scratch, self.rd.shut & self.rd.skipped.keys())               # jobs, stops and questions that are no run or piece
+        at_run = {pc.get("run_id") for pr in self.projects for t in pr["tasks"] for pc in _walk(t["pieces"])
+                  if str((pc.get("act") or {}).get("what")).startswith("a_git_held") and not pc.get("test")}
+        asks = [{"project": holds.plain(self.top_of(root).name) if (root := x.pop("root")) else "", **x}
+                for x in asks if not asked.told(x, at_run)]       # the run's own row has its button
+        try:                                                      # H5: notes that wait for the person's yes or no
+            ranked = memsuggest.ranked(self.p)              # the first few only: the rules sift, the person judges
+            sugs = [{k: s.get(k) for k in ("id", "kind", "text", "by", "source", "ts")} for s in ranked[:memsuggest.SHOW]]
+            n_sugs = len(ranked)
+        except Exception:  # noqa: BLE001 — the page still shows the rest
+            sugs, n_sugs = [], 0
+        return {
+            "v": 1, "generated": self.now, "lang": ui_lang(self.cfg), "poll_s": POLL_S, "beat_s": BEAT_S, "demo": is_demo(self.p),
+            "unreadable_lines": sum(self.rd.skipped.values()) + unread + self.unread_starts,
+            "asks": asks,
+            "billing": {"mode": self.billing["mode"]},
+            # what an empty overview tells a new user to do first, and the project a first task would go to
+            "start": {**start_hint(), "chat": chat_default},
+            "projects": self.projects, "running": running, "quota": quota_view(self.rd, quota_wait), "leads": self.current,
+            "agents": workers,
+            "maps": maps, "measured_ref": measured_ref(self.rd),
+            "discussions": self.talks, "conversations": self.convs[:CONV_PROJECTS_MAX], "track": track, "track_min": ways.MIN_JUDGED, "suggestions": sugs,
+            "suggestions_total": n_sugs, "others": others, "others_total": len(quiet),
+            "month": month_view(self.rd, quota_wait), "inbox": _inbox(self.rd),
+            "today": today_view(self.rd, self.shown.values(), self.cfg, self.scratch, self.now),
+            "week": {"usd": round(sum(_usd(r) for r in week), 4), **_usd_unknown(week),
+                     "quota_units": round(sum(_quota_units(r, self.cfg) for r in week), 6),
+                     "cash_usd": round(sum(_usd(r) for r in week if r.get("to") in providers or r.get("provider")), 4),
+                     "runs": len(week), "verdicts": len(hard), "verdicts_needed": VERDICTS_TO_KNOW},
+        }
+
+
 def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader | None = None,
             now: float | None = None, quota_wait: bool = True) -> dict:
     """Reads the configuration strictly: the buttons and the export use this too. Only a GET that draws the page
     wraps it in display_snapshot()."""
-    rd = rd or Reader(p)
-    now = now or time.time()
-    since = now - days * 86400
-    cfg = load_config(p)
-    from . import ledger
-    billing = ledger.billing_config(cfg)
-    rd.skipped.clear()                               # counted again below, for the files this page shows
-    rows = rd.ledger_rows()
-    booked = {r.get("run_id"): r for r in rows if not r.get("type")}
-    verdicts = ledger.last_verdicts(rows)
-    recs: dict[str, dict] = {}
-    scratch, starts, unread_starts = scratch_roots(p), {}, 0
-    if p.runs.exists():
-        for d in p.runs.iterdir():
-            f = d / "run.json"
-            try:
-                st, start = record_or_start(d, now, since, scratch)
-            except (OSError, ValueError, RuntimeError):
-                unread_starts += 1
-                continue
-            if start:
-                starts[d.name] = start
-            if st is None or st.st_mtime < since:
-                continue
-            rec = rd.json_file(f, stat=st)
-            if (not isinstance(rec, dict) or rec.get("run_id") != d.name) and (d / "bg.pending").exists():
-                unread_starts += 1           # a damaged first record must not bring the pending row back
-                continue
-            if isinstance(rec, dict) and rec.get("run_id"):
-                if rec["run_id"] in booked and rec.get("state") != "running":
-                    rec = {**rec, "quota_units": ledger.row_quota(booked[rec["run_id"]])}
-                recs[rec["run_id"]] = rec
-    proj = project.resolve() if project else None
-    shown = {rid: r for rid, r in recs.items() if _ordinary_run(r)}
-    mine = {s for r in recs.values() for s in [r.get("session_id"), *[a.get("session_id") for a in r.get("attempts") or []]] if s}
-
-    # projects and their queues
-    roots: dict[Path, dict] = {}
-
-    homes_of: dict[str | None, Path] = {}            # many runs share a folder: looked up once for this page
-
-    def root_of(r: dict) -> Path:
-        if (cwd := r.get("cwd") or None) not in homes_of:
-            homes_of[cwd] = project_root(cwd) or Path(".")
-        return homes_of[cwd]
-
-    for r in shown.values():
-        roots.setdefault(root_of(r), {})
-    catalog = catalog_of(rd)                           # K6: every project `ccx projects` knows, by its folder
-    for root in catalog:                             # ... a queue there shows even without a recent run here
-        if root not in roots and wq.journal(root, p).exists():
-            roots[root] = {}
-    tops: dict[Path, Path] = {}                      # a folder of records -> the project it shows under (#1174)
-
-    def top_of(folder: Path) -> Path:
-        if folder not in tops:
-            tops[folder] = shown_project(folder)
-        return tops[folder]
-
-    if proj:                                         # --project names any folder of the repository
-        roots = {k: v for k, v in roots.items() if top_of(k) == top_of(proj)}
-        roots.setdefault(proj, {})
-    tasks_by_root: dict[Path, list[dict]] = {k: [] for k in roots}
-    in_queue: set[str] = set()
-    for root in roots:
-        q = wq.from_events(root, rd.records(wq.journal(root, p), wq.read_event))
-        if not q["items"]:
-            continue
-        last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
-        open_ = any(it["status"] not in ("done", "failed") for it in q["items"].values())  # keep unverified visible
-        if not open_ and last < since:
-            continue
-        in_queue |= {it["run"] for it in q["items"].values() if it.get("run")}
-        in_queue |= {x for it in q["items"].values() if it.get("adopted") for x in notin.earlier(recs, it.get("run"))
-                     if x not in recs or not notin.kept(p.runs, recs, x, (x, it["run"]), it["run"])}
-        in_queue |= {rid for rid, r in shown.items() if str(r.get("label") or "").startswith("q:") and root_of(r) == root}
-        pieces = _queue_pieces(rd, root, q, recs, verdicts, now)
-        q_runs = [recs[rid] for it in q["items"].values() if (rid := _run_of(it, recs)) in recs]
-        lead_sid = next((r.get("lead_session") for r in q_runs if r.get("lead_session")), None)
-        lead = _lead_of_session(rd, lead_sid, q_runs[0].get("caller")) if lead_sid else \
-            {"agent": (q_runs[0].get("caller") if q_runs else None), "model": "", "title": ""}
-        roots_items = [q["items"][i] for i in q["order"] if not q["items"][i].get("parent")]
-        hist, titles = [], {}
-        for it in q["items"].values():
-            titles.setdefault(_run_of(it, recs), it.get("title"))
-        for r in sorted(q_runs, key=lambda r: r.get("ts") or 0):
-            hist += hist_of_run(r, titles.get(r["run_id"]) or "")
-        aside = top_of(root) != root                 # each linked worktree keeps its own queue and buttons
-        tasks_by_root[root].append({
-            "id": f"queue-{project_key(root)}" if aside else "queue", **({"folder": root.name} if aside else {}),
-            "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
-            "asked": min(float(it.get("added") or now) for it in q["items"].values()), "last": last,
-            "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
-            "spent": wq.spent(q), "spent_unknown": wq.cost_open(q),
-            "budget": q["budget_usd"] if is_finite_num(q.get("budget_usd")) else None, "pieces": pieces,
-            "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
-            "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
-
-    # Starts are display-only. Their folders do not supply queues, boards or handoff targets.
-    starts_by_project: dict[Path, list[dict]] = {}
-    for rid, start in starts.items():
-        top, at = top_of(start.root), start.at
-        if (proj and top != top_of(proj)) or rid in in_queue:
-            continue
-        title = f"{rid} · {start.title(ui_lang(cfg))}"
-        pc = _queued_piece({"id": rid, "run": rid, "added": at}, rid)
-        pc["status"] = "start_gone" if start.gone else "starting"
-        pc["test"] = False  # test starts have already been filtered out
-        starts_by_project.setdefault(top, []).append({
-            "id": _sid(f"run-{rid}"), "kind": "start", "title": title, "test": False,
-            "asked": at, "last": at, "lead": {"agent": None, "model": ""}, "helpers": [],
-            "spent": 0, "spent_unknown": 0, "budget": None, "pieces": [pc], "ctl": [], "hist": []})
-
-    # the rest: one task per lead conversation (or per run when no lead is known)
-    chains: dict[str, str] = {}
-    piece_run: dict[str, str] = {}
-    for rid, r in sorted(shown.items(), key=lambda x: x[1].get("ts") or 0):
-        if rid in in_queue:
-            continue
-        base = r.get("review_of") or (r.get("resumed_from") if not r.get("continued") else None)
-        chains[rid] = chains.get(base, base) if base and base in shown else rid
-    groups: dict[tuple[Path, str], list[str]] = {}         # one conversation may lead work in several projects
-    runs_of: dict[str, list[str]] = {}
-    for rid, head in chains.items():
-        runs_of.setdefault(head, []).append(rid)
-        r = shown[head]
-        key = top_of(root_of(r)), r.get("lead_session") or f"run-{head}"
-        if proj and top_of(root_of(r)) != top_of(proj):
-            continue
-        groups.setdefault(key, [])
-        if head not in groups[key]:
-            groups[key].append(head)
-    for (_, key), heads in groups.items():
-        first = shown[heads[0]]
-        root = root_of(first)
-        lead = _lead_of_session(rd, first["lead_session"], first.get("caller")) if first.get("lead_session") else \
-            {"agent": first.get("caller") if _can_lead(first.get("caller")) else None, "model": "", "title": ""}
-        pieces, hist, last, earlier = [], [], 0.0, _earlier(rd)
-        for head in heads:
-            runs = sorted(runs_of[head], key=lambda x: shown[x].get("ts") or 0)
-            latest = shown[runs[-1]]
-            keeps = [x for x in runs[:-1] if notin.kept(p.runs, shown, x, runs, runs[-1])]
-            own = [x for x in runs if x not in keeps]
-            piece_run.update({x: x if x in keeps else latest["run_id"] for x in runs})     # P2-10: a receipt opens its piece
-            title = (shown[head].get("label") if shown[head].get("label") and not str(shown[head]["label"]).startswith("q:")
-                     else "") or _short(brief_of(p.runs / head, rd)) or head
-            pc = piece_of_run(rd, latest, verdicts.get(latest["run_id"]), now, title, earlier)
-            pc["id"] = _sid(head)
-            pc["test"] = any(is_test(shown[x], scratch) for x in own)
-            pc["usd"] = round(sum(_usd(shown[x]) for x in own), 6)
-            pc.update(_usd_unknown(shown[x] for x in own))
-            pc["rounds"] = len(own)
-            pieces.append(pc)
-            for x in keeps:                          # judged right and not in the project yet: it does not go with the later ones
-                pieces.append({**piece_of_run(rd, shown[x], verdicts.get(x), now, title, earlier), "id": _sid(x), "rounds": 1,
-                               "test": is_test(shown[x], scratch), "usd": round(_usd(shown[x]), 6), **_usd_unknown([shown[x]])})
-            for x in runs:
-                hist += hist_of_run(shown[x], title)
-                last = max(last, float(shown[x].get("ts") or 0) + sum(a.get("seconds") or 0 for a in shown[x].get("attempts") or []))
-        tasks_by_root.setdefault(root, []).append({
-            "id": _sid(key), "kind": "lead" if first.get("lead_session") else "run",
-            "title": lead.get("title") or pieces[0]["title"],     # no lead title: its first piece's (never blank)
-            "asked": min(float(shown[h].get("ts") or now) for h in heads), "last": last,
-            "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
-            "spent": round(sum(x["usd"] for x in pieces), 6), "spent_unknown": sum(x.get("usd_unknown", 0) for x in pieces),
-            "budget": None, "pieces": pieces, "ctl": [],
-            "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
-
-    current = [{**x, "test": is_scratch(x.get("cwd"), scratch)} for x in leads(rd, mine)]
-    by_session = {x["session"]: x for x in current}
-    projects = []
-    folders: dict[Path, list[Path]] = {}             # a shown project -> the folders whose records it holds
-    for root, tasks in tasks_by_root.items():
-        if tasks:
-            folders.setdefault(top_of(root), []).append(root)
-    for top in starts_by_project:
-        folders.setdefault(top, [])
-    for top, homes in folders.items():
-        # newest first: the switch-lead panel and its command are for the folder of the latest work
-        homes.sort(key=lambda r: -max(t["last"] or t["asked"] or 0 for t in tasks_by_root[r]))
-        tasks = [t for r in homes for t in tasks_by_root[r]]
-        for t in tasks:
-            for pc in _walk(t["pieces"]):                # queue pieces: by their run (the lead pieces are set above)
-                if "test" not in pc:
-                    pc["test"] = bool(pc.get("run_id") in recs and is_test(recs[pc["run_id"]], scratch))
-            t["test"] = all(pc["test"] for pc in t["pieces"])
-            if t["kind"] == "lead":
-                cur = by_session.get(t["id"])
-                if cur:
-                    t["helpers"] = cur["helpers"]
-                    t["lead"]["model"] = t["lead"]["model"] or cur["model"]
-        e = catalog.get(top) or next((catalog[r] for r in homes if r in catalog), None)
-        sw = {"current": None, "ctl": [], "periods": [], "switches": []}
-        if homes:
-            try:
-                sw = lead_switch(rd, homes[0], tasks)
-            except Exception:  # noqa: BLE001 — an odd handoff file never breaks the page
-                pass
-        for t in tasks:
-            extra = lead_hist(sw, t)
-            if extra:
-                t["hist"] = sorted(t["hist"] + extra, key=lambda h: h.get("ts") or 0)[-40:]
-        tasks.extend(starts_by_project.get(top, []))
-        tasks.sort(key=lambda t: -(t["last"] or t["asked"] or 0))
-        projects.append({"id": project_key(top), "name": (e or {}).get("name") or top.name or str(top), "path": str(top),
-                         "folders": [str(r) for r in homes if r != top],
-                         "tasks": _visible_tasks(tasks), "test": is_scratch(top, scratch) or all(t["test"] for t in tasks),
-                         "rules": _rules(rd, e) if e else [], "level": _level(rd, e), "lead_switch": sw})
-    # The first project is the composer's initial choice. A start alone must never move it.
-    projects.sort(key=lambda pr: -next((t["last"] or t["asked"] or 0 for t in pr["tasks"] if t["kind"] != "start"), 0))
-    running = running_now(projects)
-    quiet = sorted((e for root, e in catalog.items() if not proj and top_of(root) not in folders),
-                   key=lambda e: -float(e.get("last_active") or 0))
-    others = [{"name": e.get("name"), "path": e.get("path"), "last": e.get("last_active"),
-               "summary": _short(e.get("summary") or ""), "test": is_scratch(e.get("path"), scratch)}
-              for e in quiet[:12]]
-    # A first task needs no run and goes to the repository, never to a start. The box beside a conversation sends to
-    # that conversation's checkout: a linked worktree's to the worktree, not to the repository it is listed under (#1174).
-    scope = _chat_scope(proj) if proj else None
-
-    def chat_target(root: Path) -> dict:
-        return {"id": project_key(root), "name": catalog.get(root, {}).get("name") or root.name or str(root),
-                "test": is_scratch(root, scratch), "scoped": scope is not None}
-
-    known = {scope} if scope else {top_of(root) for root in catalog}
-    if not known and not any(t["kind"] != "start" and not t["test"] for pr in projects if not pr["test"] for t in pr["tasks"]):
-        # Nothing to pick on the page (only older runs, tests or a start): the one repository known, if it is one.
-        known = {top_of(root) for root in _task_folders(p, rd)}
-    chat_default = chat_target(*known) if len(known) == 1 else None
-
-    providers = set((cfg.get("providers") or {}).keys())
-    week = [r for r in shown.values() if float(r.get("ts") or 0) >= now - 7 * 86400]   # a review is in its run's
-    hard = [v for v in verdicts.values() if not v.get("soft")]
-    workers = sorted({pc["worker"] for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
-                     if pc.get("worker")} | {x["agent"] for x in current})
-    from . import discuss, ways
-    try:
-        track = rd.every("track", 60, lambda: ways.track(p))      # H9: who is good at what (judged pieces)
-    except Exception:  # noqa: BLE001 — the page still shows the rest
-        track = {}
-    talks = [{**discuss.view(d), "test": is_scratch(d.get("cwd"), scratch)} for d in discuss.recent(p, since)
-             if not proj or (d.get("cwd") and shown_root(d["cwd"]) == top_of(proj))][:10]
-    convs = []                                                # U2: the agents' boards, what waits for the person
-    linked: dict[str, list[tuple[Path, dict]]] = {}           # a project's id -> its linked worktrees' boards
-    for root in board_roots(rd, list(tasks_by_root), proj).values():
-        try:
-            c = conv_summary(rd, root, since, cfg, catalog.get(root), scratch)
-        except Exception:  # noqa: BLE001 — an odd board never breaks the page
-            c = None
-        if c:
-            top = top_of(root)
-            here = scope and (root == top_of(scope) or (root == _resolved(str(proj)) and root not in catalog))
-            c["chat_target"] = chat_target(scope if here else root)      # the window's own folder, else the board's
-            if top != root:                   # its own board and replies, listed under its repository (#1174)
-                c.update(group=project_key(top), name=f"{(catalog.get(top) or {}).get('name') or top.name} · {c['name']}")
-                c["chat_target"]["name"] = c["name"]
-                linked.setdefault(c["group"], []).append((root, c))
-            convs.append(c)
-    convs.sort(key=lambda c: -(c["last"] or 0))
-    maps = []                                                 # P2-10: the home page, one map per project
-    conv_of = {c["id"]: c for c in convs}
-    real_by_root: dict[Path, list[dict]] = {}                 # a test or evaluation run is not the project's work
-    for r in shown.values():
-        if not is_test(r, scratch):
-            real_by_root.setdefault(top_of(root_of(r)), []).append(r)
-    for pr in projects:
-        # A start can be listed before any task exists. It cannot supply a board to the map.
-        if all(t["kind"] == "start" for t in pr["tasks"]):
-            continue
-        root = _resolved(pr["path"])
-        try:
-            maps.append(project_map(rd, p, pr, real_by_root.get(root, []), verdicts,
-                                    piece_run, conv_of.get(pr["id"]), talks, now - 7 * 86400, since,
-                                    linked.get(pr["id"], [])))
-        except Exception:  # noqa: BLE001 — the page still shows the rest
-            continue
-    from . import holds, memsuggest, waiting as asked
-    asks, unread = asked.asks(p, proj, scratch, rd.shut & rd.skipped.keys())               # jobs, stops and questions that are no run or piece
-    at_run = {pc.get("run_id") for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
-              if str((pc.get("act") or {}).get("what")).startswith("a_git_held") and not pc.get("test")}
-    asks = [{"project": holds.plain(top_of(root).name) if (root := x.pop("root")) else "", **x}
-            for x in asks if not asked.told(x, at_run)]       # the run's own row has its button
-    try:                                                      # H5: notes that wait for the person's yes or no
-        ranked = memsuggest.ranked(p)              # the first few only: the rules sift, the person judges
-        sugs = [{k: s.get(k) for k in ("id", "kind", "text", "by", "source", "ts")} for s in ranked[:memsuggest.SHOW]]
-        n_sugs = len(ranked)
-    except Exception:  # noqa: BLE001 — the page still shows the rest
-        sugs, n_sugs = [], 0
-    return {
-        "v": 1, "generated": now, "lang": ui_lang(cfg), "poll_s": POLL_S, "beat_s": BEAT_S, "demo": is_demo(p),
-        "unreadable_lines": sum(rd.skipped.values()) + unread + unread_starts,
-        "asks": asks,
-        "billing": {"mode": billing["mode"]},
-        # what an empty overview tells a new user to do first, and the project a first task would go to
-        "start": {**start_hint(), "chat": chat_default},
-        "projects": projects, "running": running, "quota": quota_view(rd, quota_wait), "leads": current,
-        "agents": workers,
-        "maps": maps, "measured_ref": measured_ref(rd),
-        "discussions": talks, "conversations": convs[:CONV_PROJECTS_MAX], "track": track, "track_min": ways.MIN_JUDGED, "suggestions": sugs,
-        "suggestions_total": n_sugs, "others": others, "others_total": len(quiet),
-        "month": month_view(rd, quota_wait), "inbox": _inbox(rd),
-        "today": today_view(rd, shown.values(), cfg, scratch, now),
-        "week": {"usd": round(sum(_usd(r) for r in week), 4), **_usd_unknown(week),
-                 "quota_units": round(sum(_quota_units(r, cfg) for r in week), 6),
-                 "cash_usd": round(sum(_usd(r) for r in week if r.get("to") in providers or r.get("provider")), 4),
-                 "runs": len(week), "verdicts": len(hard), "verdicts_needed": VERDICTS_TO_KNOW},
-    }
+    page = _Page(p, project, days, rd, now)
+    page.find_folders()
+    page.add_queues()
+    page.add_starts()
+    page.add_conversations()
+    page.make_projects()
+    return page.answer(quota_wait)
 
 
 def today_view(rd: Reader, records, cfg: dict, scratch: list, now: float) -> dict:
@@ -2291,6 +2320,493 @@ class _PersonCheckRefused(Exception):
             self.body["copy"] = copy
 
 
+class Handler(BaseHTTPRequestHandler):
+    """What the server answers. Each `UI` serves with a subclass of its own that names it in `ui`."""
+    ui: UI
+    server_version = "ccx-ui"
+    sys_version = ""
+
+    def log_message(self, *a):            # quiet: the terminal shows only the URL and the exit
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
+        self._drain()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", CSP)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _deny(self, why: str):
+        self._send(403, json.dumps({"error": why}).encode())
+
+    def _host_ok(self) -> bool:
+        port = self.server.server_address[1]
+        return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def _token_ok(self) -> bool:
+        return hmac.compare_digest(self.headers.get("X-CCX-Token", ""), self.ui.token)
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._deny("host")
+        path = urlsplit(self.path).path
+        if urlsplit(self.path).query.startswith("once="):
+            return self._first(urlsplit(self.path).query.removeprefix("once="))
+        if self.ui.chat:
+            return self._chat_page(path)
+        if self.ui.workbench:
+            name = {"/": "workbench.html", "/workbench": "workbench.html"}.get(path, path.lstrip("/"))
+            if name in WORKBENCH_TYPES:
+                return self._send(200, _static(name), WORKBENCH_TYPES[name])
+            if not path.startswith("/api/"):
+                return self._send(404, b'{"error":"not found"}')
+        if path == "/settings" or (path in ("/", "/index.html") and self.ui.agent_settings()["enabled"]):
+            return self._send(200, _static("agent.html"), TYPES["index.html"])
+        if path == "/agent-strings.json":
+            return self._send(200, _agent_strings(), TYPES["strings.json"])
+        name = {"/": "index.html"}.get(path, path.lstrip("/"))
+        if re.fullmatch(r"/runs(?:/[A-Za-z0-9_-]{1,64})?/?", path):
+            name = "index.html"
+        if name in TYPES:
+            return self._send(200, _static(name), TYPES[name])
+        if name in {"panels/shell.js", *(f"panels/{key}.js" for key in console.REGISTRY)}:
+            try:
+                return self._send(200, _static(name), TYPES["app.js"])
+            except FileNotFoundError:
+                return self._send(404, b'{"error":"not found"}')
+        if not path.startswith("/api/"):
+            return self._send(404, b'{"error":"not found"}')
+        if not self._token_ok():
+            return self._deny("token")
+        try:
+            if path == "/api/person-check":
+                status = _person_status()
+                if status.get("available") is True:
+                    status = {**status, "reply_copy_only": self.ui._person_gate(path, "say", probe=True) == "copy"}
+                return self._send(200, json.dumps(status).encode())
+            if self.ui.workbench:              # its own reads, read-only stream/health, and one run's recorded diff (/api/judge/)
+                if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
+                    out = self.ui.desk.snapshot() if path == "/api/workbench" else self.ui.desk.detail(path.rsplit("/", 1)[1])
+                    return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                if re.fullmatch(r"/api/workbench/stream/[A-Za-z0-9_-]{1,64}", path):
+                    from . import workbench_stream
+                    q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                    rid = path.rsplit("/", 1)[1]
+                    raw_after, raw_limit = q.get("after", "0"), q.get("limit", "120")
+                    if (len(raw_after) > 18 or len(raw_limit) > 10
+                            or not re.fullmatch(r"[0-9]+", raw_after)
+                            or not re.fullmatch(r"[0-9]+", raw_limit)):
+                        return self._send(400, b'{"error":"invalid_query"}')
+                    out = workbench_stream.read_stream(
+                        self.ui.p, rid, after=int(raw_after), limit=int(raw_limit),
+                    )
+                    return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                if re.fullmatch(r"/api/workbench/health/[0-9a-f]{32}", path):
+                    from . import workbench_stream
+                    pkey = path.rsplit("/", 1)[1]
+                    proot = self.ui.desk.project_root(pkey)
+                    out = workbench_stream.project_health(proot, self.ui.p)
+                    return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
+                    return self._send(404, b'{"error":"not found"}')
+            if path == "/api/agent-friendly":
+                return self._send(200, json.dumps(self.ui.agent_settings()).encode())
+            if path.startswith("/api/copy-project/"):
+                pid, sep, reply = path.removeprefix("/api/copy-project/").partition("/")
+                if not _PID.fullmatch(pid) or (sep and not re.fullmatch(r"[1-9][0-9]{0,15}", reply)):
+                    return self._send(404, b'{"error":"not found"}')
+                return self._send(200, json.dumps(self.ui.copy_project(pid, reply or None)).encode())
+            if path.startswith("/api/panel/"):
+                panel = path.removeprefix("/api/panel/")
+                if panel not in console.REGISTRY:
+                    return self._send(404, b'{"error":"not found"}')
+                out = console.run_panel(panel, self.ui.panels)
+                return self._send(200, json.dumps(out, allow_nan=False).encode())
+            if path == "/api/data":
+                with self.ui.lock, display_snapshot(self.ui.p, self.ui.reader.config.read(self.ui.p)[0]):
+                    data = collect(self.ui.p, self.ui.project, self.ui.days, self.ui.reader, quota_wait=False)
+                    self.ui.remember_boards(data)
+                return self._send(200, json.dumps(data, ensure_ascii=False, default=list).encode("utf-8"))
+            if path == "/api/quota":
+                with self.ui.lock, display_snapshot(self.ui.p, self.ui.reader.config.read(self.ui.p)[0]):
+                    out = {"quota": quota_view(self.ui.reader, wait=False)}
+                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+            if path == "/api/runs" or path.startswith("/api/runs/"):
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                with self.ui.lock:
+                    out = (runs_view(self.ui.reader, q.get("project", ""), q.get("status", ""),
+                                     q.get("date", ""), q.get("until", ""), int(q.get("page", "0")),
+                                     int(q.get("limit", "200"))) if path == "/api/runs" else
+                           full_run(self.ui.reader, path[len("/api/runs/"):], int(q.get("after", "0")), q.get("source", "")))
+                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+            if path.startswith("/api/chat/result/"):
+                with self.ui.lock:
+                    out = chat_result(self.ui.reader, path[len("/api/chat/result/"):])
+                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+            if path == "/api/ability":
+                from .ability import table
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                if q.get("role") or q.get("by_role") == "1":
+                    from .roles import ability_table
+                    data = ability_table(self.ui.p, role=q.get("role"), vendor=q.get("vendor"), task=q.get("task"))
+                else:
+                    data = table(self.ui.p, vendor=q.get("vendor"), task=q.get("task"), persist=False)
+                return self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+            if path == "/api/roles":
+                from .roles import table
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                root = self.ui.chat_root(q.get("project", ""))
+                data = table(self.ui.p, root)
+                return self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+            if path.startswith("/api/run/"):
+                return self._send(200, json.dumps(run_detail(self.ui.p, path[len("/api/run/"):]),
+                                                  ensure_ascii=False).encode("utf-8"))
+            if path.startswith("/api/judge/"):        # U1: read-only, one run's own records
+                return self._send(200, json.dumps(self.ui.judge(path[len("/api/judge/"):]),
+                                                  ensure_ascii=False).encode("utf-8"))
+            if path.startswith("/api/conv/"):         # U2: read-only, one project's board
+                return self._send(200, json.dumps(self.ui.conversation(path[len("/api/conv/"):]),
+                                                  ensure_ascii=False).encode("utf-8"))
+            if path in ("/api/tokens", "/api/leadcost"):  # B1: read-only, capped
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                out = (self.ui.token_flow(q.get("period", "7d"), q.get("project"), q.get("tests") == "1")
+                       if path == "/api/tokens" else self.ui.lead_cost(q.get("agent", ""), q.get("session", "")))
+                return self._send(200, json.dumps(out, ensure_ascii=False, default=list).encode("utf-8"))
+        except (FileNotFoundError, ValueError) as e:
+            if isinstance(e, OSError) and e.filename is not None:   # the system's own: its text is a local path
+                _log_failure(path)
+                return self._send(404, b'{"error":"not found"}')
+            return self._send(404, json.dumps({"error": str(e)[:200]}).encode())
+        except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
+            _log_failure(path)
+            return self._send(500, b'{"error":"the local server could not handle this request: '
+                                   b'see the output of ccx ui"}')
+        return self._send(404, b'{"error":"not found"}')
+
+    def _first(self, word: str):
+        """The address of `once`: the page, one time."""
+        if self.command == "HEAD":
+            return self._send(405, b"")
+        try:
+            self.ui.unused.remove(word)
+        except KeyError:
+            return self._send(410, USED.encode(), "text/html; charset=utf-8")
+        self._go(self.ui.url)
+
+    def do_POST(self):
+        if not self._host_ok():
+            return self._deny("host")
+        if not self._token_ok():
+            return self._deny("token")
+        try:
+            return self._post()
+        except _PersonCheckRefused as e:
+            return self._send(403, json.dumps(e.body).encode())
+
+    def _post(self):
+        if urlsplit(self.path).path == "/api/alive":
+            self.ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
+            return self._send(200, b'{"ok":true}')
+        itself = urlsplit(self.path).path.startswith("/api/v1/") and self.ui.api or urlsplit(self.path).path == "/api/attach" and self.ui.chat and not self.ui.inside
+        if not itself and (why := hub_away(self.ui.p)):               # (those two say so in their own words)
+            self._drain()
+            return self._send(409, json.dumps({"error": f"nothing was done: {why}", "away": True}).encode())
+        if self.ui.inside and not (urlsplit(self.path).path.startswith("/api/v1/") and self.ui.api):     # that one is told who asks (api.Caller)
+            self.ui._refuse_person(urlsplit(self.path).path, "page", "a sub-agent of ccx opened this page: open one of your own with ccx ui")
+        if self.ui.workbench:                  # its own writes only; the overview's buttons are not here
+            if urlsplit(self.path).path == "/api/workbench/seen":
+                return self._seen()
+            step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
+                urlsplit(self.path).path)
+            return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
+        if urlsplit(self.path).path.startswith("/api/v1/") and self.ui.api:
+            return self._v1(urlsplit(self.path).path.removeprefix("/api/v1/"))
+        if self.ui.chat:
+            return self._attach() if urlsplit(self.path).path == "/api/attach" else self._send(404, b'{"error":"not found"}')
+        if urlsplit(self.path).path == "/api/agent-friendly":
+            return self._agent_setting()
+        if urlsplit(self.path).path == "/api/suggestion":
+            return self._suggestion()
+        if urlsplit(self.path).path in ("/api/act/prepare", "/api/act/run"):
+            return self._act(urlsplit(self.path).path.rsplit("/", 1)[1])
+        if urlsplit(self.path).path in ("/api/say/prepare", "/api/say/run"):
+            return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], say=True)
+        if urlsplit(self.path).path in ("/api/chat/prepare", "/api/chat/run"):
+            return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], chat=True)
+        return self._send(404, b'{"error":"not found"}')
+
+    def _chat_page(self, path: str):
+        """The files of the chat page. What it asks goes to the shared interface, like any page's (_v1)."""
+        from .chatdesk import FILES
+        if path == "/overview" and self.ui._overview:
+            return self._to_overview()
+        name = "chat.html" if path == "/" else path.lstrip("/")
+        try:
+            kind = FILES[name]
+            return self._send(200, _static(name), kind)
+        except (KeyError, FileNotFoundError):                  # not one of its files, or the page was deleted
+            return self._send(404, b'{"error":"not found"}')
+
+    def _to_overview(self):
+        """Where the chat page's Overview link leads: to the overview, which is started for it. The page itself asks nothing here."""
+        given = parse_qs(urlsplit(self.path).query).get("k", [""])[0]
+        if self.command == "HEAD":
+            return self._send(405, b"")
+        if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin") or not hmac.compare_digest(given.encode("utf-8", "replace"), self.ui.token.encode()):
+            return self._send(403, NO_OVERVIEW["key"].encode(), "text/html; charset=utf-8")
+        if hub_away(self.ui.p):
+            return self._send(409, NO_OVERVIEW["away"].encode(), "text/html; charset=utf-8")
+        if self.ui.inside:
+            try:
+                self.ui._refuse_person("/overview", "page", "a sub-agent of ccx opened this page")
+            except _PersonCheckRefused:
+                return self._send(403, NO_OVERVIEW["inside"].encode(), "text/html; charset=utf-8")
+        try:
+            where = self.ui.open_overview()
+        except (OSError, RuntimeError):                            # no port, no thread
+            _log_failure("/overview")
+            return self._send(500, NO_OVERVIEW["failed"].encode(), "text/html; charset=utf-8")
+        self._go(where)
+
+    def _go(self, url: str):
+        self.send_response(303)
+        self.send_header("Location", url)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _drain(self):
+        """Read a POST body nobody read before answering: closing with unread data makes Windows reset the
+        connection, and the client sees ConnectionAbortedError instead of our 403 (a flaky CI test)."""
+        if self.command != "POST" or getattr(self, "_drained", False):
+            return
+        self._drained = True
+        n = int(self.headers.get("Content-Length") or 0)
+        if 0 < n <= 65536:
+            self.rfile.read(n)
+
+    def _body(self, limit: int = 4000):
+        n = int(self.headers.get("Content-Length") or 0)
+        self._drained = 0 < n <= limit
+        body = json.loads(self.rfile.read(n).decode("utf-8")) if 0 < n <= limit else None
+        if not isinstance(body, dict):
+            raise ValueError("a JSON object")
+        return body
+
+    def _attach(self):
+        """A file the person pasted into or dropped on the chat page; `name`, `lang` and `not_secret` in the address."""
+        from .chatdesk_files import FILE_MAX
+        if not self._same_origin():
+            return self._deny("origin")
+        n = int(self.headers.get("Content-Length") or 0)
+        if not 0 < n <= FILE_MAX:
+            return self._send(413, b'{"error":"size"}')
+        self._drained = True
+        data = self.rfile.read(n)
+        self.ui.beat(hidden=self.ui.hidden)
+        if not self.ui.made_up and (why := hub_away(self.ui.p)):
+            return self._cannot(why)
+        return self._send(200, json.dumps(self.ui.api.attach(dict(parse_qsl(urlsplit(self.path).query)), data)).encode())
+
+    def _cannot(self, why: str, call: str = ""):
+        """An answer of the shared interface that is given before it is asked."""
+        from .apispec import load
+        rule = load()["calls"].get(call)
+        self._send(200, json.dumps({"version": load()["version"], "at": round(time.time()), **({"stage": rule["stage"]} if rule else {}), "ok": False,
+                                    "error": {"code": "cannot", "say": why}}).encode())
+
+    def _v1(self, name: str):
+        """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""
+        if not self._same_origin():
+            return self._deny("origin")
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self._send(415, b'{"error":"json only"}')
+        try:
+            asked = self._body(API_BODY_MAX)
+        except (ValueError, TypeError, RecursionError):
+            return self._send(400, b'{"error":"bad_request"}')
+        self.ui.beat(hidden=self.ui.hidden)                  # a page that asks is open, whatever else it sends
+        if not self.ui.made_up and (why := hub_away(self.ui.p)):
+            return self._cannot(why, name)
+        try:
+            self.ui._person_gate("/api/v1/" + name[:40], self.ui.api.kind(name))
+            out = self.ui.api.call(name, asked)
+        except _PersonCheckRefused:
+            out = self.ui.api.not_you(name, asked)
+        except Exception:  # noqa: BLE001 - the interface itself never raises; what a page's server adds may
+            _log_failure("/api/v1/" + name[:40])
+            return self._send(500, b'{"error":"server"}')
+        self.ui.beat(hidden=self.ui.hidden)                  # `changes` may have waited for most of a minute
+        try:
+            return self._send(200, json.dumps(out).encode())
+        except ConnectionError:                    # the page was closed while `changes` waited: nobody to tell
+            self.close_connection = True
+
+    def _act(self, step: str, say: bool = False, chat: bool = False):
+        """K6, a button that runs a ccx command, in two requests. prepare {project, task, piece|null, btn,
+        fill}: the server finds that button in what it shows now, fills and checks the form values and
+        answers the exact command with a one-time nonce. run {nonce}: the page's second click (the person
+        read the command) runs it once. The page never sends a command, only which button.
+        say (I1): the person's reply to a board thread, the same two steps: prepare {project, thread,
+        reply_to|null, text} answers what will be written, run {nonce} writes it once (never runs it)."""
+        if not self._same_origin():
+            return self._deny("origin")
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self._send(415, b'{"error":"json only"}')
+        # Display capability only. A run still requires the nonce and a fresh person check.
+        preview = parse_qs(urlsplit(self.path).query).get("grant_preview") == ["1"]
+        if say:
+            self.ui._person_gate(urlsplit(self.path).path, "say")
+        try:
+            body = self._body(SAY_BODY_MAX if say or chat else 4000)
+            if chat and step == "run":
+                nonce = str(body.get("nonce") or "")
+                out = self.ui.run_chat(nonce, self.ui._chat_gate(nonce))
+            elif chat:
+                out = self.ui.prepare_chat(body, preview=preview)
+            elif say:
+                out = self.ui.prepare_say(body) if step == "prepare" else self.ui.run_say(str(body.get("nonce") or ""))
+            elif step == "prepare":
+                out = self.ui.prepare(body, preview=preview)
+            else:
+                out = self.ui.run_prepared(str(body.get("nonce") or ""))
+        except grants.Refused as e:
+            if chat and step == "run" and e.code == "changed":
+                return self._send(200, b'{"ok":false,"reason":"changed","grant_state":"refused"}')
+            if e.code == "outcome_unknown":
+                return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
+            no = {"canceled": True} if e.code == "not_verified" and e.info.get("answer") == "hello:Canceled" else {}
+            return self._send(403, json.dumps({"error": e.code, **no}).encode())
+        except (LookupError, FileNotFoundError, board.Busy) as e:     # #1526 Busy: nothing written, retry
+            return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
+        except (ValueError, TypeError, KeyError) as e:
+            return self._send(400, json.dumps({"error": str(e)[:300]}).encode())
+        try:
+            response = json.dumps(out, ensure_ascii=False).encode("utf-8")
+        except Exception:
+            if step != "run" or "grant_state" not in out:
+                raise
+            _log_failure("encoding grant receipt")
+            response = b'{"ok":false,"reason":"outcome_unknown"}'
+        return self._send(200, response)
+
+    def _desk(self, step: str):
+        """The workbench's reply / verdict, two requests: prepare {key, revision, action, text, reason}
+        answers what would be written with a one-time nonce; confirm {nonce} writes it once. The same checks
+        as the overview's buttons (Host, token, Origin, JSON only, a size cap) come first."""
+        from .workbench_actions import Invalid, Refused, Unconfirmed
+        if not self._same_origin():
+            return self._deny("origin")
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self._send(415, b'{"error":"json only"}')
+        try:
+            body = self._body(SAY_BODY_MAX)
+        except (ValueError, TypeError):
+            self.ui._person_gate(urlsplit(self.path).path, "accept")
+            return self._send(400, b'{"error":"bad_request"}')
+        self.ui._person_gate(urlsplit(self.path).path, "say" if body.get("action") == "reply" else "accept")
+        try:
+            out = self.ui.clerk.prepare(body) if step == "prepare" else self.ui.clerk.confirm(body)
+            code = 200
+        except Refused as e:
+            code, out = 409, {"error": e.code, **e.info}
+        except Invalid as e:
+            code, out = 400, {"error": e.code, **e.info}
+        except Unconfirmed as e:          # a write may have happened: the page says to look, never retries
+            code, out = 500, {"error": e.code, "detail": e.detail[:200], **e.info}
+        except Exception as e:  # noqa: BLE001 — prepare writes nothing: an odd record answers 500
+            code, out = 500, {"error": "server", "detail": f"{type(e).__name__}"[:200]}
+        return self._send(code, json.dumps(out, ensure_ascii=True, allow_nan=False, default=str).encode("utf-8"))
+
+    def _seen(self):
+        """#1257: "all seen" {generated}: moves this machine's last-seen position to what that snapshot showed."""
+        if not self._same_origin():
+            return self._deny("origin")
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self._send(415, b'{"error":"json only"}')
+        try:
+            body = self._body(1000)
+            project = body.get("project")
+            if project is not None and not isinstance(project, str):
+                raise ValueError("project")
+            out = {"ok": True, "marked": self.ui.desk.mark_seen(body.get("generated"), project)}
+            return self._send(200, json.dumps(out).encode())
+        except (ValueError, TypeError):
+            return self._send(400, b'{"error":"bad_request"}')
+        except LookupError:
+            return self._send(409, b'{"error":"changed"}')
+        except OSError:
+            return self._send(500, b'{"error":"seen_write"}')
+        except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
+            return self._send(500, b'{"error":"server"}')
+
+    def _same_origin(self) -> bool:
+        """Writes (a note's yes / no, a button's command) only from this page. A browser always sends Origin on a POST; it must be this
+        server's own, and Sec-Fetch-Site (when sent) same-origin. Host and token are checked before."""
+        port = self.server.server_address[1]
+        if self.headers.get("Origin", "") not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+            return False
+        return self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
+
+    def _agent_setting(self):
+        """One boolean only, using the same settings writer as ccx config set."""
+        from .oslock import Busy
+        from .settings import set_setting
+        if not self._same_origin():
+            return self._deny("origin")
+        if self.headers.get_content_type() != "application/json":
+            return self._send(415, b'{"error":"json only"}')
+        try:
+            body = self._body(128)
+            if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
+                return self._send(400, b'{"error":"bad_request"}')
+            with self.ui.settings_lock:
+                if self.ui._read_agent_mode():
+                    if body["enabled"]:
+                        return self._send(200, json.dumps(body).encode())
+                    return self._send(403, b'{"error":"off_from_terminal",'
+                                           b'"copy":"ccx config set ui.agent_friendly off"}')
+                set_setting(self.ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
+            return self._send(200, json.dumps(body).encode())
+        except (OSError, ValueError, TypeError, Busy):
+            return self._send(400, b'{"error":"af_save_error"}')
+
+    def _suggestion(self):
+        """The person's yes or no on a suggested note (H5): {"id": N, "accept": true|false}."""
+        if not self._same_origin():
+            return self._deny("origin")
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            return self._send(415, b'{"error":"json only"}')
+        try:
+            body = self._body(1000)
+            if body.get("accept") is True:
+                note = body.get("id")
+                copy = f"ccx mem accept {note}" if type(note) is int and note > 0 else None
+                self.ui._person_gate("/api/suggestion", "memory", copy=copy)
+            sid, accept = int(body["id"]), body["accept"]
+            if not isinstance(accept, bool):
+                raise ValueError("accept: true or false")
+        except (ValueError, TypeError, KeyError):
+            return self._send(400, b'{"error":"want {\\"id\\": N, \\"accept\\": true|false}"}')
+        from . import memory, memsuggest
+        try:
+            with self.ui.lock:
+                out = memsuggest.decide(self.ui.p, sid, accept)
+        except (ValueError, memory.Busy) as e:
+            return self._send(409, json.dumps({"error": str(e)[:200]}).encode())
+        return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+
+    do_HEAD = do_GET
+
+
 class UI:
     """The running server. `serve()` blocks until the page has been gone for IDLE_S (or stop())."""
 
@@ -2343,493 +2859,7 @@ class UI:
             seed_run_visibility(p)
         self.run_seen = {} if workbench or chat else {f.parent.name: "finished" for f in p.runs.glob("*/run.json")
                                               if (self.reader.json_file(f) or {}).get("state") != "running"}
-        ui = self
-
-        class Handler(BaseHTTPRequestHandler):
-            server_version = "ccx-ui"
-            sys_version = ""
-
-            def log_message(self, *a):            # quiet: the terminal shows only the URL and the exit
-                pass
-
-            def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
-                self._drain()
-                self.send_response(code)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("X-Frame-Options", "DENY")
-                self.send_header("Content-Security-Policy", CSP)
-                self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(body)
-
-            def _deny(self, why: str):
-                self._send(403, json.dumps({"error": why}).encode())
-
-            def _host_ok(self) -> bool:
-                port = self.server.server_address[1]
-                return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
-
-            def _token_ok(self) -> bool:
-                return hmac.compare_digest(self.headers.get("X-CCX-Token", ""), ui.token)
-
-            def do_GET(self):
-                if not self._host_ok():
-                    return self._deny("host")
-                path = urlsplit(self.path).path
-                if urlsplit(self.path).query.startswith("once="):
-                    return self._first(urlsplit(self.path).query.removeprefix("once="))
-                if ui.chat:
-                    return self._chat_page(path)
-                if ui.workbench:
-                    name = {"/": "workbench.html", "/workbench": "workbench.html"}.get(path, path.lstrip("/"))
-                    if name in WORKBENCH_TYPES:
-                        return self._send(200, _static(name), WORKBENCH_TYPES[name])
-                    if not path.startswith("/api/"):
-                        return self._send(404, b'{"error":"not found"}')
-                if path == "/settings" or (path in ("/", "/index.html") and ui.agent_settings()["enabled"]):
-                    return self._send(200, _static("agent.html"), TYPES["index.html"])
-                if path == "/agent-strings.json":
-                    return self._send(200, _agent_strings(), TYPES["strings.json"])
-                name = {"/": "index.html"}.get(path, path.lstrip("/"))
-                if re.fullmatch(r"/runs(?:/[A-Za-z0-9_-]{1,64})?/?", path):
-                    name = "index.html"
-                if name in TYPES:
-                    return self._send(200, _static(name), TYPES[name])
-                if name in {"panels/shell.js", *(f"panels/{key}.js" for key in console.REGISTRY)}:
-                    try:
-                        return self._send(200, _static(name), TYPES["app.js"])
-                    except FileNotFoundError:
-                        return self._send(404, b'{"error":"not found"}')
-                if not path.startswith("/api/"):
-                    return self._send(404, b'{"error":"not found"}')
-                if not self._token_ok():
-                    return self._deny("token")
-                try:
-                    if path == "/api/person-check":
-                        status = _person_status()
-                        if status.get("available") is True:
-                            status = {**status, "reply_copy_only": ui._person_gate(path, "say", probe=True) == "copy"}
-                        return self._send(200, json.dumps(status).encode())
-                    if ui.workbench:              # its own reads, read-only stream/health, and one run's recorded diff (/api/judge/)
-                        if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
-                            out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
-                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
-                        if re.fullmatch(r"/api/workbench/stream/[A-Za-z0-9_-]{1,64}", path):
-                            from . import workbench_stream
-                            q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-                            rid = path.rsplit("/", 1)[1]
-                            raw_after, raw_limit = q.get("after", "0"), q.get("limit", "120")
-                            if (len(raw_after) > 18 or len(raw_limit) > 10
-                                    or not re.fullmatch(r"[0-9]+", raw_after)
-                                    or not re.fullmatch(r"[0-9]+", raw_limit)):
-                                return self._send(400, b'{"error":"invalid_query"}')
-                            out = workbench_stream.read_stream(
-                                ui.p, rid, after=int(raw_after), limit=int(raw_limit),
-                            )
-                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
-                        if re.fullmatch(r"/api/workbench/health/[0-9a-f]{32}", path):
-                            from . import workbench_stream
-                            pkey = path.rsplit("/", 1)[1]
-                            proot = ui.desk.project_root(pkey)
-                            out = workbench_stream.project_health(proot, ui.p)
-                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
-                        if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
-                            return self._send(404, b'{"error":"not found"}')
-                    if path == "/api/agent-friendly":
-                        return self._send(200, json.dumps(ui.agent_settings()).encode())
-                    if path.startswith("/api/copy-project/"):
-                        pid, sep, reply = path.removeprefix("/api/copy-project/").partition("/")
-                        if not _PID.fullmatch(pid) or (sep and not re.fullmatch(r"[1-9][0-9]{0,15}", reply)):
-                            return self._send(404, b'{"error":"not found"}')
-                        return self._send(200, json.dumps(ui.copy_project(pid, reply or None)).encode())
-                    if path.startswith("/api/panel/"):
-                        panel = path.removeprefix("/api/panel/")
-                        if panel not in console.REGISTRY:
-                            return self._send(404, b'{"error":"not found"}')
-                        out = console.run_panel(panel, ui.panels)
-                        return self._send(200, json.dumps(out, allow_nan=False).encode())
-                    if path == "/api/data":
-                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)[0]):
-                            data = collect(ui.p, ui.project, ui.days, ui.reader, quota_wait=False)
-                            ui.remember_boards(data)
-                        return self._send(200, json.dumps(data, ensure_ascii=False, default=list).encode("utf-8"))
-                    if path == "/api/quota":
-                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)[0]):
-                            out = {"quota": quota_view(ui.reader, wait=False)}
-                        return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
-                    if path == "/api/runs" or path.startswith("/api/runs/"):
-                        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-                        with ui.lock:
-                            out = (runs_view(ui.reader, q.get("project", ""), q.get("status", ""),
-                                             q.get("date", ""), q.get("until", ""), int(q.get("page", "0")),
-                                             int(q.get("limit", "200"))) if path == "/api/runs" else
-                                   full_run(ui.reader, path[len("/api/runs/"):], int(q.get("after", "0")), q.get("source", "")))
-                        return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
-                    if path.startswith("/api/chat/result/"):
-                        with ui.lock:
-                            out = chat_result(ui.reader, path[len("/api/chat/result/"):])
-                        return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
-                    if path == "/api/ability":
-                        from .ability import table
-                        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-                        if q.get("role") or q.get("by_role") == "1":
-                            from .roles import ability_table
-                            data = ability_table(ui.p, role=q.get("role"), vendor=q.get("vendor"), task=q.get("task"))
-                        else:
-                            data = table(ui.p, vendor=q.get("vendor"), task=q.get("task"), persist=False)
-                        return self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
-                    if path == "/api/roles":
-                        from .roles import table
-                        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-                        root = ui.chat_root(q.get("project", ""))
-                        data = table(ui.p, root)
-                        return self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
-                    if path.startswith("/api/run/"):
-                        return self._send(200, json.dumps(run_detail(ui.p, path[len("/api/run/"):]),
-                                                          ensure_ascii=False).encode("utf-8"))
-                    if path.startswith("/api/judge/"):        # U1: read-only, one run's own records
-                        return self._send(200, json.dumps(ui.judge(path[len("/api/judge/"):]),
-                                                          ensure_ascii=False).encode("utf-8"))
-                    if path.startswith("/api/conv/"):         # U2: read-only, one project's board
-                        return self._send(200, json.dumps(ui.conversation(path[len("/api/conv/"):]),
-                                                          ensure_ascii=False).encode("utf-8"))
-                    if path in ("/api/tokens", "/api/leadcost"):  # B1: read-only, capped
-                        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-                        out = (ui.token_flow(q.get("period", "7d"), q.get("project"), q.get("tests") == "1")
-                               if path == "/api/tokens" else ui.lead_cost(q.get("agent", ""), q.get("session", "")))
-                        return self._send(200, json.dumps(out, ensure_ascii=False, default=list).encode("utf-8"))
-                except (FileNotFoundError, ValueError) as e:
-                    if isinstance(e, OSError) and e.filename is not None:   # the system's own: its text is a local path
-                        _log_failure(path)
-                        return self._send(404, b'{"error":"not found"}')
-                    return self._send(404, json.dumps({"error": str(e)[:200]}).encode())
-                except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
-                    _log_failure(path)
-                    return self._send(500, b'{"error":"the local server could not handle this request: '
-                                           b'see the output of ccx ui"}')
-                return self._send(404, b'{"error":"not found"}')
-
-            def _first(self, word: str):
-                """The address of `once`: the page, one time."""
-                if self.command == "HEAD":
-                    return self._send(405, b"")
-                try:
-                    ui.unused.remove(word)
-                except KeyError:
-                    return self._send(410, USED.encode(), "text/html; charset=utf-8")
-                self._go(ui.url)
-
-            def do_POST(self):
-                if not self._host_ok():
-                    return self._deny("host")
-                if not self._token_ok():
-                    return self._deny("token")
-                try:
-                    return self._post()
-                except _PersonCheckRefused as e:
-                    return self._send(403, json.dumps(e.body).encode())
-
-            def _post(self):
-                if urlsplit(self.path).path == "/api/alive":
-                    ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
-                    return self._send(200, b'{"ok":true}')
-                itself = urlsplit(self.path).path.startswith("/api/v1/") and ui.api or urlsplit(self.path).path == "/api/attach" and ui.chat and not ui.inside
-                if not itself and (why := hub_away(ui.p)):               # (those two say so in their own words)
-                    self._drain()
-                    return self._send(409, json.dumps({"error": f"nothing was done: {why}", "away": True}).encode())
-                if ui.inside and not (urlsplit(self.path).path.startswith("/api/v1/") and ui.api):     # that one is told who asks (api.Caller)
-                    ui._refuse_person(urlsplit(self.path).path, "page", "a sub-agent of ccx opened this page: open one of your own with ccx ui")
-                if ui.workbench:                  # its own writes only; the overview's buttons are not here
-                    if urlsplit(self.path).path == "/api/workbench/seen":
-                        return self._seen()
-                    step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
-                        urlsplit(self.path).path)
-                    return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
-                if urlsplit(self.path).path.startswith("/api/v1/") and ui.api:
-                    return self._v1(urlsplit(self.path).path.removeprefix("/api/v1/"))
-                if ui.chat:
-                    return self._attach() if urlsplit(self.path).path == "/api/attach" else self._send(404, b'{"error":"not found"}')
-                if urlsplit(self.path).path == "/api/agent-friendly":
-                    return self._agent_setting()
-                if urlsplit(self.path).path == "/api/suggestion":
-                    return self._suggestion()
-                if urlsplit(self.path).path in ("/api/act/prepare", "/api/act/run"):
-                    return self._act(urlsplit(self.path).path.rsplit("/", 1)[1])
-                if urlsplit(self.path).path in ("/api/say/prepare", "/api/say/run"):
-                    return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], say=True)
-                if urlsplit(self.path).path in ("/api/chat/prepare", "/api/chat/run"):
-                    return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], chat=True)
-                return self._send(404, b'{"error":"not found"}')
-
-            def _chat_page(self, path: str):
-                """The files of the chat page. What it asks goes to the shared interface, like any page's (_v1)."""
-                from .chatdesk import FILES
-                if path == "/overview" and ui._overview:
-                    return self._to_overview()
-                name = "chat.html" if path == "/" else path.lstrip("/")
-                try:
-                    kind = FILES[name]
-                    return self._send(200, _static(name), kind)
-                except (KeyError, FileNotFoundError):                  # not one of its files, or the page was deleted
-                    return self._send(404, b'{"error":"not found"}')
-
-            def _to_overview(self):
-                """Where the chat page's Overview link leads: to the overview, which is started for it. The page itself asks nothing here."""
-                given = parse_qs(urlsplit(self.path).query).get("k", [""])[0]
-                if self.command == "HEAD":
-                    return self._send(405, b"")
-                if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin") or not hmac.compare_digest(given.encode("utf-8", "replace"), ui.token.encode()):
-                    return self._send(403, NO_OVERVIEW["key"].encode(), "text/html; charset=utf-8")
-                if hub_away(ui.p):
-                    return self._send(409, NO_OVERVIEW["away"].encode(), "text/html; charset=utf-8")
-                if ui.inside:
-                    try:
-                        ui._refuse_person("/overview", "page", "a sub-agent of ccx opened this page")
-                    except _PersonCheckRefused:
-                        return self._send(403, NO_OVERVIEW["inside"].encode(), "text/html; charset=utf-8")
-                try:
-                    where = ui.open_overview()
-                except (OSError, RuntimeError):                            # no port, no thread
-                    _log_failure("/overview")
-                    return self._send(500, NO_OVERVIEW["failed"].encode(), "text/html; charset=utf-8")
-                self._go(where)
-
-            def _go(self, url: str):
-                self.send_response(303)
-                self.send_header("Location", url)
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
-            def _drain(self):
-                """Read a POST body nobody read before answering: closing with unread data makes Windows reset the
-                connection, and the client sees ConnectionAbortedError instead of our 403 (a flaky CI test)."""
-                if self.command != "POST" or getattr(self, "_drained", False):
-                    return
-                self._drained = True
-                n = int(self.headers.get("Content-Length") or 0)
-                if 0 < n <= 65536:
-                    self.rfile.read(n)
-
-            def _body(self, limit: int = 4000):
-                n = int(self.headers.get("Content-Length") or 0)
-                self._drained = 0 < n <= limit
-                body = json.loads(self.rfile.read(n).decode("utf-8")) if 0 < n <= limit else None
-                if not isinstance(body, dict):
-                    raise ValueError("a JSON object")
-                return body
-
-            def _attach(self):
-                """A file the person pasted into or dropped on the chat page; `name`, `lang` and `not_secret` in the address."""
-                from .chatdesk_files import FILE_MAX
-                if not self._same_origin():
-                    return self._deny("origin")
-                n = int(self.headers.get("Content-Length") or 0)
-                if not 0 < n <= FILE_MAX:
-                    return self._send(413, b'{"error":"size"}')
-                self._drained = True
-                data = self.rfile.read(n)
-                ui.beat(hidden=ui.hidden)
-                if not ui.made_up and (why := hub_away(ui.p)):
-                    return self._cannot(why)
-                return self._send(200, json.dumps(ui.api.attach(dict(parse_qsl(urlsplit(self.path).query)), data)).encode())
-
-            def _cannot(self, why: str, call: str = ""):
-                """An answer of the shared interface that is given before it is asked."""
-                from .apispec import load
-                rule = load()["calls"].get(call)
-                self._send(200, json.dumps({"version": load()["version"], "at": round(time.time()), **({"stage": rule["stage"]} if rule else {}), "ok": False,
-                                            "error": {"code": "cannot", "say": why}}).encode())
-
-            def _v1(self, name: str):
-                """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    asked = self._body(API_BODY_MAX)
-                except (ValueError, TypeError, RecursionError):
-                    return self._send(400, b'{"error":"bad_request"}')
-                ui.beat(hidden=ui.hidden)                  # a page that asks is open, whatever else it sends
-                if not ui.made_up and (why := hub_away(ui.p)):
-                    return self._cannot(why, name)
-                try:
-                    ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
-                    out = ui.api.call(name, asked)
-                except _PersonCheckRefused:
-                    out = ui.api.not_you(name, asked)
-                except Exception:  # noqa: BLE001 - the interface itself never raises; what a page's server adds may
-                    _log_failure("/api/v1/" + name[:40])
-                    return self._send(500, b'{"error":"server"}')
-                ui.beat(hidden=ui.hidden)                  # `changes` may have waited for most of a minute
-                try:
-                    return self._send(200, json.dumps(out).encode())
-                except ConnectionError:                    # the page was closed while `changes` waited: nobody to tell
-                    self.close_connection = True
-
-            def _act(self, step: str, say: bool = False, chat: bool = False):
-                """K6, a button that runs a ccx command, in two requests. prepare {project, task, piece|null, btn,
-                fill}: the server finds that button in what it shows now, fills and checks the form values and
-                answers the exact command with a one-time nonce. run {nonce}: the page's second click (the person
-                read the command) runs it once. The page never sends a command, only which button.
-                say (I1): the person's reply to a board thread, the same two steps: prepare {project, thread,
-                reply_to|null, text} answers what will be written, run {nonce} writes it once (never runs it)."""
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                # Display capability only. A run still requires the nonce and a fresh person check.
-                preview = parse_qs(urlsplit(self.path).query).get("grant_preview") == ["1"]
-                if say:
-                    ui._person_gate(urlsplit(self.path).path, "say")
-                try:
-                    body = self._body(SAY_BODY_MAX if say or chat else 4000)
-                    if chat and step == "run":
-                        nonce = str(body.get("nonce") or "")
-                        out = ui.run_chat(nonce, ui._chat_gate(nonce))
-                    elif chat:
-                        out = ui.prepare_chat(body, preview=preview)
-                    elif say:
-                        out = ui.prepare_say(body) if step == "prepare" else ui.run_say(str(body.get("nonce") or ""))
-                    elif step == "prepare":
-                        out = ui.prepare(body, preview=preview)
-                    else:
-                        out = ui.run_prepared(str(body.get("nonce") or ""))
-                except grants.Refused as e:
-                    if chat and step == "run" and e.code == "changed":
-                        return self._send(200, b'{"ok":false,"reason":"changed","grant_state":"refused"}')
-                    if e.code == "outcome_unknown":
-                        return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
-                    no = {"canceled": True} if e.code == "not_verified" and e.info.get("answer") == "hello:Canceled" else {}
-                    return self._send(403, json.dumps({"error": e.code, **no}).encode())
-                except (LookupError, FileNotFoundError, board.Busy) as e:     # #1526 Busy: nothing written, retry
-                    return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
-                except (ValueError, TypeError, KeyError) as e:
-                    return self._send(400, json.dumps({"error": str(e)[:300]}).encode())
-                try:
-                    response = json.dumps(out, ensure_ascii=False).encode("utf-8")
-                except Exception:
-                    if step != "run" or "grant_state" not in out:
-                        raise
-                    _log_failure("encoding grant receipt")
-                    response = b'{"ok":false,"reason":"outcome_unknown"}'
-                return self._send(200, response)
-
-            def _desk(self, step: str):
-                """The workbench's reply / verdict, two requests: prepare {key, revision, action, text, reason}
-                answers what would be written with a one-time nonce; confirm {nonce} writes it once. The same checks
-                as the overview's buttons (Host, token, Origin, JSON only, a size cap) come first."""
-                from .workbench_actions import Invalid, Refused, Unconfirmed
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    body = self._body(SAY_BODY_MAX)
-                except (ValueError, TypeError):
-                    ui._person_gate(urlsplit(self.path).path, "accept")
-                    return self._send(400, b'{"error":"bad_request"}')
-                ui._person_gate(urlsplit(self.path).path, "say" if body.get("action") == "reply" else "accept")
-                try:
-                    out = ui.clerk.prepare(body) if step == "prepare" else ui.clerk.confirm(body)
-                    code = 200
-                except Refused as e:
-                    code, out = 409, {"error": e.code, **e.info}
-                except Invalid as e:
-                    code, out = 400, {"error": e.code, **e.info}
-                except Unconfirmed as e:          # a write may have happened: the page says to look, never retries
-                    code, out = 500, {"error": e.code, "detail": e.detail[:200], **e.info}
-                except Exception as e:  # noqa: BLE001 — prepare writes nothing: an odd record answers 500
-                    code, out = 500, {"error": "server", "detail": f"{type(e).__name__}"[:200]}
-                return self._send(code, json.dumps(out, ensure_ascii=True, allow_nan=False, default=str).encode("utf-8"))
-
-            def _seen(self):
-                """#1257: "all seen" {generated}: moves this machine's last-seen position to what that snapshot showed."""
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    body = self._body(1000)
-                    project = body.get("project")
-                    if project is not None and not isinstance(project, str):
-                        raise ValueError("project")
-                    out = {"ok": True, "marked": ui.desk.mark_seen(body.get("generated"), project)}
-                    return self._send(200, json.dumps(out).encode())
-                except (ValueError, TypeError):
-                    return self._send(400, b'{"error":"bad_request"}')
-                except LookupError:
-                    return self._send(409, b'{"error":"changed"}')
-                except OSError:
-                    return self._send(500, b'{"error":"seen_write"}')
-                except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
-                    return self._send(500, b'{"error":"server"}')
-
-            def _same_origin(self) -> bool:
-                """Writes (a note's yes / no, a button's command) only from this page. A browser always sends Origin on a POST; it must be this
-                server's own, and Sec-Fetch-Site (when sent) same-origin. Host and token are checked before."""
-                port = self.server.server_address[1]
-                if self.headers.get("Origin", "") not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
-                    return False
-                return self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
-
-            def _agent_setting(self):
-                """One boolean only, using the same settings writer as ccx config set."""
-                from .oslock import Busy
-                from .settings import set_setting
-                if not self._same_origin():
-                    return self._deny("origin")
-                if self.headers.get_content_type() != "application/json":
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    body = self._body(128)
-                    if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
-                        return self._send(400, b'{"error":"bad_request"}')
-                    with ui.settings_lock:
-                        if ui._read_agent_mode():
-                            if body["enabled"]:
-                                return self._send(200, json.dumps(body).encode())
-                            return self._send(403, b'{"error":"off_from_terminal",'
-                                                   b'"copy":"ccx config set ui.agent_friendly off"}')
-                        set_setting(ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
-                    return self._send(200, json.dumps(body).encode())
-                except (OSError, ValueError, TypeError, Busy):
-                    return self._send(400, b'{"error":"af_save_error"}')
-
-            def _suggestion(self):
-                """The person's yes or no on a suggested note (H5): {"id": N, "accept": true|false}."""
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    body = self._body(1000)
-                    if body.get("accept") is True:
-                        note = body.get("id")
-                        copy = f"ccx mem accept {note}" if type(note) is int and note > 0 else None
-                        ui._person_gate("/api/suggestion", "memory", copy=copy)
-                    sid, accept = int(body["id"]), body["accept"]
-                    if not isinstance(accept, bool):
-                        raise ValueError("accept: true or false")
-                except (ValueError, TypeError, KeyError):
-                    return self._send(400, b'{"error":"want {\\"id\\": N, \\"accept\\": true|false}"}')
-                from . import memory, memsuggest
-                try:
-                    with ui.lock:
-                        out = memsuggest.decide(ui.p, sid, accept)
-                except (ValueError, memory.Busy) as e:
-                    return self._send(409, json.dumps({"error": str(e)[:200]}).encode())
-                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
-
-            do_HEAD = do_GET
-
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), type("Handler", (Handler,), {"ui": self}))
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
 

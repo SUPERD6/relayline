@@ -138,39 +138,31 @@ def check(brief: str, mode: str, cwd: Path, command: str | None = None, *,
         warnings.append({"code": "read_requires_write",
                          "message": "read mode conflicts with an explicit request to edit a file or create a PR"})
     seen = set()
-    for clause in clauses:
-        value = _input(clause)
+
+    def missing(value: str | None) -> bool:
+        """Whether this path, not looked at before, is surely not there."""
         if not value or value in seen:
-            continue
+            return False
         seen.add(value)
         # Foreign absolute paths cannot be checked meaningfully on this platform.
         if platform != "nt" and (PureWindowsPath(value).drive or "\\" in value):
-            continue
+            return False
         if platform == "nt" and value.startswith("/"):
-            continue
+            return False
         try:
-            exists = path_exists(value) if path_exists else (cwd / value).exists()
+            return not (path_exists(value) if path_exists else (cwd / value).exists())
         except (OSError, ValueError):
-            continue                    # inaccessible is Unknown, not missing
-        if not exists:
+            return False                # inaccessible is Unknown, not missing
+
+    for clause in clauses:
+        if missing(value := _input(clause)):
             warnings.append({"code": "missing_input", "path": value,
                              "message": f"requested input path does not exist relative to --cwd: {value}"})
     if named_files:             # --preflight-files only: the extra rules, under their own warning code
         extra = [(_input(clause, extra=True), "brief") for clause in clauses]
         extra += [(v, "--check") for v in _check_paths(command or "", brief)]
         for value, source in extra:
-            if not value or value in seen:
-                continue
-            seen.add(value)
-            if platform != "nt" and (PureWindowsPath(value).drive or "\\" in value):
-                continue
-            if platform == "nt" and value.startswith("/"):
-                continue
-            try:
-                exists = path_exists(value) if path_exists else (cwd / value).exists()
-            except (OSError, ValueError):
-                continue
-            if not exists:
+            if missing(value):
                 warnings.append({"code": "missing_named_file", "path": value, "source": source,
                                  "message": f"file named in {'--check' if source == '--check' else 'the brief'} "
                                             f"does not exist relative to --cwd: {value}"})

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from ccx import __version__, apijobs, apispec, assessment, mcp_jobs
+from _api_answers import answer_faults
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = apispec.load()
@@ -69,7 +70,7 @@ def test_a_sample_fits(name):
     d = SAMPLES[name]
     assert name.startswith(d["call"]) and d["answer"]["version"] == SPEC["version"] and d["answer"]["made_up"] is True
     assert apispec.asked_faults(SPEC, d["call"], d["asked"]) == []
-    assert apispec.answer_faults(SPEC, d["call"], d["answer"]) == []
+    assert answer_faults(SPEC, d["call"], d["answer"]) == []
 
 
 def test_the_samples_show_every_call_and_every_field():
@@ -115,14 +116,14 @@ def test_what_does_not_fit_is_named(value, why):
 
 def test_an_answer_has_data_or_an_error():
     d = copy.deepcopy(SAMPLES["stop.json"]["answer"])
-    assert apispec.answer_faults(SPEC, "stop", {**d, "ok": False})
-    assert apispec.answer_faults(SPEC, "stop", {k: v for k, v in d.items() if k != "data"})
+    assert answer_faults(SPEC, "stop", {**d, "ok": False})
+    assert answer_faults(SPEC, "stop", {k: v for k, v in d.items() if k != "data"})
     no = {**{k: v for k, v in d.items() if k != "data"}, "ok": False, "error": {"code": "secret", "say": "x"}}
-    assert apispec.answer_faults(SPEC, "stop", no) == ["stop: secret is not among its errors"]
+    assert answer_faults(SPEC, "stop", no) == ["stop: secret is not among its errors"]
     undo = copy.deepcopy(SAMPLES["undo.json"]["answer"])
     undo["data"]["done"]["confirm"]["kind"] = "tap"
-    assert apispec.answer_faults(SPEC, "undo", undo) == []
-    assert apispec.answer_faults(SPEC, "accept", undo) == ["accept: no yes of the kind tap is written with it"]
+    assert answer_faults(SPEC, "undo", undo) == []
+    assert answer_faults(SPEC, "accept", undo) == ["accept: no yes of the kind tap is written with it"]
     assert apispec.asked_faults(SPEC, "stop", {}) == ["stop.request_id: missing"]
     assert apispec.asked_faults(SPEC, "nothing", {}) == ["nothing: no such call"]
 

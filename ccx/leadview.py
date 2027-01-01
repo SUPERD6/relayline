@@ -20,6 +20,7 @@ import json
 import os
 
 from .assessment import assess, check_status, files_before, missed, open_issues, review_gap, review_shown, task_program
+from .safely import as_dict
 from .testrules import edited_before
 
 SUMMARY_CHARS = 300
@@ -132,16 +133,14 @@ def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
     if not first or not tried or not agent or agent == "unknown" or (agent == first and (not model or model == (wanted or model))):
         return None
 
-    def entry(value) -> dict:                              # a damaged record is shown as far as it can be read
-        return value if isinstance(value, dict) else {}
     why, ran = [], [(a.get("agent"), a.get("model")) for a in tried]
     if ran[0] != (first, wanted):
-        changes = entry(rec.get("rung_why")).get("changes")
+        changes = as_dict(rec.get("rung_why")).get("changes")
         why += [c for c in (changes if isinstance(changes, list) else []) if isinstance(c, str) and (
             c.startswith(("cheap-first dispatch: starts on", "daily budget:", "paid use past the plan:")) or f"{first}:{wanted}:" in c and "left out" in c)]
     swaps = [f"{a['substituted_for']} is not available on this account" for a in tried if a.get("substituted_for")]
     full = rec.get("capacity_recovery")
-    moves = [str(m.get("from")) for m in map(entry, full if isinstance(full, list) else []) if m.get("to")]
+    moves = [str(m.get("from")) for m in map(as_dict, full if isinstance(full, list) else []) if m.get("to")]
     from .takeover_run import LEFT, hands, how_left
     had, left = hands(rec), []
     for n, x in enumerate(had):                            # in the order they had it; one can change its own model first
@@ -152,7 +151,7 @@ def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
     left += [f"{m} was at capacity" for m in moves if m.split(":")[0] not in [x["agent"] for x in had]]
     here = sum(x["end"] in ("quota", "error", "login", "stalled") for x in hands({**rec, "hands_before": None})[:-1])       # in this round
     for name, end in (("quota_fallback", "quota"), ("takeover", "error")):                          # a record of before that list
-        if (move := entry(rec.get(name))).get("to") and not any(x.startswith(f"{move.get('from')} ") for x in left):
+        if (move := as_dict(rec.get(name))).get("to") and not any(x.startswith(f"{move.get('from')} ") for x in left):
             left.append(how_left({"agent": move.get("from"), "end": end}))
             here += 1
     why += swaps + left

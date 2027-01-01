@@ -31,6 +31,7 @@ from .config import Paths
 from .memory import loads_line, log_lines, read_log_text
 from .printed import is_run_id
 from .rungs import model_of
+from .safely import mtime
 from .ways import INTERNAL
 from .workspace import worktree_repo
 
@@ -287,13 +288,6 @@ def _load_json(path: Path) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
-def _mtime(path: Path) -> float | None:
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return None
-
-
 def _packets(root: Path) -> tuple[list[tuple[Path, dict]], int]:
     out, bad = [], 0
     for f in sorted((root / ".ccx" / "relay").glob("*.json")):
@@ -313,9 +307,9 @@ def _continuations(folder: Path, pid: str) -> list[dict]:
     for f in sorted(folder.glob(f"{pid}.continue-*.json")):
         d = _load_json(f)
         if d is not None:
-            d["_start"] = _t(d.get("started_at")) or _mtime(f)       # records carry started_at; mtime is the fallback
+            d["_start"] = _t(d.get("started_at")) or mtime(f)       # records carry started_at; mtime is the fallback
             # newer records carry ended_at (#483); older ones fall back to mtime (the record is written last)
-            d["_end"] = _t(d.get("ended_at")) or _mtime(f)
+            d["_end"] = _t(d.get("ended_at")) or mtime(f)
             out.append(d)
     return sorted(out, key=lambda c: c["_start"] or 0)
 
@@ -325,7 +319,7 @@ def _real(conts: list[dict]) -> list[dict]:
 
 
 def _cap(path: Path, pk: dict) -> float:
-    return _t(pk.get("captured_at")) or _mtime(path) or 0
+    return _t(pk.get("captured_at")) or mtime(path) or 0
 
 
 _CHAIN_STATES = ("quota_stopped", "rate_limit_unconfirmed")
@@ -578,7 +572,7 @@ def build(p: Paths, day: str, tz, now: float, workspaces=(), split: str | None =
         def status(pid: str) -> str:
             path, pk = ctx["byid"][pid]
             sig = pk.get("quota_signal") if isinstance(pk.get("quota_signal"), dict) else {}
-            cap = _t(pk.get("captured_at")) or _mtime(path)
+            cap = _t(pk.get("captured_at")) or mtime(path)
             unconf = pk.get("state") == "rate_limit_unconfirmed" or sig.get("kind") == "rate_limit_unconfirmed"
             sure = pk.get("state") == "quota_stopped" or (sig.get("kind") == "quota" and not unconf)
             if cap is None or not (RULE_START <= _day(cap, tz) <= day) or not (sure or unconf):

@@ -14,6 +14,7 @@ from .config import LimitWrong, Paths, claude_home, codex_home, codex_write_reac
 from .osproc import ask_text as _run
 from .agents import bin_argv, find_bin
 from .runners import which as runners_which
+from .safely import as_dict
 from .sync import BEGIN, PLUGIN, codex_hook_needs_call_operator, plugin_tools
 
 
@@ -251,19 +252,17 @@ def codex_plugin(home) -> tuple[str, str] | None:
 
     def js(f: Path) -> dict:
         try:
-            return obj(json.loads(f.read_text(encoding="utf-8")))
+            return as_dict(json.loads(f.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             return {}
 
-    def obj(v) -> dict:
-        return v if isinstance(v, dict) else {}
     listed = js(home / CODEX_PLUGIN_LIST).get("plugins")       # an object keyed by id; a plain list of ids counts too
     installed = isinstance(listed, (dict, list)) and any(str(k).startswith(CODEX_PLUGIN) for k in listed)
     settings = js(home / CODEX_PLUGIN_SWITCH)
-    enabled = obj(settings.get("enabledPlugins")).get(CODEX_PLUGIN)
+    enabled = as_dict(settings.get("enabledPlugins")).get(CODEX_PLUGIN)
     if not installed and not enabled:
         return None
-    start = obj(settings.get("hooks")).get("SessionStart")
+    start = as_dict(settings.get("hooks")).get("SessionStart")
     ours = sum("mem delta" in json.dumps(g) for g in (start if isinstance(start, list) else []))
     detail = (f"OpenAI's codex-plugin-cc is {'enabled' if enabled else 'installed (not enabled)'}. With it on you can "
               "type /codex:review to review your current changes, or /codex:transfer to take this whole conversation "

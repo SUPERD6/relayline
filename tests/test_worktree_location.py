@@ -228,7 +228,7 @@ class TestWorktreeLocation(StopEnv):
         self.assertEqual(out["worktree"], rec["cwd"])
 
     def test_inside_consumers_keep_the_project_after_location_changes(self):
-        from ccx import handoff, ledger, ui
+        from ccx import ledger, ui
         from ccx.queueruns import _here
         from ccx.workspace import worktree_repo
 
@@ -247,7 +247,6 @@ class TestWorktreeLocation(StopEnv):
         self.assertEqual(ui.project_root(str(wt)), self.work)
         self.assertEqual(ledger.check_key("python check.py", str(wt)),
                          ledger.check_key("python check.py", str(self.work)))
-        self.assertIn(out["run_id"], [r["run_id"] for r in handoff._recent_runs(Paths(self.hub), self.work)])
 
     def touch_check(self):
         (self.work / "check.py").write_text(

@@ -18,6 +18,7 @@ from typing import Callable
 
 from . import gitpaths
 from .jsonfile import utc_now
+from .safely import delete
 
 SCHEMA = "ccx.pack.v1"
 LIST = "ccx-pack.json"
@@ -80,15 +81,8 @@ def _place(tmp: Path, dest: Path) -> bool:
         except FileExistsError:
             return False
         return True
-    _drop(tmp)
+    delete(tmp)
     return True
-
-
-def _drop(path: Path) -> None:
-    try:
-        path.unlink()
-    except OSError:
-        pass                                    # `sweep` gets it later
 
 
 def pack(root: Path, names: list[str], dest: Path, *, about: dict | None = None) -> dict:
@@ -129,7 +123,7 @@ def pack(root: Path, names: list[str], dest: Path, *, about: dict | None = None)
             n += 1
         _sync_folder(final.parent)
     except BaseException:
-        _drop(tmp)
+        delete(tmp)
         raise
     return {**made, "pack": str(final), "bytes": final.stat().st_size}
 
@@ -287,7 +281,7 @@ def _write_back(z: zipfile.ZipFile, r: dict, f: Path, keep_times: bool) -> bool:
             os.utime(tmp, ns=(r["mtime_ns"], r["mtime_ns"]))
         return _place(tmp, f)
     finally:
-        _drop(tmp)
+        delete(tmp)
 
 
 def sweep(folder: Path, older_s: float = 86400.0) -> int:
