@@ -2534,7 +2534,7 @@ def cmd_batch(a) -> int:
             bad.append(not exit_ok(rec))
             return {**compact(rec, cfg), **own}, rec
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
-        _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **_said(extra)})
+        _out({"results": _for_lead(results, cfg), "do_yourself": skipped, "lanes": len(lane_list), **_said(extra)})
         return 0 if not any(bad) and not absent else 2
 
     def one(r) -> dict:
@@ -2557,7 +2557,7 @@ def cmd_batch(a) -> int:
     unrun = [r for r in recs if "run_id" not in r and r.get("skipped")]   # #1259: waited too long for a held resource
     results = [rec if rec in unrun else compact(rec, cfg) for rec in recs]       # the plan's order
     recs = [r for r in recs if r not in unrun]
-    _out({"results": results, "do_yourself": skipped, **_said(extra)})
+    _out({"results": _for_lead(results, cfg), "do_yourself": skipped, **_said(extra)})
     return 0 if all(exit_ok(rec) for rec in recs) and not unrun and not absent else 2
 
 
@@ -2599,6 +2599,12 @@ def _why(e: Exception) -> str:
     return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted, NoRungLeft)) else masked(f"{type(e).__name__}: {e}")[:300]
 
 
+def _for_lead(results: list[dict], cfg: dict) -> list[dict]:
+    """Each piece's receipt without its empty fields, as the whole one of `ccx run` is printed."""
+    from ..leadview import whole
+    return [whole(r, cfg) for r in results]
+
+
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,
                   no_net: list[str], halted, given, run_as) -> int:
     """`ccx batch --merge` (ccx/merge.py): pieces that fit run as one; the rest as before. `results` keeps one entry
@@ -2631,7 +2637,7 @@ def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, ex
         done = [x for part in ex.map(job, groups) for x in part]
     done.sort(key=lambda x: x[0])
     merged_runs = sorted(jobs_merged, key=lambda m: m["run_id"])
-    _out({"results": [r for _, r, _ in done], "do_yourself": skipped,
+    _out({"results": _for_lead([r for _, r, _ in done], cfg), "do_yourself": skipped,
           **({"merged": merged_runs} if merged_runs else {}), **_said(extra)})
     return 0 if all(ok for _, _, ok in done) and not _absent(skipped) else 2
 
@@ -2684,7 +2690,8 @@ def cmd_route(a) -> int:
     out = _route(a)
     from ..ability import route_summary
     out["ability"] = route_summary(paths(), out, " ".join(a.text or []), to=a.to, task_type=getattr(a, "kind", None))
-    _out(out)
+    from .. import leadview
+    _out(out if a.full or leadview.mode(load_config(paths())) == "full" else leadview.route(out))
     human_tail(_route_summary(out))
     return 0
 
@@ -3505,6 +3512,7 @@ def _route_and_propose_args(sub) -> None:
     adv.add_argument("--needs", help="comma list that only a ccx run gives: undo,worktree,other-vendor,resume")
     adv.add_argument("--quota", action="append", metavar="AGENT=USED",
                      help="share of an agent's quota already used, e.g. claude=0.4 (Codex's is read automatically)")
+    full = adv.add_argument("--full", action="store_true", help="print every field, also the models with no record here")
     ro.set_defaults(fn=cmd_route)
     pr = sub.add_parser("propose", help="before offering to delegate a large, checkable task: the estimate, one "
                         "line to say, and a record of the offer (H12)",
@@ -3512,7 +3520,7 @@ def _route_and_propose_args(sub) -> None:
                         "same estimate, the full route, no offer recorded.")
     padv = pr.add_argument_group(adv_title)
     for act in ro._actions:                    # the same flags as `ccx route`, in the same help sections
-        if act.dest != "help":
+        if act.dest != "help" and act is not full:
             (padv if act in adv._group_actions else pr)._add_action(act)
     pr.add_argument("--no", metavar="PROPOSAL", help="the person said no to this offer")
     pr.add_argument("--stats", action="store_true",

@@ -82,6 +82,37 @@ def pruned(res: dict) -> dict:
     return out
 
 
+COUNTED = ("n", "unverified", "failed", "preference")        # what this machine knows of a model, or the person said of it
+POLICY = ("tier", "band", "why", "uncertain", "hard")
+INSIDE = ("rubric", "difficulty", "score")                    # typed a moment ago, or a step on the way to `b`
+COMPARED = ("value_of_time_per_min", "failure_cost", "lead_ctx_tokens", "ctx_tokens", "ctx_source")
+
+
+def _told(value):
+    """_filled, and no null or zero either: for a row of counts."""
+    return {k: x for k, v in value.items() if (x := _told(v)) not in (None, 0, "", [], {})} if isinstance(value, dict) else value
+
+
+def route(out: dict) -> dict:
+    """What `ccx route` prints: who, why and for about how much. What it leaves out is empty, as usual, or how the answer
+    was worked out; `ccx route --full` has it. A field that stays has its name and its kind of value."""
+    kept = {k: x for k, v in out.items() if k not in INSIDE and (x := _filled(v)) not in ("", [], {}, None)}
+    if isinstance(policy := kept.get("policy"), dict):
+        kept["policy"] = {k: policy[k] for k in POLICY if policy.get(k)}
+    ranked = kept.get("quota_routing")
+    if isinstance(ranked, dict) and not any(ranked.get(k) for k in ("tight", "unready", "all_tight", "all_unready")) \
+            and ranked.get("eligible") == ranked.get("candidates"):
+        kept["quota_routing"] = {"why": ranked["why"]} if ranked.get("why") else {}       # nobody was held back
+    for k in ("self_vs_delegate", "choice"):
+        if isinstance(kept.get(k), dict):
+            kept[k] = {name: v for name, v in kept[k].items() if name not in COMPARED}
+    if isinstance(able := kept.get("ability"), dict):
+        rows = [{**_told(r), "n": r.get("n")} for r in able.get("rows") or [] if any(r.get(k) for k in COUNTED)]
+        kept["ability"] = {**{k: able[k] for k in ("task", "min_n") if rows and k in able}, **({"rows": rows} if rows else {}),
+                           **({"error": able["error"]} if able.get("error") else {})}
+    return {**{k: v for k, v in kept.items() if v != {}}, "more": "`ccx route --full`: every field, and the models with no record here"}
+
+
 def mode(cfg: dict) -> str:
     env = (os.environ.get("CCX_LEAD_VIEW") or "").strip().lower()
     if env in ("full", "line"):
