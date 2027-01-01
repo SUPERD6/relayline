@@ -12,10 +12,11 @@ from . import daymoney, happened, ledger, livecap, onlyperson, readscope, subage
 from .config import load_config
 from .joblimits import PLACES
 from .metering import of_reviews
+from .piececost import money_gone, pieces_of
 from .printed import is_run_id
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
-from .runroot import queue_piece
+from .runroot import in_folder, queue_piece
 from .wholejob import is_side
 
 CAPS = ("max_usd", "max_tokens")
@@ -25,10 +26,11 @@ NEXT = "give a higher cap for the whole job, or do the rest yourself"
 
 class JobSpent(ValueError):
     """The job has used up its cap: nothing is started. The text says how much and how to go on; `used` is that without
-    the way on, for a caller with another one, `flag` the cap's, `hit` what livecap.reached says of it."""
-    def __init__(self, used: str, flag: str, hit: dict):
-        super().__init__(f"{used} To go on, give more than it has used: {flag} N (0 = no limit)")
-        self.used, self.flag, self.hit = used, flag, hit
+    the way on, for a caller with another one, `flag` the cap's, `hit` what livecap.reached says of it. `how`: the way on when
+    no cap of the job is used up but the budget of the list it is from."""
+    def __init__(self, used: str, flag: str, hit: dict, how: str = ""):
+        super().__init__(f"{used} {how or f'To go on, give more than it has used: {flag} N (0 = no limit)'}")
+        self.used, self.flag, self.hit, self.how = used, flag, hit, how
 
 
 def usual(req, cfg: dict) -> None:
@@ -471,6 +473,7 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
         if (req.to or ask) and (over := over_usual(p, req)):
             _raise(p, req, "run", over)
         return
+    piece = None if req.queue_run else _refuse_if_spent(p, prev)       # `ccx q run` has looked, and adds up what its pieces cost
     job, kept, limits, legacy = caps_now(p, prev)
     req.legacy_max_usd = None if "max_usd" in req.caps_named else legacy
     # A connection can carry on with its own cap. Its flag alone cannot lift the limit of a job inherited from elsewhere.
@@ -496,6 +499,9 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
                 req.usual_cap = True
             if had and (not now or now > had):   # the setting may have tightened since this request was made
                 setattr(req, k, had)
+    if piece and piece[1].get("part") and "max_usd" not in req.caps_named:       # its share as it is now, not the cap of the whole
+        named = job and named_last(job[0], "max_usd")
+        req.max_usd = _share(p, *piece, named and named.get("max_usd_cap"))
     budget = (job and named_last(job[0], "budget_usd") or prev).get("budget_usd")
     if budget is None and isinstance(held := prev.get("held_to"), dict):  # older records kept it only here
         if ledger.is_finite_num(old := held.get("budget_usd")) and old >= 0:
@@ -522,6 +528,27 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
             f"{livecap.amount(hit)}. The cap ({name}, or [run] {name[2:].replace('-', '_')}) counts the whole job, whoever works "
             "on it.", name, hit)
     _tell(p, req, prev, raised, ask)
+
+
+def _refuse_if_spent(p, prev: dict) -> tuple[dict, dict] | None:
+    """Before a run goes on by itself with the work of a piece: raises JobSpent when what its list or the piece may cost is used
+    up. (the queue, the item), None when it is no piece's."""
+    found = None
+    for root, q, it, _ in pieces_of(p, prev):
+        found = found or (q, it)
+        if gone := money_gone(q, it):
+            whose, most, used = gone
+            raise JobSpent(f"nothing was started: this is work on piece {it['id']} of a list (`ccx q ls`), and the budget of the {whose}, "
+                           f"${most:g}, is used up (${used:.4f} spent).", "--max-usd", {"cap": most, "spent": used},
+                           how=f"`ccx q{in_folder(root)} budget N` raises it" if whose == "list" else
+                           "Do the rest yourself, or add it as a piece of its own")
+    return found
+
+
+def _share(p, q: dict, it: dict, named: float | None) -> float | None:
+    """What a part of a split piece may cost in all now, as `ccx q run` would start it; `named`: what a person named for it, if less."""
+    from .queue import may_cost
+    return min(filter(None, (may_cost(q, it, from_settings(load_config(p))), named)), default=None)
 
 
 def over_usual(p, req) -> list[str]:
@@ -566,6 +593,10 @@ def later(p, req, rec: dict, counted: dict) -> None:
     before asking whether a cap is reached. A piece of the queue has the queue's own budget."""
     if queue_piece(rec):
         req.caps_given = tuple(rec.get("caps_given") or ())         # no limit was named, too: `usual` leaves it alone
+        for _, q, it, _ in pieces_of(p, rec):
+            if it.get("part"):                                      # the others may have used up what it was given then
+                req.max_usd = _share(p, q, it, req.max_usd)
+            break
         return
     try:
         take_over(p, req, rec)

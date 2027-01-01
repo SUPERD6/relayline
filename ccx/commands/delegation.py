@@ -1735,7 +1735,7 @@ def _run_step(req, p, before: dict, begin=None) -> dict:
             req.route = {**(req.route or {}), "again_of": before["run_id"]}      # but for what its review goes by
         return run(req, p)
     except jobcost.JobSpent as e:                # `ccx task resume` has no option for it
-        raise ValueError(f"{e.used} To go on, give more than it has used: ccx resume {before['run_id']} {e.flag} N \"go on\" "
+        raise ValueError(str(e) if e.how else f"{e.used} To go on, give more than it has used: ccx resume {before['run_id']} {e.flag} N \"go on\" "
                          "(0 = no limit)") from None
 
 

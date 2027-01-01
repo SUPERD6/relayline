@@ -322,6 +322,8 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
         ledger.append_once(p, rec)
     else:
         ledger.append(p, rec)
+    from .piececost import count_apart
+    count_apart(rec)
     return rec
 
 

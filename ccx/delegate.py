@@ -47,6 +47,7 @@ from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
 from .metering import of_reviews
+from .piececost import count_apart
 from .printed import is_run_id
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
@@ -1462,6 +1463,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
     except OSError as x:
         print(f"ccx: run {run_id}: its ledger row could not be written ({x}); the next command that looks for unfinished "
               "runs adds it", file=sys.stderr)
+    count_apart(record)
     board_run(record, "finished")
     return record
 
@@ -2348,7 +2350,7 @@ def _fix_round(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                   "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
         _write_record(run_dir, record)
         return record
-    except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy, alongside.Refused) as e:
+    except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy, alongside.Refused, jobcost.JobSpent) as e:
         # #1687, today's budget, no space (#1876), or its agent itself is still at work: nothing started, the issues go to the lead
         record["fix_round_not_started"] = str(e)
         _write_record(run_dir, record)
@@ -3894,6 +3896,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     dispatch.receipt(record)
     _write_record(run_dir, record)
     ledger.append(p, {**record, "agent_over": agent_over})  # only the ledger needs this if run.json is later damaged
+    count_apart(record)
     beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
     # machine is not taken for a dead closer (recover._holder_gone); a way out before here stops it too (_with_beat)

@@ -1,0 +1,238 @@
+"""Work on a piece of a list that `ccx q run` did not start itself (`ccx resume`, `ccx run --after`, a late review) has the
+list's money: it does not begin once that is used up, its cost is counted there once, and a part of a split piece keeps its
+share (ccx/piececost.py). Fake CLIs only."""
+import json
+import os
+from unittest import mock
+
+from ccx import ledger, owed, piececost, recover
+from ccx import queue as wq
+from ccx.receipt import _spent
+from test_late_review import ONE, TWO, Late as _Late
+
+
+class _Piece(_Late):
+    late = False
+
+    def setUp(self):
+        super().setUp()
+        self.conf()
+
+    def conf(self, more="", mode="off"):
+        (self.hub / "ccx" / "tiers.toml").write_text(f'[review]\nlate = {str(self.late).lower()}\nmode = "{mode}"\n{more}', encoding="utf-8")
+
+    def q(self, *args, code=0):
+        r = self.ccx("q", "--cwd", str(self.repo), *args)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r.stdout
+
+    def piece(self, *more):
+        self.id = json.loads(self.q("add", "one", "--brief", "write one.py", "--minutes", "5", "--mode", "write", "--to", "claude", *more))["id"]
+        return self.id
+
+    def it(self, i=None):
+        return wq.load(self.repo)["items"][i or self.id]
+
+    def spent(self):
+        return wq.spent(wq.load(self.repo))
+
+    def all_cost(self):
+        """What every AI that ran here cost, once each."""
+        runs = [ledger.look_record(d / "run.json")[0] for d in self.p.runs.iterdir()]
+        return sum(a.get("ae_usd") or 0 for r in runs if r for a in ledger.attempts_of(r))
+
+    def ran(self):
+        """The piece is done once by `ccx q run`; the run."""
+        self.steps("claude", {"files": {"one.py": ONE}})
+        self.q("run")
+        rec = self.rec(self.it()["run"])
+        self.assertGreater(_spent(rec), 0)
+        self.assertAlmostEqual(self.spent(), self.all_cost(), 6)
+        return rec
+
+    def resume(self, rid, *args, code=0):
+        """It goes on, and changes something: a new file, when nothing is planned."""
+        if not code and not list(self.plan.glob("claude.*.json")):
+            self.steps("claude", {"files": {f"more{self.count()}.py": TWO}})
+        r = self.ccx("resume", rid, "go on", "--review", "off", *args)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r
+
+    def after(self, rid, *args, code=0):
+        r = self.ccx("run", "--from", "claude", "--after", rid, "--to", "codex", "--mode", "write", "--review", "off", *args, "go on")
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r
+
+    def count(self):
+        return len(list(self.p.runs.iterdir()))
+
+
+class TestGoingOnWithAPieceByHand(_Piece):
+    def test_its_cost_is_counted_in_the_list_once(self):
+        self.piece()
+        rec = self.ran()
+        before = self.spent()
+        self.steps("claude", {"files": {"two.py": TWO}})
+        out = json.loads(self.resume(rec["run_id"]).stdout)
+        self.assertGreater(self.spent(), before)
+        self.assertAlmostEqual(self.spent(), self.all_cost(), 6)
+        json.loads(self.after(out["run_id"]).stdout)                   # from a run that went on itself
+        self.assertAlmostEqual(self.spent(), self.all_cost(), 6)
+
+    def test_nothing_begins_when_the_budget_of_the_list_is_used_up(self):
+        self.piece()
+        rec = self.ran()
+        self.q("budget", str(round(self.spent() / 2, 6)))
+        n = self.count()
+        for went in (self.resume(rec["run_id"], code=3), self.after(rec["run_id"], code=3), self.resume(rec["run_id"], "--max-usd", "50", code=3)):
+            said = went.stdout + went.stderr
+            self.assertIn("the budget of the list", said)
+            self.assertIn("budget N", said)
+        self.assertEqual(self.count(), n)
+        self.q("budget", "50")
+        self.steps("claude", {"files": {"two.py": TWO}})
+        self.resume(rec["run_id"])
+        self.assertEqual(self.count(), n + 1)
+
+    def test_a_piece_with_a_budget_of_its_own(self):
+        self.piece()
+        rec = self.ran()
+        wq.update(self.repo, self.id, budget_usd=self.it()["cost_usd"] / 2)
+        said = self.resume(rec["run_id"], code=3).stdout
+        self.assertIn("the budget of the piece", said)
+        self.assertNotIn("budget N", said)
+
+    def test_a_list_without_a_budget_and_a_run_of_no_list_go_on_as_before(self):
+        self.piece()
+        rec = self.ran()
+        self.resume(rec["run_id"])
+        self.steps("claude", {"files": {"alone.py": ONE}})
+        alone, _ = self.write("--no-worktree", "--review", "off", to="claude")
+        before = self.spent()
+        self.q("budget", str(round(before / 2, 6)))
+        self.resume(alone["run_id"])
+        self.assertEqual(self.spent(), before)
+
+    def test_a_new_task_in_its_conversation_is_no_work_on_the_piece(self):
+        self.piece()
+        rec = self.ran()
+        new = {**{k: v for k, v in rec.items() if k not in ("label", "parent_run", "queue_run")}, "run_id": "20270101-000000-claude-bbbbbb",
+               "resumed_from": rec["run_id"]}
+        with mock.patch.dict(os.environ, self.env):
+            self.assertEqual([it["id"] for _, _, it, _ in piececost.pieces_of(self.p, new)], [self.id])
+            self.assertEqual(list(piececost.pieces_of(self.p, {**new, "continued": True})), [])
+
+    def test_the_list_itself_counts_once_also_with_a_try_again(self):
+        self.piece()
+        self.ran()
+        wq.update(self.repo, self.id, status="failed", failures=1)
+        self.steps("claude", {"files": {"two.py": TWO}})
+        self.q("run", "--retry", self.id, "--force", "--reason", "again")
+        self.assertEqual(self.count(), 2)
+        self.assertAlmostEqual(self.spent(), self.all_cost(), 6)
+
+    def test_a_fix_round_of_a_run_that_went_on_is_counted_once(self):
+        self.piece()
+        rec = self.ran()
+        self.steps("claude", {"files": {"two.py": "two = 2\n"}}, {"files": {"two.py": TWO}})
+        self.says("codex", "issues", "pass")
+        r = self.ccx("resume", rec["run_id"], "go on", "--review", "on")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.reviews()), 2)
+        self.assertAlmostEqual(self.spent(), self.all_cost(), 6)
+
+    def test_a_fix_round_of_the_list_is_counted_once(self):
+        self.conf(mode="on")
+        self.piece()
+        self.says("codex", "issues", "pass")
+        self.steps("claude", {"files": {"one.py": "one = 1\n"}}, {"files": {"one.py": ONE}})
+        self.q("run")
+        self.assertEqual(len(self.reviews()), 2)
+        self.assertAlmostEqual(self.spent(), self.all_cost(), 6)
+
+    def test_one_whose_ccx_was_killed_is_counted_when_it_is_closed(self):
+        self.piece()
+        rec = self.ran()
+        before = self.spent()
+        d = self.p.runs / "20270101-000000-claude-aaaaaa"
+        d.mkdir()
+        dead = {**{k: v for k, v in rec.items() if k not in ("queue_run", "parent_run", "attempts", "review", "finished_at")}, "run_id": d.name, "state": "running",
+                "resumed_from": rec["run_id"], "attempts": [{**ledger.attempts_of(rec)[-1], "ae_usd": 0.25}]}
+        ledger.write_record(d, dead)
+        with mock.patch.dict(os.environ, self.env):
+            recover.close_dead(self.p, d.name, "interrupted", "interrupted", "gone", "test")
+        self.assertAlmostEqual(self.spent(), before + 0.25, 6)
+
+
+class TestAPartOfASplitPiece(_Piece):
+    def parts(self, whole):
+        self.conf(f"[run]\nmax_usd = {whole}\n")
+        self.piece()
+        i, root = self.id, self.repo
+        self.a, self.b = wq.add_split(root, wq.load(root)["items"][i], [{"title": x, "brief": f"write {x}.py", "deps": [], "files": [f"{x}.py"]}
+                                                                        for x in ("one", "two")])
+        self.steps("claude", {"files": {"one.py": ONE}}, {"files": {"two.py": TWO}})
+        self.q("run")
+
+    def test_it_keeps_its_share_when_it_goes_on(self):
+        self.parts(1.0)
+        got = self.it(self.a)
+        self.assertTrue(got["run"], got)
+        others = self.it(self.b)["cost_usd"]
+        rec = json.loads(self.resume(got["run"]).stdout)
+        now = self.rec(rec["run_id"])
+        self.assertLessEqual(now["max_usd_cap"], 1.0 - others + 1e-9)
+        self.assertAlmostEqual(self.spent(), self.all_cost(), 6)
+
+    def test_it_does_not_begin_when_the_others_used_up_the_rest(self):
+        self.parts(1.0)
+        wq.update(self.repo, self.b, cost_usd=1.0)
+        n = self.count()
+        said = self.resume(self.it(self.a)["run"], code=3).stdout
+        self.assertIn("nothing was started", said.lower())
+        self.assertEqual(self.count(), n)
+        self.resume(self.it(self.a)["run"], "--max-usd", "3")          # a person's own cap for this work holds
+        self.assertEqual(self.count(), n + 1)
+
+
+class TestALateReview(_Piece):
+    late = True
+
+    def owing(self):
+        self.conf(mode="on")
+        self.piece()
+        self.quota("codex", 1)
+        self.steps("claude", {"files": {"one.py": ONE}})
+        self.q("run")
+        rec = self.rec(self.it()["run"])
+        self.assertTrue(owed.is_owed(rec), rec.get("review"))
+        self.quota("codex", 0.1)
+        self.assertAlmostEqual(self.spent(), self.all_cost(), delta=5e-5)          # what a review cost is rounded
+        return rec
+
+    def test_it_waits_while_there_is_no_money_for_its_piece(self):
+        rec = self.owing()
+        self.q("budget", str(round(self.spent() / 2, 6)))
+        self.ccx("owed", "--run", rec["run_id"])
+        self.assertEqual(self.reviews(), [])
+        self.assertTrue(owed.is_owed(self.rec(rec["run_id"])))
+        self.q("budget", "50")
+        self.pay(rec["run_id"])
+        self.assertEqual(len(self.reviews()), 1)
+        self.assertAlmostEqual(self.spent(), self.all_cost(), delta=5e-5)          # what a review cost is rounded
+
+    def test_it_is_not_made_for_a_list_that_was_stopped(self):
+        rec = self.owing()
+        wq.set_meta(self.repo, "stopped", lambda q: "now")
+        self.ccx("owed", "--run", rec["run_id"])
+        self.assertEqual(self.reviews(), [])
+
+    def test_the_fix_after_it_is_counted_once(self):
+        rec = self.owing()
+        self.says("codex", "issues", "pass")
+        self.steps("claude", {"files": {"one.py": ONE + "\n"}})
+        self.pay(rec["run_id"])
+        self.assertAlmostEqual(self.spent(), self.all_cost(), delta=5e-5)          # what a review cost is rounded
+
+
+del _Piece
