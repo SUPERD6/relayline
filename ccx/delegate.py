@@ -782,10 +782,8 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
         scrubbed = "provider", before, dict(env)
     env.update(extra or {})
     env = without_launcher_vars(env)
-    for k in ("CCX_LEAD", "DSH_SESSION_ID"):    # who the lead is must not pass for the sub-agent's identity
-        env.pop(k, None)
-    # the lead's Claude Code inbox (ccx/wake.py): a sub-agent holding it could post into the lead's conversation
-    for k in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):
+    # who the lead is, and the way into its conversation: a sub-agent holding that could post there
+    for k in ("CCX_LEAD", "DSH_SESSION_ID", *childenv.FROM_AGY, *childenv.INBOX):
         env.pop(k, None)
     off_names = set((MODULES.get(to) or {}).get("env_off") or ())     # they would undo the permissions ccx starts it with
     env = {k: v for k, v in env.items() if k.upper() not in off_names}
