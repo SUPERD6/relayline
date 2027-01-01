@@ -1160,7 +1160,7 @@ def _piece_cap(q, piece, default, typed, since, retry):
                                   + " once that one has ended (`ccx q resume`, when the window that had started it is gone)")
         hit = _cap_hit({"cap": cap, "spent": spent})
         if named == wq.LEAST_CAP:
-            hit["said"] = f"the piece it was split from ({wq.payer(q, piece)['id']}) has used up its spending cap"
+            hit["said"] = f"the piece it was split from ({wq.payer(q, piece, not piece.get('cap_within'))['id']}) has used up its spending cap"
         raise wq.StartBlocked(why=wq.STOPPED, cap_hit=hit)
     return named, cap
 
@@ -1591,7 +1591,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if max_usd is not None:
                 fields["max_usd"] = named
                 if part:
-                    fields["cap_own"] = True
+                    most = wq.may_cost(q, wq.without_own(q, current), _cap_config()[1])      # a lower cap is no money beside that of the others
+                    fields |= {"cap_own": True, "cap_within": bool(named and most and named <= most)}
                 elif cap_since is not None and (current.get("cap_at") or 0) > cap_since:
                     pass                                    # said again: the amount on the piece stays, and so does whose it is
                 elif (current.get("max_usd") is None or current.get("cap_line")) and only_lowers(q, current):

@@ -458,7 +458,7 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest", "cap_line", "cap_of_line", "no_start", "from_branch", "from_ref"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "cap_within": bool, "files": [str], "uses": [str],
        "cuts": int, "tries": [{"why": str}], "tries_incomplete": bool,
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
@@ -2046,6 +2046,11 @@ def shared_cap(q: dict, it: dict, usual: float | None, typed: float | None = Non
     return min(filter(None, caps), default=0) if caps else usual
 
 
+def without_own(q: dict, it: dict) -> dict:
+    """This part as if nobody had given it a cap of its own: what it and its parts cost is paid from the cap above."""
+    return {**it, "cap_own": False, "cap_within": False, "max_usd": None, "cost_usd": _cost(q, it)}
+
+
 def _paid_with(q: dict, payer: dict):
     """The parts that use the cap of this piece, also the parts of parts."""
     for k in children(q, payer["id"]):
@@ -2061,6 +2066,8 @@ def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float
     among this one and those that can come to work beside it. One that comes after it, or waits for the same file, gets
     what this one leaves."""
     whole, who = shared_cap(q, it, usual), payer(q, it)
+    if who.get("cap_within") and (most := may_cost(q, without_own(q, who), usual, held)):       # its own cap gave it nothing more
+        whole = min(whole or most, most)
     if not whole or who["id"] == it["id"]:
         return whole
     parts = list(_paid_with(q, who))
@@ -2074,7 +2081,7 @@ def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float
             used = max(used, held and k.get("cap_now") or 0)
         elif _unknown(q, k) if k.get("cap_own") else k.get("cost_unknown"):       # no less than its equal share
             used = max(used, even)
-        left -= min(used, even) if k.get("cap_own") else used          # it was given more by a person: not from the others'
+        left -= min(used, even) if k.get("cap_own") and not k.get("cap_within") else used       # a person gave it more: not from the others'
     beside = [k for k in ends if k["status"] in ("todo", "dep_blocked") and not clash(k, it, q.get("root"))
               and it["id"] not in prerequisites(q, k["id"]) and k["id"] not in prerequisites(q, it["id"])]
     return max(LEAST_CAP, own + max(0.0, left - own) / (len(beside) + 1))

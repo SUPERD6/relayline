@@ -141,6 +141,23 @@ def test_a_part_that_was_given_more_by_hand_takes_nothing_from_the_others(tmp_pa
     assert wq.may_cost(wq.load(tmp_path), wq.load(tmp_path)["items"][two], None) == 1
 
 
+def test_a_part_that_was_given_less_by_hand_is_paid_from_what_they_share(tmp_path):
+    whole, (one, two) = split(tmp_path, deps=True, max_usd=10)
+    may = lambda i: wq.may_cost(wq.load(tmp_path), wq.load(tmp_path)["items"][i], None)   # noqa: E731
+    wq.update(tmp_path, one, status="done", cost_usd=8, cap_own=True, cap_within=True, max_usd=9)
+    assert (may(one), may(two)) == (9, 2)
+    wq.update(tmp_path, two, status="done", cost_usd=1.5)
+    assert may(one) == 8.5                                                 # nor more than is left, when it goes on once more
+    wq.update(tmp_path, two, cost_usd=2)
+    assert may(one) == 8
+    wq.add_split(tmp_path, wq.load(tmp_path)["items"][one], [{"title": "a", "brief": "a", "deps": []}])     # and so do parts of it
+    part = next(i for i, it in wq.load(tmp_path)["items"].items() if it.get("parent") == one)
+    wq.update(tmp_path, two, cost_usd=1)
+    assert may(part) == 1
+    wq.update(tmp_path, part, status="done", cost_usd=0.5)
+    assert may(two) == 1.5
+
+
 def test_a_part_whose_cost_is_not_known_has_used_its_share(tmp_path):
     _, (one, two) = split(tmp_path, max_usd=4)
     wq.update(tmp_path, one, status="done", cost_usd=0.1, cost_unknown=True, cap_now=2)
