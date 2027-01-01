@@ -124,16 +124,19 @@ class TestStarts(Env):
         # whoever wrote it, ccx cannot tell: the person looks first, and no fix round starts
         self.assertEqual((out["kind"], out["files_changed"], rec["state"]), ("changed_outside", ["a.py"], "finished"))
         self.assertEqual(rec["review"]["verdict"], "issues")
-        self.assertNotIn("fixed_by", rec)
+        self.assertEqual([x["name"] for x in rec["outside"]["changed"]], [str(Paths(self.hub).user_tiers)])
+        self.assertNotIn("fix_round_not_started", rec)                       # it was not even tried
 
     def test_made_wrong_just_before_the_fix_round_the_review_stands(self):
         from unittest import mock
         from ccx import delegate
-        record, side = {"kind": "review_issues", "review": {"verdict": "issues"}}, mock.Mock()
-        with mock.patch.multiple(delegate, run=mock.Mock(side_effect=LimitWrong("[run] max_usd must be 0")), fix_request=mock.Mock(),
-                                 _write_record=mock.DEFAULT) as done:
-            got = delegate._fix_round(mock.Mock(), Paths(self.hub), {}, record, self.work, self.work, side, mock.Mock(), None, mock.Mock())
-        self.assertEqual((got["kind"], got["fix_round_not_started"]), ("review_issues", "[run] max_usd must be 0"))
+        self.settings("[run]\nmax_usd = '$5'\n")
+        p, record, side = Paths(self.hub), {"kind": "review_issues", "review": {"verdict": "issues"}}, mock.Mock()
+        side.again.return_value = Request(to="codex", brief="fix it", mode="write", cwd=str(self.work))
+        with mock.patch.multiple(delegate, fix_request=mock.Mock(), _write_record=mock.DEFAULT) as done:
+            got = delegate._fix_round(mock.Mock(), p, load_config(p), record, self.work, self.work, side, mock.Mock(), None, mock.Mock())
+        self.assertEqual(got["kind"], "review_issues")
+        self.assertIn("[run] max_usd", got["fix_round_not_started"])
         done["_write_record"].assert_called_once_with(self.work, record)
 
     def test_made_wrong_between_two_of_a_batch_the_first_one_is_told(self):
