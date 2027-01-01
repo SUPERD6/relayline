@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 
-from . import firstchange, holds, howinstalled, ledger, projects, queueruns, runners
+from . import firstchange, holds, howinstalled, ledger, projects, runners, stop
 from .config import Paths, claude_home, codex_home, hub_named, no_hub, user_config, user_config_file
 from .gitpaths import PROJECT_NOTE, SIBLING_WORKTREE_DIR, is_link_or_reparse
 from .printed import branch_run
@@ -21,6 +21,7 @@ from .osproc import which
 from .sync import plugin_tools, tool_files
 
 HUB_PARTS = {"ccx", "memory", "skills", "mcp", "modules"}       # what ccx makes in a hub, or tells the person to put there
+MADE_BY_THE_SYSTEM = {".DS_Store", "Thumbs.db", "desktop.ini"}
 UNREADABLE = (OSError, ValueError, RuntimeError)
 
 
@@ -39,18 +40,18 @@ def left(p: Paths, checked: bool = True) -> list[str]:
 def _at_work(p: Paths) -> Iterator[str]:
     """What still writes in the hub: first, for it makes again what the person deletes."""
     jobs = [f.parent.name for f in ledger.record_files(p) for rec in [ledger.look_record(f, 0)[0]]
-            if rec and rec.get("state") == "running" and runners.ccx_alive(rec)]
+            if rec and rec.get("state") == "running" and (runners.ccx_alive(rec) or runners.starting(rec))]
     if jobs:
         yield f"at work now: {holds.listed(jobs)}. Let it end, or `ccx stop` with that name, before you delete anything named below"
-    lists = {top for top in map(firstchange.project, _worked_in(p)[0]) if top.is_dir() and queueruns.runner(top)}
-    if lists:
-        yield f"a list (`ccx q`) at work now in: {_all(lists)}. Let it end, or `ccx stop` there, before you delete anything named below"
+    if lists := stop.queue_runners(p):
+        yield (f"lists (`ccx q`) at work now: {', '.join(f'{x} in {at}' for x, at in lists.items())}. Let them end, or `ccx stop` with that "
+               "name, before you delete anything named below")
 
 
 def _names(folder: Path) -> list[str] | None:
     """None: it is there and cannot be looked at."""
     try:
-        return sorted(x.name for x in folder.iterdir())
+        return sorted(x.name for x in folder.iterdir() if x.name not in MADE_BY_THE_SYSTEM)
     except (FileNotFoundError, NotADirectoryError):
         return []
     except OSError:
@@ -106,10 +107,13 @@ def _in_one_command(hub: Path, pointer: Path | None) -> Iterator[str]:
     the hub is goes only when the hub is gone."""
     names = [str(x) for x in (hub, pointer) if x]
     if sys.platform == "win32":
-        line = f'cmd /c rmdir /s /q "{hub}"' + (f'; if (-not (Test-Path "{hub}")) {{ del "{pointer}" }}' if pointer else "")
+        line = f'cmd /c rmdir /s /q "{hub}"'
+        if pointer:                 # only once it was there and is gone: it may be on a drive that is not connected
+            line = f'if (Test-Path "{hub}") {{ {line}; if (-not (Test-Path "{hub}")) {{ del "{pointer}" }} }}'
         safe = all(re.fullmatch(r"[\w .:\\-]+", x) for x in names)
     else:
-        line = " && rm -f -- ".join(["rm -rf -- " + shlex.quote(names[0]), *map(shlex.quote, names[1:])])
+        at, *more = map(shlex.quote, names)
+        line = f"[ -d {at} ] && rm -rf -- {at} && rm -f -- {more[0]}" if more else f"rm -rf -- {at}"
         safe = holds.plain(line) == line
     if safe:
         yield (f"{'both' if pointer else 'that folder'} in one command{', in PowerShell' if sys.platform == 'win32' else ''}, once you want none of "
@@ -127,9 +131,10 @@ def _shared(p: Paths, hub: Path) -> bool:
 
 
 def _own(hub: Path) -> set[Path]:
-    """Skills and modules of the person's own in the hub."""
+    """Skills, modules and programs of the person's own in the hub."""
     aside, here = hub / "ccx" / "skill-backups", hub.resolve() / "skills"
     return ({x for x in (aside, hub / "modules", *([hub / "skills"] if _names(here) is None else [])) if _names(x) != []}
+            | {hub / "mcp" / x for x in _names(hub / "mcp") or () if not x.startswith("servers.json")}
             | {hub / "skills" / x for x in _names(here) or () if (here / x).resolve() == here / x})      # no link
 
 
@@ -139,7 +144,7 @@ def _records(p: Paths, hub: Path) -> str:
     own = _own(hub) if not shared else {x for x in _own(hub) if x.is_relative_to(state)}
     kept = ("the record of " + ("every job" if jobs is None else f"{len(jobs)} job{'' if len(jobs) == 1 else 's'}")
             + " with the copies `ccx undo` needs, and ccx's settings")
-    first = f"Skills or modules of your own are in {_all(own)}: take out what you want to keep. Then delete" if own else "Delete"
+    first = f"Skills, modules or other things of your own are in {_all(own)}: take out what you want to keep. Then delete" if own else "Delete"
     if shared:
         return (f"{state}: {kept}. {first} that folder if you want none of it; it cannot be brought back. The folder it is in, {hub}, "
                 + (f"holds more than ccx's own things ({', '.join(others[:5])}{', ...' if len(others) > 5 else ''})" if others else

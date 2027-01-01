@@ -9,7 +9,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from ccx import cli, firstchange, howinstalled, leftover, queueruns, selfcheck, sync, synced
+from ccx import cli, firstchange, howinstalled, leftover, selfcheck, stop, sync, synced
 from ccx.config import Paths
 
 
@@ -104,29 +104,66 @@ def test_a_copy_that_says_more_stays_and_is_named(machine, capsys):
 
 MINE = "echo my own"
 PLACES = {"toml command": (".codex/config.toml", lambda t: t.replace("# <<<", f'[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "{MINE}"\n# <<<')),
-          "toml comment": (".codex/config.toml", lambda t: t.replace("# <<<", "# my own words\n# <<<")),
           "json command": (".claude/settings.json", lambda t: t.replace('"hooks": [\n', '"hooks": [\n{"type": "command", "command": "%s"},\n' % MINE, 1)),
           "json timeout": (".claude/settings.json", lambda t: t.replace('"timeout": 15', '"timeout": 99', 1)),
           "json twice": (".claude/settings.json", lambda t: '{"language": "fr", ' + t.lstrip()[1:]),
+          "rules": (".claude/CLAUDE.md", lambda t: t.replace("<!-- ccx:end", "my own words\n<!-- ccx:end")),
           "antigravity": (".gemini/config/hooks.json", lambda t: t.replace('"timeout": 10', '"timeout": 99'))}
 
 
+@pytest.mark.parametrize("same_day", (True, False))
 @pytest.mark.parametrize("place", PLACES)
-def test_a_copy_with_something_of_the_person_s_in_ccx_s_part_stays(machine, monkeypatch, place):
-    """The uninstall takes the whole part out of the file, so the copy is the only place that has it."""
+def test_what_the_person_wrote_in_ccx_s_part_is_in_a_copy(machine, place, same_day):
+    """The uninstall takes the whole part out of the file, so a copy is the only place that has it. ccx makes one copy a day."""
     name, edit = PLACES[place]
     with_antigravity(machine)
-    (machine / ".claude" / "settings.json").write_text('{"language": "en"}', encoding="utf-8")
-    assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
     f = machine / name
+    f.parent.mkdir(exist_ok=True)
+    f.write_text({".json": '{"language": "en"}', ".toml": "x = 1\n", ".md": "# mine\n"}[f.suffix], encoding="utf-8")
+    assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
     text = f.read_text(encoding="utf-8")
-    copies = [f.with_name(f"{f.name}.ccx-backup-2026010{n}") for n in (1, 2)]
-    copies[0].write_text(text, encoding="utf-8")
-    copies[1].write_text(edit(text), encoding="utf-8")
+    old = f.with_name(f"{f.name}.ccx-backup-20260101")
+    old.write_text(text, encoding="utf-8")
+    if not same_day:
+        [x.unlink() for x in f.parent.glob(f.name + ".ccx-backup-*") if x != old]
+    f.write_text(edit(text), encoding="utf-8")
     assert edit(text) != text
     assert cli.main(["uninstall", "--apply"]) == 0
-    assert not copies[0].exists() and copies[1].read_text(encoding="utf-8") == edit(text)
+    assert [x.read_text(encoding="utf-8") for x in f.parent.glob(f.name + ".ccx-backup-*")] == [edit(text)]
     assert str(f.parent) in said(machine, ".ccx-backup-")
+    assert cli.main(["uninstall", "--apply"]) == 0                                             # once more: it stays
+    assert [x.read_text(encoding="utf-8") for x in f.parent.glob(f.name + ".ccx-backup-*")] == [edit(text)]
+
+
+def test_a_comment_between_ccx_s_hooks_stays_in_the_file(machine):
+    f = machine / ".codex" / "config.toml"
+    assert cli.main(["sync", "--apply", "--only", "hooks"]) == 0
+    f.write_text(f.read_text(encoding="utf-8").replace("# <<<", "# my own words\n# <<<"), encoding="utf-8")
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert f.read_text(encoding="utf-8").strip() == "# my own words" and not list(f.parent.glob("*.ccx-backup-*"))
+
+
+def test_rules_written_where_ccx_s_block_lost_its_end_are_in_a_copy(machine):
+    f = machine / ".claude" / "CLAUDE.md"
+    f.write_text("# mine\n", encoding="utf-8")
+    assert cli.main(["sync", "--apply", "--only", "memory"]) == 0
+    f.write_text(f.read_text(encoding="utf-8").replace("<!-- ccx:end memory -->", "my own rule"), encoding="utf-8")
+    assert cli.main(["sync", "--apply", "--only", "memory"]) == 0
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert any("my own rule" in x.read_text(encoding="utf-8") for x in f.parent.glob("CLAUDE.md*"))
+
+
+def test_servers_ccx_added_keep_no_copy(machine):
+    f = machine / ".codex" / "config.toml"
+    f.write_text("x = 1\n", encoding="utf-8")
+    assert cli.main(["sync", "--apply", "--only", "hooks"]) == 0
+    server = {"command": "node", "args": ["a"]}
+    synced.note(hub(machine), "mcp", "codex", "rea", value=synced.mark(server))
+    copies = [f.with_name(f"{f.name}.ccx-backup-2026010{n}") for n in (1, 2)]
+    for copy, word in zip(copies, ("node", "mine")):
+        copy.write_text(f'x = 1\n[mcp_servers.rea]\ncommand = "{word}"\nargs = ["a"]\n', encoding="utf-8")
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert list(f.parent.glob("*.ccx-backup-*")) == copies[1:]
 
 
 def with_antigravity(home: Path) -> None:
@@ -145,7 +182,8 @@ def test_settings_that_grew_since_leave_no_copies(machine):
         data = json.loads(settings.read_text(encoding="utf-8"))
         data["permissions"]["allow"].append(day)
         settings.write_text(json.dumps({"new": 1, **data, day: True}), encoding="utf-8")
-        toml.write_bytes(toml.read_bytes() + f'\r\n[projects."/{day}"]\r\ntrust_level = "trusted"\r\n'.encode())
+        new, end = f'\r\n[projects."/{day}"]\r\ntrust_level = "trusted"\r\n', sync.TOML_END.encode()      # where Codex puts it
+        toml.write_bytes(toml.read_bytes().replace(end, new.encode() + end))
         for x in [x for d in (".claude", ".codex", ".gemini") for x in (machine / d).rglob("*.ccx-backup-*") if x.name[-8:] > "20260103"]:
             x.rename(x.with_name(x.name[:-8] + day))
     assert len(list((machine / ".codex").glob("*.ccx-backup-*"))) >= 3
@@ -163,7 +201,7 @@ def test_settings_that_grew_since_leave_no_copies(machine):
     ("a.json", '{"a": [{"b": 1}]}', '{"a": [{"b": 1, "c": 2}]}', False), ("a.json", '{"a": 1, "a": 2}', '{"a": 2}', False),
     ("a.json", "", "{}", True), ("a.json", '{"hooks": {}}', "{}", True)])
 def test_what_a_copy_says_is_in_the_file_still(name, was, now, held):
-    assert synced._holds(Path(name), now.encode(), was.encode()) is held
+    assert synced._holds(Path(name), now.encode(), was.encode(), {}) is held
 
 
 def test_links_are_not_followed_and_their_folder_goes(machine, tmp_path):
@@ -178,16 +216,14 @@ def test_links_are_not_followed_and_their_folder_goes(machine, tmp_path):
     assert cli.main(["sync", "--apply", "--only", "hooks"]) == 0
     copy = machine / ".claude" / "settings.json.ccx-backup-20260101"
     copy.symlink_to(real)
-    for folder in (".claude", ".codex"):
-        link, skill = machine / folder / "skills" / "x", hub(machine).skills / "x"
-        link.parent.mkdir()
-        sync._link(skill, link)
-        synced.note(hub(machine), "links", str(link), value=str(skill))
+    (machine / ".gemini" / "skills").mkdir()                                                   # empty, and not made by ccx
+    for folder in (".claude", ".codex", ".gemini"):
+        sync.link_noted(hub(machine), hub(machine).skills / "x", machine / folder / "skills" / "x")
     (machine / ".codex" / "skills" / "mine").mkdir()
     assert cli.main(["uninstall", "--apply"]) == 0
     assert copy.is_symlink() and (machine / ".claude" / "settings.json").is_symlink() and real.read_text(encoding="utf-8").strip() == "{}"
     assert not (machine / ".claude" / "skills").exists()
-    assert [x.name for x in (machine / ".codex" / "skills").iterdir()] == ["mine"]
+    assert [x.name for x in (machine / ".codex" / "skills").iterdir()] == ["mine"] and not list((machine / ".gemini" / "skills").iterdir())
 
 
 def test_an_empty_file_from_before_ccx_stays(machine):
@@ -245,12 +281,17 @@ def test_no_one_command_where_it_would_take_more(machine, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(Path, "iterdir", lambda self: (_ for _ in ()).throw(PermissionError(13, "no")) if self.name == "skills" else real(self))
         assert str(p.skills) in said(machine, "take out what you want to keep") and not [x for x in leftover.left(p) if "in one command" in x]
+    (p.hub / "mcp" / "my-server.py").write_text("", encoding="utf-8")
+    assert "my-server.py" in said(machine, "take out what you want to keep") and not [x for x in leftover.left(p) if "in one command" in x]
+    (p.hub / "mcp" / "my-server.py").unlink()
+    (p.hub / ".DS_Store").write_text("", encoding="utf-8")
+    assert typed(machine)
     (p.hub / "my-notes").mkdir()
     assert not [x for x in leftover.left(p) if "in one command" in x]
     monkeypatch.setattr(sys, "platform", "win32")
     for name in ("a%PATH%", "a$b", "a;b", "a'b", "a\u2019b", "a&b", "a`b"):
         assert not list(leftover._in_one_command(PureWindowsPath("C:/Users") / name, None)), name
-    assert 'rmdir /s /q "C:\\Users\\王 a\\.ccx-hub"; if (-not (Test-Path "C:\\Users\\王 a\\.ccx-hub")) { del "C:\\x" }' in next(
+    assert 'if (Test-Path "H") { cmd /c rmdir /s /q "H"; if (-not (Test-Path "H")) { del "C:\\x" } }'.replace("H", "C:\\Users\\王 a\\.ccx-hub") in next(
         leftover._in_one_command(PureWindowsPath("C:/Users/王 a/.ccx-hub"), PureWindowsPath("C:/x")))
     monkeypatch.setattr(sys, "platform", "linux")
     assert "'/x/a b'" in next(leftover._in_one_command(Path("/x/a b"), None)).replace("\\", "/")
@@ -525,8 +566,8 @@ def test_what_is_still_at_work_comes_first(machine, capsys, monkeypatch):
         (p.runs / rid / "run.json").write_text(json.dumps({"run_id": rid, "state": "running", "ccx_pid": pid}), encoding="utf-8")
     first = leftover.left(p)[0]
     assert first.startswith("at work now: 20261227-010101-aaaa. ") and "ccx stop" in first
-    monkeypatch.setattr(queueruns, "runner", lambda root: {"pid": 1} if root == machine else None)
-    assert str(machine) in leftover.left(p)[1] and "a list" in leftover.left(p)[1]
+    monkeypatch.setattr(stop, "queue_runners", lambda p: {"q-1": machine})
+    assert f"q-1 in {machine}" in leftover.left(p)[1]
     monkeypatch.setattr(selfcheck, "ended", lambda p, wait, tell: False)
     assert cli.main(["uninstall", "--apply"]) == 0
     assert "- ccx still looks whether" in capsys.readouterr().out

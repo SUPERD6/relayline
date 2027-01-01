@@ -264,7 +264,8 @@ ccx selftest        # 每个已安装的智能体（按量付费的要用 --agen
 
 1. 先等手上的活和单子做完，或把它们停下，再关掉 `ccx ui`。`ccx uninstall` 只列出会拿掉什么，什么都还没改。
 2. `ccx uninstall --apply` 拿掉 ccx 放进各家 AI 工具的东西：钩子、标记好的那几段、技能链接、MCP 服务。ccx 改它们的设置文件之前，
-   会在旁边留一份备份。备份里的内容如果现在的文件里都还有，或者是 ccx 自己写的，这份备份也一起删；ccx 自己建的文件，拿完以后是空的，也删。
+   会在旁边留一份备份。备份里的内容如果现在的文件里都还有，或者是 ccx 自己写的（包括当时的共享记忆），
+   这份备份也一起删；ccx 自己建的文件，拿完以后是空的，也删。你在 ccx 那一段里面写过东西的，会留一份带着它的备份。
 3. 最后它会列出还留着什么，每样都写明在哪、怎么删。下面这些是你的，所以留着：
 
    | 什么 | 在哪 | 为什么留 |
@@ -277,11 +278,12 @@ ccx selftest        # 每个已安装的智能体（按量付费的要用 --agen
 4. 这些记录都不要了？列表里有一条命令，把 hub 和写着它在哪的文件一起删掉。放在平常位置的，就是：
 
    ```bash
-   rm -rf ~/.ccx-hub && rm -f ~/.ccx/config.toml
+   [ -d ~/.ccx-hub ] && rm -rf ~/.ccx-hub && rm -f ~/.ccx/config.toml
    ```
 
    ```powershell
-   cmd /c rmdir /s /q "$env:USERPROFILE\.ccx-hub"; if (-not (Test-Path "$env:USERPROFILE\.ccx-hub")) { del "$env:USERPROFILE\.ccx\config.toml" }
+   $hub = "$env:USERPROFILE\.ccx-hub"
+   if (Test-Path $hub) { cmd /c rmdir /s /q "$hub"; if (-not (Test-Path $hub)) { del "$env:USERPROFILE\.ccx\config.toml" } }
    ```
 
    共享记忆、ccx 的设置和它的 MCP 服务清单也会一起删掉，都找不回来。能用列表里那条就别用这里的：hub 里还有你自己的技能或别的东西、

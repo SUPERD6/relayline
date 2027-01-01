@@ -334,7 +334,8 @@ already has another hub, or a `layout.toml` with other values, it stops and says
 1. Let jobs and lists finish, or stop them, and close `ccx ui`. `ccx uninstall` shows what would go; nothing changes yet.
 2. `ccx uninstall --apply` takes out what ccx put into your AI tools: hooks, marked blocks, skill links, MCP servers. Before ccx
    changes one of their settings files it makes a copy beside it. A copy is removed too when all it holds is in the file still or
-   was written by ccx, and so is a file ccx made that is empty then.
+   was written by ccx (the shared memory as it was then too), and so is a file ccx made that is empty then. Where you wrote
+   something inside ccx's own part, a copy with it stays.
 3. It ends with a list of what is still there, each with where it is and how to remove it. These stay, because they are yours:
 
    | What | Where | Why it stays |
@@ -347,11 +348,12 @@ already has another hub, or a `layout.toml` with other values, it stops and says
 4. None of your records wanted? The list has one command that deletes the hub and the file that names it. For the usual places:
 
    ```bash
-   rm -rf ~/.ccx-hub && rm -f ~/.ccx/config.toml
+   [ -d ~/.ccx-hub ] && rm -rf ~/.ccx-hub && rm -f ~/.ccx/config.toml
    ```
 
    ```powershell
-   cmd /c rmdir /s /q "$env:USERPROFILE\.ccx-hub"; if (-not (Test-Path "$env:USERPROFILE\.ccx-hub")) { del "$env:USERPROFILE\.ccx\config.toml" }
+   $hub = "$env:USERPROFILE\.ccx-hub"
+   if (Test-Path $hub) { cmd /c rmdir /s /q "$hub"; if (-not (Test-Path $hub)) { del "$env:USERPROFILE\.ccx\config.toml" } }
    ```
 
    This also deletes the shared memory, ccx's settings and its list of MCP servers, and none of it can be brought back. Use the

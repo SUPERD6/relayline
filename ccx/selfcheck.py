@@ -77,7 +77,7 @@ def check_later(p, cfg: dict) -> bool:
 def ended(p, wait: float, tell=lambda: None) -> bool:
     """Whether none of these is at work, after up to `wait` seconds: it writes in the hub and starts this ccx. `tell` is called
     before a wait of more than a moment."""
-    lock, stamp, out = (p.state / f"cli-check.{x}" for x in ("lock", "stamp", "json"))
+    lock, stamp, out = (p.state / x for x in ("cli-check.lock", "cli-check.stamp", "cli-check.json"))
     end = time.monotonic() + wait
     while True:
         if lock.exists():
