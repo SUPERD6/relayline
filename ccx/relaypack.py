@@ -16,6 +16,7 @@ from . import checkerrors, ledger
 from .assessment import review_of, review_word
 from .config import Paths
 from .safely import as_dict
+from .testsran import hides_a_failure
 from .takeover_run import still_left
 from .wholejob import said as judged, whole, works_of
 
@@ -217,7 +218,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
         pack["left"] = [f"{_line(name, 40) or 'process'} ({n})" for n, name, _ in left[:FILES]]
     if check.get("cmd"):
         pack["check"] = {"cmd": _line(check["cmd"], 300), "passed": check.get("passed")}
-        if check.get("tail") and (check.get("passed") is False or check.get("errors")):
+        if check.get("tail") and (check.get("passed") is False or hides_a_failure(check)):
             pack["check"]["tail"] = _block(check["tail"], SIZES["tail"], tail=True)
             if picked := checkerrors.front(check, checkerrors.plain(pack["check"]["tail"])):
                 pack["check"]["errors"] = _block(picked, SIZES["errors"])

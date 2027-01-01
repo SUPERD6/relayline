@@ -1029,12 +1029,12 @@ def _error_lines(text: str, tail: str) -> list[dict]:
     """The lines of a failed check's output that look like errors, when its end (`tail`) does not show them, without what looks
     like a key. Of a very long output its two ends are looked at. Help for whoever goes on: the end is there without it."""
     from .check_baseline import LOG_BYTES
-    from .checkerrors import errors
+    from .checkerrors import errors, plain
     from .transcript import without_keys
     try:
         if len(text) > 4 * LOG_BYTES:
             text = text[:2 * LOG_BYTES].rpartition("\n")[0] + "\n\n" + text[-2 * LOG_BYTES:].partition("\n")[2]
-        return errors(without_keys(text), tail)
+        return errors(without_keys(plain(text)), tail)       # a colour code before a key would hide it
     except Exception:  # noqa: BLE001
         return []
 
@@ -1224,10 +1224,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out.update(status="check_broken", broken=PYTEST_BROKEN[code] + "; fix the check (ccx resume <run_id> "
                    "--check \"...\"), not the code")
     if out["passed"]:
-        from .testsran import NOTE_FAILED, looked_at
+        from .testsran import hides_a_failure, looked_at
         out.update(looked_at(cmd, stdout, stderr) or _check_doubt(cmd, cwd))
-        if out.get("note") == NOTE_FAILED and (errors := _error_lines(stdout + "\n" + stderr, tail)):
-            out["errors"] = errors                         # it ended well, and its report says that a test failed
+        if hides_a_failure(out) and (errors := _error_lines(stdout + "\n" + stderr, tail)):
+            out["errors"] = errors
     return out
 
 

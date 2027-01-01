@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ccx import daily, happened, ledger, nod, receipt, relay, relaypack, review, stop, verdicts, viewdata, ways  # noqa: E402
 from ccx.assessment import assess, check_status, not_seen_to_run, why_stop  # noqa: E402
+from ccx.checkerrors import LABEL  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.commands import relay as relay_command  # noqa: E402
 from ccx.workspace import run_check  # noqa: E402
@@ -135,6 +136,10 @@ class TestAnotherAiAsks(JobsEnv):
         self.assertEqual((out["state"], out["check"]), ("done", "unconfirmed"), (out, self.rec(got["id"])["check"]))
         self.assertIn("only lists", out["check_unconfirmed"])
         self.assertIn("unconfirmed: ", c.call("show", id=got["id"], part="check")["check"])
+        rec = self.rec(got["id"])
+        rec["check"]["errors"] = [{"at": "test_a", "said": "E   assert 1 == 2"}]                 # ccx/checkerrors.py: and what those lines are
+        (self.hub / "ccx" / "runs" / rec["run_id"] / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        self.assertIn(f"{LABEL}:\ntest_a\nE   assert 1 == 2\n[...]\n", c.call("show", id=got["id"], part="check")["check"])
 
 
 del JobsEnv

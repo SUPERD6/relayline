@@ -57,6 +57,13 @@ RUST = "\n".join(["running 60 tests"] + [f"test ok_{n} ... ok" for n in range(60
                  + ["---- rounds stdout ----", "thread 'rounds' panicked at src/lib.rs:9:5:",
                     "assertion `left == right` failed", "  left: 3", " right: 2", "", "failures:", "    rounds", ""]
                  + ["note: something long about how to run it again"] * 20)
+JEST = "\n".join(["FAIL ./sum.test.js", "  ● Console", "", "    console.error", "      Error: printed by the test on purpose", "",
+                  "      at log (sum.test.js:2:9)", "", "  ● sum › adds", "", "    expect(received).toBe(expected) // Object.is equality", "",
+                  "    Error: expected 3, got 4", "", "      at Object.<anonymous> (sum.test.js:5:20)", ""]
+                 + [f"PASS ./t{n}.test.js" for n in range(60)] + ["Tests:       1 failed, 60 passed, 61 total"])
+JAVA = "\n".join(["Exception in thread \"main\" java.lang.IllegalStateException: no rows", "\tat app.Main.run(Main.java:12)",
+                  "Caused by: java.io.IOException: disk is full", "[ERROR] /w/src/Calc.java:[4,7] cannot find symbol"]
+                 + [f"[INFO] module {n} done" for n in range(60)])
 TSC = "\n".join(["src/a.ts(4,7): error TS2322: Type 'string' is not assignable to type 'number'."]
                 + [f"[build] step {n} of the bundle" for n in range(60)])
 
@@ -68,7 +75,9 @@ TSC = "\n".join(["src/a.ts(4,7): error TS2322: Type 'string' is not assignable t
     (GO, ["got 3, want 2", "TestSum"]),
     (RUST, ["left: 3", "right: 2", "src/lib.rs:9:5"]),
     (TSC, ["TS2322", "src/a.ts(4,7)"]),
-], ids=["pytest", "node", "go", "rust", "tsc"])
+    (JEST, ["expected 3, got 4", "sum › adds", "sum.test.js:5:20"]),
+    (JAVA, ["no rows", "disk is full", "cannot find symbol"]),
+], ids=["pytest", "node", "go", "rust", "tsc", "jest", "java"])
 def test_the_error_is_quoted_within_the_limit(log, want):
     got = told(log)
     assert len(got) <= 400 + len(checkerrors.MARK) + checkerrors.ROOM
@@ -162,6 +171,16 @@ def test_a_total_is_not_an_error_and_lint_lines_stay():
     assert picked(lint) == ""         # the end, as before, shows lines of the list
 
 
+@pytest.mark.parametrize("line", ["✔ shows error: when empty (0.4ms)", "  ✓ shows error: when empty (4 ms)", "ok 12 - rejects error: bad input",
+                                  "Error count: 0", "errors: none", "0 errors", "not ok 3 - later # TODO\n  ---\n  error: not yet\n  ..."])
+def test_what_passed_or_was_meant_to_fail_is_not_taken_for_an_error(line):
+    assert picked(line + "\n" + "comparing a page\n" * 90) == ""
+
+
+def test_what_jest_prints_of_the_console_is_not_the_failure():
+    assert "on purpose" not in picked(JEST)
+
+
 def test_go_lines_of_a_passing_test_are_not_quoted():
     log = "\n".join(["=== RUN   TestA", "    a_test.go:9: got 3, want 2", "--- FAIL: TestA (0.00s)", "=== RUN   TestB",
                      "    b_test.go:5: setting up", "--- PASS: TestB (0.00s)"]
@@ -236,6 +255,15 @@ def test_the_check_records_its_errors_and_keeps_its_tail(tmp_path):
     assert "errors" not in run_check(f'"{sys.executable}" c.py 0', tmp_path)
 
 
+def test_one_that_hides_its_exit_code_is_shown_when_its_end_says_it_all(tmp_path):
+    (tmp_path / "test_a.py").write_text("def test_a():\n    assert 1 == 2\n", encoding="utf-8")
+    check = run_check(f'"{sys.executable}" -m pytest -q -p no:cacheprovider test_a.py || "{sys.executable}" -c "pass"', tmp_path)
+    assert check["passed"] and check["unconfirmed"]
+    from ccx.commands.records import _more
+    assert "assert 1 == 2" in _more({}, {"run_id": "r1", "check": check})["check"]["tail"]
+    assert "assert 1 == 2" in relaypack.render(relaypack.build(None, {"check": check, "attempts": []}, tmp_path))
+
+
 def test_one_that_hides_its_exit_code_is_shown_with_its_errors(tmp_path):
     (tmp_path / "log.txt").write_text(pytest_log(1, same=30), encoding="utf-8")
     (tmp_path / "c.py").write_text("print(open('log.txt', encoding='utf-8').read())\n", encoding="utf-8")       # as `; echo done`
@@ -255,6 +283,33 @@ def test_what_looks_like_a_key_is_taken_out_before_a_line_is_cut(tmp_path):
     assert got["errors"][0]["said"].startswith("Error: www") and "ghp_" not in str(got["errors"])
 
 
+def shown_everywhere(check, tmp_path) -> str:
+    from ccx.commands.records import _more
+    from ccx.transcript import redact_words
+    record = {"check": check, "attempts": []}
+    return "\n".join([str(_more({}, {"run_id": "r1", **record})), review.brief("r1", "task", "done", "+x", 9000, check, None),
+                      relaypack.render(relaypack.build(None, record, tmp_path)), redact_words(checkerrors.said(check, 4000)[1])])
+
+
+@pytest.mark.parametrize("before", [30, 120, 200, 960])
+def test_a_password_is_not_cut_in_half(tmp_path, before):
+    secret = "S3cret" * 8
+    for begin, end in (("postgres://svc:", "@db/x"), ('{"password": "', '"}')):
+        log = f"Error: {'w' * before} {begin}{secret}{end}"
+        for others in range(5):                            # the less room, the shorter a line is cut
+            out = log + "\n" + "".join(f"a{'bcdef'[n]}.c:1: error: {'kind ' * 9}{'bcdef'[n]}\n" for n in range(others)) + ".\n" * 900
+            check = {"cmd": "c", "exit": 1, "passed": False, "tail": out[-800:], "errors": checkerrors.errors(out, out[-800:])}
+            assert check["errors"] and "S3cret" not in shown_everywhere(check, tmp_path), (begin, others)
+
+
+def test_a_coloured_key_is_taken_out(tmp_path):
+    key = "sk-proj-" + "AbCd1234EfGh5678IjKl"
+    (tmp_path / "c.py").write_text(f"print('\\x1b[31mError: bad key \\x1b[33m{key}\\x1b[0m')\nprint('.\\n' * 900)\nraise SystemExit(1)\n",
+                                   encoding="utf-8")
+    got = run_check(f'"{sys.executable}" c.py', tmp_path)["errors"]
+    assert "bad key" in str(got) and "AbCd1234" not in str(got)
+
+
 def test_both_ends_of_a_very_long_output_are_looked_at(tmp_path):
     (tmp_path / "c.py").write_text("import sys\nlines = 'building\\n' * 200_000\n"
                                    "print('first.c:1:1: error: at the start')\nprint(lines)\nprint('last.c:1:1: error: near the end')\n"
@@ -266,6 +321,7 @@ def test_both_ends_of_a_very_long_output_are_looked_at(tmp_path):
 def test_a_record_that_is_not_as_expected_leaves_the_end():
     for odd in ("text", 5, [None, 3, {"at": "x"}], {"said": "x"}):
         assert checkerrors.said({"tail": "the end", "errors": odd}, 400) == ("The end of its output", "the end")
+    assert "boom" in checkerrors.said({"tail": "the end", "errors": [{"at": 5, "said": "boom"}]}, 400)[1]
 
 
 def test_whoever_asks_ccx_what_failed_is_told_too():
@@ -300,7 +356,7 @@ def test_the_reviewer_and_the_relay_get_the_errors(tmp_path):
     check = {"cmd": "pytest -q", "exit": 1, "passed": False, "tail": "30 failed",
              "errors": [{"at": "", "said": "E  assert 0 == 1"}]}
     text = review.brief("r1", "task", "done", "+x", 9000, check, None)
-    assert "look like errors, then its end:\n```\nE  assert 0 == 1\n[...]\n30 failed\n```" in text
+    assert checkerrors.LABEL + ":\n```\nE  assert 0 == 1\n[...]\n30 failed\n```" in text
     pack = relaypack.build(None, {"check": check, "attempts": []}, tmp_path)
     assert (pack["check"]["errors"], pack["check"]["tail"]) == ("E  assert 0 == 1", "30 failed")
     assert "\n| 30 failed\nLines earlier in its output that look like errors:\n| E  assert 0 == 1" in relaypack.render(pack)
@@ -324,7 +380,7 @@ class TestRetryIsToldTheError(AdapterEnv):
                          "--check", f'python "{script.as_posix()}"', "fix it")
             self.assertTrue(out["ok"])
             prompt = [c for c in self.calls() if c["agent"] == "codex"][-1]["prompt"]
-            self.assertIn("look like errors, then its end:", prompt)
+            self.assertIn(checkerrors.LABEL, prompt)
             self.assertEqual("you said done, but" in prompt, focused == "false")
             self.assertIn("assert 0 == 1", prompt)
             self.assertIn("(30 like this)", prompt)

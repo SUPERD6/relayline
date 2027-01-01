@@ -12,16 +12,20 @@ import re
 from collections.abc import Callable
 
 from .safely import as_list
+from .transcript import redact_words
 
 ROOM = 400                             # characters of picked lines at most, on top of the end
 END = 400                              # the shortest end a prompt shows (a retry's): what is in it is not picked
 LINE, SCAN = 240, 1000                 # characters of a line that are quoted / looked at (one line can be megabytes)
 MARK = "\n[...]\n"
-LABEL = "The lines of its output that look like errors, then its end"
+LABEL = "Lines of its output that look like errors, with what follows them (counts in brackets are ccx's), then its end"
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-_ERROR = re.compile(r"^\s{0,8}[\w.]{0,100}(?:Error|Exception|Exit|Interrupt)(?:: | \[\w+\]:|:?$)"    # ends a traceback
+_ERROR = re.compile(r"^\s{0,8}(?:Caused by: |Exception in thread \"[^\"]{0,80}\" |\[ERROR\] +)?[\w.]{0,100}(?:Error|Exception|Exit|Interrupt)(?:: | \[\w+\]:|:?$)"    # ends a traceback
                     r"|(?i:\berror(?:\[\w{1,20}\]| \w{1,12})?:)"                         # compilers, `error TS2322:`
-                    r"|\bpanicked at\b|\bnot ok \d|^\s*●\s|undefined reference to")
+                    r"|\bpanicked at\b|\bnot ok \d|^\s*●\s|undefined reference to|^\[ERROR\] +\S+:\[?\d+")                    # Maven: a test's place, a file's
+_NO_ERROR = re.compile(r"^\s*(?:ok \d|[✔✓√] |PASS\b|--- PASS)|(?i:\berrors?(?: \w+)?: *(?:0|no|none)\W*$)")     # its name may say `error:`
+_MEANT = re.compile(r"^\s*not ok \d.*# *(?:todo|skip)", re.I)     # known to fail
+_CONSOLE, _CONSOLE_END = re.compile(r"^\s*● Console$"), re.compile(r"^\s*(?:● (?!Console$)|Test Suites:|(?:PASS|FAIL) )")      # jest: what it printed
 _GO = re.compile(r"^\s+\w+_test\.go:\d+: ")                      # an error only when its test failed (_kinds)
 _GO_FAIL = re.compile(r"^[ \t]*--- FAIL: (\S+)", re.M)
 _GO_AT = re.compile(r"^\s*(?:=== (?:RUN|NAME|CONT)|--- [A-Z]+:)\s+(\S+)")
@@ -34,6 +38,15 @@ _PLACE = re.compile(r"^\S+:\d+: \w|^\s*location: '.+:\d+|^\s*File \".+\", line \
 _PYTEST_LIST = re.compile(r"(?:SUB)?(?:FAILED|ERROR)\b.*::")     # its closing list: the errors are quoted from above it
 _COUNT = re.compile(r"\(\d+ more kinds\)")
 _VARIES = re.compile(r"\b[0-9a-f]{7,}\b|\d+|'[^']*'|\"[^\"]*\"|`[^`]*`", re.I)
+
+
+def _cut(text: str, n: int) -> str:
+    """The first `n` characters. A secret that goes past them is masked first: half of it would not be known as one by
+    whoever masks what is left. One that is whole is left to them."""
+    if len(text) <= n:
+        return text
+    full = redact_words(text)
+    return text[:n] if full.startswith(redact_words(text[:n])) else full[:n]
 
 
 def _is_error(line: str, in_pytest: bool) -> bool:
@@ -56,7 +69,7 @@ def _kinds(text: str) -> list[dict]:
     """The kinds of error, those of a failed test first, else in the order they came: {test, place, said (the first one's
     first lines), also (first lines of others that read differently), n}. Two are one kind when only numbers, hashes and
     quoted text differ."""
-    lines = [x.rstrip()[:SCAN] for x in text.split("\n")]
+    lines = [_cut(x.rstrip(), SCAN) for x in text.split("\n")]
 
     def goes_on(line: str) -> bool:                    # still the same error, one that pytest did not print
         return not (_GO.match(line) or _GO_AT.match(line) or _NO_TEST.match(line) or _is_error(line, in_pytest))
@@ -69,6 +82,11 @@ def _kinds(text: str) -> list[dict]:
             in_pytest = bool(section[1]) and "\nE  " in text        # --tb=native prints none
         if at := _GO_AT.match(line):
             go = at[1]
+        if not line.startswith("E  ") and _NO_ERROR.search(line) or _MEANT.match(line) or _CONSOLE.match(line):
+            end = (next((k for k in range(i + 1, len(lines)) if _CONSOLE_END.match(lines[k])), i + 1) if _CONSOLE.match(line)
+                   else _tap(lines, i)[1] if _MEANT.match(line) else i + 1)
+            test, i = "", end
+            continue
         named = _TEST.match(line)
         if named and not (line.lstrip().startswith("●") and not any(_ERROR.search(x) for x in lines[i + 1:i + 5])):
             test, i = next(g for g in named.groups() if g), i + 1
@@ -95,11 +113,11 @@ def _kinds(text: str) -> list[dict]:
         near = lines[j:j + 12] if pytest else [line, *lines[i + 1:i + 6], *reversed(lines[max(0, i - 8):i])]
         place = next((x.strip() for x in near if _PLACE.match(x)), "")
         kind = found.setdefault(_VARIES.sub("#", said[0].strip())[:120],
-                                {"test": go if in_go else test, "place": "" if place in line else place[:160],
-                                 "said": [x[:LINE] for x in said], "also": [], "n": 0,
+                                {"test": go if in_go else test, "place": "" if place in line else _cut(place, 160),
+                                 "said": [_cut(x, LINE) for x in said], "also": [], "n": 0,
                                  "of_a_test": bool(pytest or in_go or test or tap)})
         kind["n"] += 1
-        other = said[0][:LINE]
+        other = _cut(said[0], LINE)
         if kind["n"] > 1 and len(kind["also"]) < 5 and other not in (kind["said"][0], *kind["also"]):
             kind["also"].append(other)
         test, i = "", j                                # the next error is not surely this test's
@@ -118,10 +136,10 @@ def errors(output: str, tail: str) -> list[dict]:
     kinds = [k for k in _kinds(plain(output)) if k["said"][0] not in end]
     room, out = ROOM - 20, []                          # 20: "(n more kinds)"
     for k in kinds:
-        head = k["test"][:160] + (f" ({k['n']} like this)" if k["n"] > 1 else "")
+        head = _cut(k["test"], 160) + (f" ({k['n']} like this)" if k["n"] > 1 else "")
         full = {"at": "\n".join(filter(None, [head.strip(), k["place"]])), "said": "\n".join(k["said"])}
-        less = {"at": "\n".join(filter(None, [head.strip()[:80], k["place"][:80]])), "said": "\n".join(x[:80] for x in k["said"][:3])}
-        short = {"at": k["place"][:80], "said": k["said"][0][:160]}
+        less = {"at": "\n".join(filter(None, [_cut(head.strip(), 80), _cut(k["place"], 80)])), "said": "\n".join(_cut(x, 80) for x in k["said"][:3])}
+        short = {"at": _cut(k["place"], 80), "said": _cut(k["said"][0], 160)}
         part = next((x for x in ((full, short) if out else (full, less, short)) if len(x["at"]) + len(x["said"]) < room), None)
         if not part:
             break
@@ -143,7 +161,7 @@ def front(check: dict, end: str) -> str:
     new = [x for x in picked if str(x["said"]).split("\n")[0] not in end]
     if len(new) < len(picked):
         new = [x for x in new if not _COUNT.fullmatch(str(x["said"]))]
-    return "\n".join("\n".join(filter(None, [x.get("at"), str(x["said"])])) for x in new)
+    return "\n".join("\n".join(filter(None, [str(x.get("at") or ""), str(x["said"])])) for x in new)
 
 
 def said(check: dict, end: int, mask: Callable[[str], str] = str) -> tuple[str, str]:
