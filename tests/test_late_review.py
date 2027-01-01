@@ -611,7 +611,7 @@ class TestOneCompanyWroteIt(Late):
         self.assertIn("already accepted", self.pay()[0]["fix"])
         rec = self.rec(rec["run_id"])
         self.assertEqual(_act(rec, None, time.time(), None)["why"][0], "w_late_issues_accepted")
-        self.assertRegex(self.now(), rf"Stuck or failed(?s:.*){rec['run_id']}.*rework.*review issues, decision accepted")
+        self.assertRegex(self.now(), rf"Stuck or failed(?s:.*){rec['run_id']}.*rework.*review found problems, accepted")
         self.j("verify", rec["run_id"], "--ok", "1", "--note", "seen")
         self.assertNotIn(rec["run_id"], self.now())
         rec = self.rec(rec["run_id"])
