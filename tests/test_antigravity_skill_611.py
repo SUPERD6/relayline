@@ -78,6 +78,7 @@ class TestSkill(Env):
             del self.env[k]
         self.run_ok("uninstall", "--apply")
         self.assertGone()
+        self.assertFalse(self.skills.exists())                              # made for the link, and empty
 
     def test_a_folder_of_the_persons_own_is_left(self):
         self.link.mkdir(parents=True)

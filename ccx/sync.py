@@ -764,8 +764,7 @@ def sync_antigravity_skill(p: Paths, plan: Plan, on: bool | None = None) -> None
     def make(old: bool = False) -> None:
         if old:
             _unlink(link)
-        _link(src, link)
-        synced.note(p, "links", str(link), value=str(src))
+        link_noted(p, src, link)
     if on is False:
         if ours:
             plan.do(f"remove skill link {link}", lambda: (_unlink(link), synced.note(p, "links", str(link), value=None)))
