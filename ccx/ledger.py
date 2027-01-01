@@ -884,14 +884,27 @@ def _run_check(row: dict, p: Paths | None) -> dict | None:
             **({"unconfirmed": True} if c.get("none_ran") or c.get("unconfirmed") else {})}
 
 
+def _final_words(rows_: list[dict]) -> dict[str, bool]:
+    """run id -> was it right, by the person's or the lead's last word; not probable ones."""
+    return {r["run_id"]: bool(r.get("ok")) for r in rows_ if r.get("type") == "verify" and r.get("run_id") and not r.get("soft")}
+
+
+def weak_check(rows_: list[dict], p: Paths, cmd: str, cwd: str | None) -> dict | None:
+    """What `check_trust` has on this one command (and place) when it is weak, else None. A command is weak only after work
+    it passed was judged wrong, so the runs judged wrong are looked at first: a run without a check has its run.json read."""
+    key, final = check_key(cmd, cwd)[0], _final_words(rows_)
+    if not any((c := _run_check(r, p)) and (c.get("key") or check_key(c.get("cmd", ""), r.get("cwd"))[0]) == key
+               for r in rows_ if not r.get("type") and final.get(r.get("run_id")) is False):
+        return None
+    g = check_trust(rows_, p).get(key)
+    return g if g and g["weak"] else None
+
+
 def check_trust(rows_: list[dict], p: Paths | None = None) -> dict[str, dict]:
     """J7: per acceptance command (and place), how often it passed work that a person or the lead then judged
     wrong. Evaluation runs count too: their verdicts come from hidden tests, the best evidence there is.
     Rows from before ccx kept the check in the ledger are read from their run.json when `p` is given."""
-    final = {}
-    for r in rows_:                                     # the person's or the lead's last word; not probable ones
-        if r.get("type") == "verify" and r.get("run_id") and not r.get("soft"):
-            final[r["run_id"]] = bool(r.get("ok"))
+    final = _final_words(rows_)
     out: dict[str, dict] = {}
     for r in rows_:
         if r.get("type") or r.get("run_id") not in final:
@@ -899,9 +912,12 @@ def check_trust(rows_: list[dict], p: Paths | None = None) -> dict[str, dict]:
         c = _run_check(r, p)
         if not c or not c.get("passed") or c.get("unconfirmed"):
             continue
-        key = c.get("key") or check_key(c.get("cmd", ""), r.get("cwd"))[0]
-        _, cmd, place = check_key(c.get("cmd", ""), r.get("cwd"))
-        g = out.setdefault(key, {"cmd": cmd, "place": place, "judged": 0, "wrong": 0, "runs": []})
+        key = c.get("key")
+        if not key or key not in out:                   # its command and place are those of the first
+            own, cmd, place = check_key(c.get("cmd", ""), r.get("cwd"))
+            key = key or own
+            out.setdefault(key, {"cmd": cmd, "place": place, "judged": 0, "wrong": 0, "runs": []})
+        g = out[key]
         g["judged"] += 1
         if not final[r["run_id"]]:
             g["wrong"] += 1
