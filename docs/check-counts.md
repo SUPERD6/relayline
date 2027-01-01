@@ -48,5 +48,6 @@ Two things stay as they were. An automatic merge still wants a check that counts
 - `go test` without `-v` prints `ok` for a package whose tests were all skipped. That still passes.
 - When several test commands run in one check, one of them that ran a test is enough, and one that reports a failed test is
   too much: a command that tries its tests a second time (`npm test || npm test`, `gotestsum --rerun-fails`) is `unconfirmed`
-  when the first try failed. `! pytest ...`, which passes because a test fails, is left alone.
+  when the first try failed. `! pytest ...`, which passes because a test fails, is left alone; the same thing said another way
+  (`pytest ...; test $? -eq 1`) is not recognised.
 - A failed test is seen in the reports of the runners that ccx knows. With `| tail -1` and the like, the line that says so may be cut off.

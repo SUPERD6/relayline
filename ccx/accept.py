@@ -1192,7 +1192,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
 
 
 def _no_answer(p, it: dict, chk: dict | None, named: bool = False) -> str | None:
-    """#2314: why a check that passed cannot let this piece in: it ran no test, or nothing shows that one ran, and
+    """#2314: why a check that passed cannot let this piece in: it ran no test, nothing shows that one ran, or one failed, and
     nobody has said the work is right (no verdict, no independent review; `named`: they do so now, by naming an
     unverified piece). None when it can, or when it failed."""
     if not chk or not chk["passed"] or not (why := not_seen_to_run(chk)):

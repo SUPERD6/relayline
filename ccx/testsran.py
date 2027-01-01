@@ -17,7 +17,8 @@ NOTE = "its pass says nothing about the work: give the check a command that runs
 NOTE_UNKNOWN = ("nobody can tell from it whether the tests ran: look at the work and say so, or give the check a command that "
                 "prints its result (no -qq, no redirect to a file)")
 NOTE_FAILED = ("something in the command hides the exit code of the tests, such as `| tail`, `|| true` or `; echo done`: look at the "
-               "failure, and give the check the test command alone, or `set -o pipefail` before a pipe")
+               "failure, and give the check the test command alone, or `set -o pipefail` before a pipe. Or a second try of the tests "
+               "passed: then look at the first")
 NOT_SEEN = "the output of the acceptance command does not show that any test ran"
 
 
@@ -205,23 +206,31 @@ def _one_ran(text: str) -> bool:
 
 _FAILED = re.compile(_BY + r"(?P<said>" + "|".join((
     r"(?:=+ )?(?:\d+ [a-z]+, )*[1-9]\d* (?:failed|errors?)(?:, [^\n]*?| \([^\n]*?)? in \d[\d.]*s\b",            # pytest
-    r"(?:FAILED|ERROR) \S+(?:::\S|\.py(?: - |$))", r"(?:\S+ )?(?=[.sxX]*[FE])[.sxXFE]+ +\[ *(?:\d+%|\d+/\d+)\]$",     # all that its -qq leaves
-    r"FAILED \((?:failures|errors|unexpected successes)=[1-9]",                                  # unittest
+    r"(?:FAILED|ERROR) \S+\.\w+::\S", r"!+ Interrupted: [1-9]\d* errors? during collection",       # what its -qq leaves
+    r"(?:\S+ )?(?=[.sxX]*[FE])[.sxXFE]+ +\[ *(?:\d+%|\d+/\d+)\]$", r"[^\s:]+::[^\n]* (?:FAILED|ERROR) +\[ *(?:\d+%|\d+/\d+)\]$",
+    r"FAILED \([a-z ]+=\d",                                                                      # unittest
     r" *Tests:? +(?:\d+ [a-z]+(?:, | \| ))*[1-9]\d* failed\b", r" *[1-9]\d* failing$",           # jest, vitest; mocha
+    r" *Test (?:Suites|Files):? +(?:\d+ [a-z]+(?:, | \| ))*[1-9]\d* failed\b", r" *Errors +[1-9]\d* errors?$",  # a file that did not load
     r" *--- FAIL: ", r"test result: FAILED\.", r"not ok \d+\b(?![^\n]*# *(?i:skip|todo))",         # go, cargo, TAP
-    r"(?:#|\u2139) fail +[1-9]", r"\d+ (?:examples?|specs?|tests?), [1-9]\d* failures?\b",      # node; rspec, jasmine, bats
+    r"(?:#|\u2139) fail +[1-9]", r"(?:\d+ (?:examples?|specs?|(?:doc)?tests?|propert(?:y|ies)), )+[1-9]\d* failures?\b",   # node; rspec, jasmine, bats, mix
+    r"\d+ examples?, \d+ failures?,[^\n]* [1-9]\d* errors? occurred",                            # rspec
     r"(?:\[ERROR\] +)?Tests run: \d+, Failures: (?:[1-9]|0, Errors: [1-9])", r"[1-9]\d* tests? completed, [1-9]\d* failed\b",   # maven, gradle
-    r"(?:Failed! +- )?Failed: +[1-9]\d*, Passed: ", r"\[  FAILED  \] [1-9]",             # dotnet, googletest
+    r"[^\n>]+ > [^\n>]+ FAILED$",                                                                # gradle, when told to say so
+    r"(?:Failed! +- )?Failed: +[1-9]\d*, Passed: ", r" +Failed: [1-9]\d*$", r"\[  FAILED  \] [1-9]",             # dotnet, googletest
     r" +[1-9]\d* failed$", r" *[1-9]\d* tests? failed$", r" *[1-9]\d* fail$", r"FAILED \| \d+ passed",    # playwright, ava, bun, deno
-    r"FAIL\t\S+", r"DONE \d+ tests?,[^\n]* [1-9]\d* failures?\b",                                # go (a package), gotestsum
+    r"FAIL\t\S+", r"DONE \d+ tests?,[^\n]* [1-9]\d* failures?\b", r'\{[^\n]*"Action":"fail"',       # go (a package), gotestsum, go test -json
     r" *Summary \[[^\n]*\] +\d+(?:/\d+)? tests? run: [^\n]*\b[1-9]\d* failed\b",                # cargo nextest
     r"\d+ (?:runs|tests), \d+ assertions, (?:[1-9]|\d+ failures, [1-9])",                       # ruby
     r"Tests: \d+, Assertions: \d+, (?:Errors|Failures): [1-9]",                                 # phpunit
     r"\d+% tests passed, [1-9]\d* tests failed", r"Result: FAIL$",                              # ctest, prove
-    r"\t? *Executed \d+ tests?, with (?:\d+ tests? skipped and )?[1-9]\d* failures?\b",         # swift
-    r"\d\d:\d\d \+\d+(?: ~\d+)? -[1-9]\d*: ", r"\[info\] Tests: succeeded \d+, failed [1-9]",      # dart, sbt
-    r"[^\n]*\bExecuted \d+ of \d+ \([1-9]\d* FAILED\)", r"//\S+ +FAILED in ")) + ")", re.M)     # karma, bazel
-
+    r"\t? *Executed \d+ tests?, with (?:\d+ tests? skipped and )?[1-9]\d* failures?\b", r"[^\w\n]*Test run with \d+ tests? [^\n]*\bfailed\b",   # swift
+    r"\d\d:\d\d \+\d+(?: ~\d+)? -[1-9]\d*: ",                                                   # dart, flutter
+    r"\[info\] Tests: succeeded \d+, failed [1-9]", r"\[error\] Failed: Total \d+, ",             # sbt
+    r"[^\n]*\bExecuted \d+ of \d+ \([1-9]\d* FAILED\)", r"//\S+ +FAILED in ",                     # karma, bazel
+    r"[1-9]\d* failures, \d+ errors\.", r"0 failures, [1-9]\d* errors\.",                          # lein
+    r"(?P<some>\d+) of (?!(?P=some) )\d+ test suites? \(", r"\d+ passed; \d+ skipped; [1-9]\d* failed\.",         # cabal, zig
+    r"(?:\[doctest\] )?test cases: +\d+ \|(?: +\d+ passed \|)? +[1-9]\d* failed",                 # doctest, Catch2
+)) + ")", re.M)
 
 def one_failed(text: object) -> bool:
     """Does a report in it say that a test failed? Of a runner that is not known here: no."""
@@ -269,13 +278,15 @@ def answer(cmd: str, out: str = "", err: str = "") -> Answer:
 
 def _failed_anyway(cmd: str, out: str, err: str) -> str:
     """What a report in the output of a command that passed says of tests that failed, "" when none does. Of one plain run of
-    pytest or unittest only its own report counts, as in `answer`; `! pytest` passes because a test fails."""
-    if any(toks[:1] == ["!"] and _runs_tests(toks) for toks in parts_of(cmd)):
+    pytest or unittest only its own report counts, as in `answer`; `! pytest` alone passes because a test fails."""
+    from .transcript import without_keys
+    runs = [toks for toks in parts_of(cmd) if _runs_tests(toks)]
+    if runs and all([t for x in toks if (t := x.strip("()"))][:1] == ["!"] for toks in runs):
         return ""
     out, err, a = _seen(out), _seen(err), asked(cmd)
     text = _last_only(cmd, out, err) if only_tests(cmd) and (a.runs, a.lists) == (1, 0) else f"{out}\n{err}"
     found = _FAILED.search(text)
-    return found["said"].strip("= ")[:80] if found else ""
+    return without_keys(text[found.start("said"):].split("\n", 1)[0]).strip("= ")[:80] if found else ""
 
 
 def looked_at(cmd: str, out: str, err: str) -> dict:

@@ -2466,7 +2466,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         # sub-agent's
         uncounted = [i for i, rec in records.items() if check_not_counted(rec)]
         if silent := [i for i in uncounted if not_seen_to_run(records[i]["check"])]:
-            actions.append(f"the check of {', '.join(silent)} ended well but does not show that any test ran, so it is not counted: "
+            actions.append(f"the check of {', '.join(silent)} ended well but does not show that its tests passed, so it is not counted: "
                            "look at the work before you accept it")
         if odd := [i for i in uncounted if i not in silent]:
             actions.append(f"the check of {', '.join(odd)} passed but is not counted: it may have run a program from the "
