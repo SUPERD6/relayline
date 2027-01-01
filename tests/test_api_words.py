@@ -163,6 +163,15 @@ class TestTheReadersLanguage(Writes):
         self.assertNotIn("ccx_show", said + self.no(code, name, lang="en", **args))
         return said
 
+    def test_one_whose_task_another_job_has_is_told_whether_that_one_ended(self):
+        ask = mcp_jobs.Jobs._ccx
+        for n, (state, zh, en) in enumerate((("running", "正在做", "is doing this same task now"), ("finished", "刚刚结束", "ended just now"))):
+            plan = self.ask("plan", wish={"task": f"read {n}", "mode": "read", "to": {"agent": "codex"}})["plan"]["id"]
+            out = {"run_id": "r1", "same_task": "r1", "state": state, "delegated": False, "why": "x"}
+            with self.subTest(state), mock.patch.object(mcp_jobs.Jobs, "_ccx", lambda *a, **k: out if "--bg" in a else ask(*a, **k)):
+                self.assertIn(zh, self.chinese("cannot", "start", plan=plan, request_id=f"s{n}"))
+                self.assertIn(en, self.no("cannot", "start", lang="en", plan=plan, request_id=f"e{n}"))
+
     def test_no_second_one_without_a_copy_and_none_of_the_same_task(self):
         same = {"task": "add x to a.py", "mode": "write", "to": {"agent": "codex"}}
         old = self.ask("plan", wish=same)["plan"]["id"]                   # when nothing was at work yet: it says nothing of the other

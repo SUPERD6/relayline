@@ -21,11 +21,13 @@ NAME_S = 3.0                    # a holder names its run right after it took the
 
 
 class Going(Exception):
-    """The same task is being done by another process; `run_id` when it has said which run that is."""
+    """The same task is being done by another process; `run_id` when it has said which run that is. `ended`: it let go of the
+    task at the moment this one gave up waiting for it."""
 
-    def __init__(self, run_id: str | None):
-        self.run_id = run_id
-        super().__init__(f"run {run_id or '(just starting)'} is doing this same task right now")
+    def __init__(self, run_id: str | None, ended: bool = False):
+        self.run_id, self.ended = run_id, ended
+        super().__init__(f"run {run_id} had this same task and ended just now" if ended else
+                         f"run {run_id or '(just starting)'} is doing this same task right now")
 
 
 def key(a, text: str) -> str:
@@ -81,17 +83,24 @@ def hold(p, name: str, *, at_once: bool = False):
     nothing can be locked, nothing is held and the run goes on as before."""
     lock = p.state / "task-locks" / f"{name}.lock"
     who = lock.with_suffix(".run")
+    before = _named(who.with_suffix(".last"))   # another name there later: that one ended while this one waited
 
     def note(rid: str | None) -> None:
         try:
             who.write_text(rid or "", encoding="utf-8")
         except OSError:
             pass                                # only the name for the one turned away; the lock itself is the truth
-    try:
-        f = oslock.take(lock, 0 if at_once else WAIT_S, lambda: Going(_noted(who, 0 if at_once else NAME_S)))
-    except oslock.Unlockable:
-        yield lambda rid: None
-        return
+    while True:
+        try:
+            f = oslock.take(lock, 0 if at_once else WAIT_S, lambda: _going(who, before, 0 if at_once else NAME_S))
+            break
+        except oslock.Unlockable:
+            yield lambda rid: None
+            return
+        except Going as e:
+            if not e.ended or (p.runs / e.run_id / "run.json").exists():
+                raise
+            before = e.run_id                   # it was turned down before it did anything: the task is still to do
     try:
         note(None)                              # one a killed holder left
         yield note
@@ -120,14 +129,30 @@ def last(p, name: str) -> tuple[str, float | None] | None:
     return None
 
 
-def _noted(who: Path, wait: float) -> str | None:
+def _named(f: Path) -> str | None:
+    """The run named there, "" for none, None when it cannot be read now (Windows, while it is being moved)."""
+    try:
+        return f.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError):
+        return None
+
+
+def _going(who: Path, before: str | None, wait: float) -> Going:
+    """Which run has the task, or had it until a moment ago: its name is then where `hold` puts it at the end."""
     end = time.monotonic() + wait
+    ended = None
     while True:
-        try:
-            if rid := who.read_text(encoding="utf-8").strip():
-                return rid
-        except (OSError, ValueError):
-            pass
+        if rid := _named(who):
+            return Going(rid)
+        if ended:                               # looked once more: no third one has taken the task since
+            return Going(ended, ended=True)
+        rid = _named(who.with_suffix(".last"))
+        if rid and before is not None and rid != before:
+            ended = rid
+            time.sleep(min(wait, 0.1))
+            continue
         if time.monotonic() >= end:
-            return None
+            return Going(None)
         time.sleep(0.05)

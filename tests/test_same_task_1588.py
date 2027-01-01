@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import FAKES, Env  # noqa: E402
@@ -226,7 +227,6 @@ class TestSameTask(Busy):
     def test_one_that_ends_while_the_next_waits_for_it_was_not_cut_off(self):
         from contextlib import ExitStack
         from types import SimpleNamespace
-        from unittest import mock
         from ccx import same_task
         from ccx.commands import delegation
         from ccx.config import Paths
@@ -253,6 +253,23 @@ class TestSameTask(Busy):
             self.assertFalse(delegation._still_going(p, a, held)[0])
         t.join()
         self.assertIn("already ran and ended 0 min ago as run r1 (", err.getvalue())
+
+    def test_what_is_said_of_one_that_ended_just_then(self):
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        from ccx import same_task
+        from ccx.commands import delegation
+        from ccx.config import Paths
+        a = SimpleNamespace(again=False, bg=False, caller="claude", grant="g1")
+        with mock.patch.object(same_task, "key", lambda *_: "k"), mock.patch.object(delegation, "_brief", lambda _: "x"), \
+                mock.patch.object(same_task, "hold", side_effect=same_task.Going("r1", ended=True)), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out, mock.patch("sys.stderr", new_callable=io.StringIO), \
+                ExitStack() as held:
+            self.assertEqual(delegation._still_going(Paths(self.hub), a, held), (True, None))
+        out = json.loads(out.getvalue())
+        self.assertEqual((out["delegated"], out["run_id"], out["same_task"], out["state"]), (False, "r1", "r1", "finished"))
+        self.assertEqual((out["why"], out["next"]), ("run r1 had this same task and ended just now; it was not given out a second time",
+                                                      "ccx show r1 --wait"))
 
     def test_one_started_with_again_keeps_the_next_one_out(self):
         self.start("--again", "look at a.py")
@@ -333,7 +350,7 @@ class TestHold(unittest.TestCase):
         from types import SimpleNamespace
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
-        self.p = SimpleNamespace(state=Path(t.name))
+        self.p = SimpleNamespace(state=Path(t.name), runs=Path(t.name) / "runs")
 
     def test_of_many_at_once_one_gets_it(self):
         from ccx import same_task
@@ -373,6 +390,82 @@ class TestHold(unittest.TestCase):
             note("r1")
             t.join(60)
         self.assertEqual(turned, ["r1"])
+
+    def gives_up_as_it_ends(self, name="k", record=True, then=lambda: None, **how):
+        """What the next one gets when run r1 ends at the very moment it gives up waiting: the Going, or None (it holds the task)."""
+        from ccx import oslock, same_task
+        first, real, left = same_task.hold(self.p, name), oslock.take, [1]
+        first.__enter__()("r1")
+        if record:
+            (self.p.runs / "r1").mkdir(parents=True, exist_ok=True)
+            (self.p.runs / "r1" / "run.json").write_text("{}", encoding="utf-8")
+
+        def take(lock, wait, held):
+            if not left:
+                return real(lock, wait, held)
+            left.clear()
+            first.__exit__(None, None, None)
+            then()
+            raise held()
+        with mock.patch.object(oslock, "take", take):
+            try:
+                with same_task.hold(self.p, name, **how):
+                    return None
+            except same_task.Going as e:
+                return e
+
+    def test_one_that_gives_up_as_the_holder_ends_is_told_which_run_had_it(self):
+        from ccx import same_task
+        for n, (before, how) in enumerate(((None, {}), ("r0", {}), ("r0", {"at_once": True}))):
+            with self.subTest(before=before, **how):
+                if before:
+                    with same_task.hold(self.p, f"k{n}") as note:
+                        note(before)
+                e = self.gives_up_as_it_ends(f"k{n}", **how)
+                self.assertEqual((e.run_id, str(e)), ("r1", "run r1 had this same task and ended just now"))
+
+    def test_one_that_was_turned_down_before_it_ran_leaves_the_task_to_the_next(self):
+        self.assertIsNone(self.gives_up_as_it_ends(record=False))
+
+    def test_a_third_one_that_has_it_by_then_is_the_one_named(self):
+        from ccx import same_task
+        third, note, real = same_task.hold(self.p, "k"), [], time.sleep
+
+        def sleep(seconds):                                      # it takes its name a moment after the task
+            if note:
+                note.pop()("r3")
+            real(seconds)
+        try:
+            with mock.patch.object(same_task.time, "sleep", sleep):
+                e = self.gives_up_as_it_ends(then=lambda: note.append(third.__enter__()))
+        finally:
+            third.__exit__(None, None, None)
+        self.assertEqual((e.run_id, str(e)), ("r3", "run r3 is doing this same task right now"))
+
+    def test_a_name_that_could_not_be_read_at_first_is_not_taken_for_a_new_one(self):
+        from ccx import same_task
+        with same_task.hold(self.p, "k") as note:
+            note("r0")
+        real, first = Path.read_text, [1]
+
+        def read(f, *a, **k):
+            if f.suffix == ".last" and first:
+                first.clear()
+                raise PermissionError(13, "Permission denied")
+            return real(f, *a, **k)
+        with same_task.hold(self.p, "k"), mock.patch.object(Path, "read_text", read), mock.patch.object(same_task, "WAIT_S", 0.1), \
+                mock.patch.object(same_task, "NAME_S", 0.2), self.assertRaises(same_task.Going) as e, same_task.hold(self.p, "k"):
+            pass
+        self.assertIsNone(e.exception.run_id)
+
+    def test_an_older_run_is_not_named_for_a_holder_without_a_name(self):
+        from ccx import same_task
+        with same_task.hold(self.p, "k") as note:
+            note("r0")
+        with same_task.hold(self.p, "k"), mock.patch.object(same_task, "WAIT_S", 0.1), \
+                mock.patch.object(same_task, "NAME_S", 0.2), self.assertRaises(same_task.Going) as e, same_task.hold(self.p, "k"):
+            pass
+        self.assertIsNone(e.exception.run_id)
 
     def test_where_nothing_can_be_locked_the_run_goes_on(self):
         from ccx import same_task

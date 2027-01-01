@@ -1019,7 +1019,7 @@ docs but **not yet checked on a real run**: keep `workspace-write` and let only 
 
 **What if the same task is started twice?** While a `ccx run` is still at work, a second one with the same task (folder,
 text, names of the files with the person's words, agent, provider, model, effort, tier, mode, role, seat, label, check, worktree or not, `--task` and `--step`) starts nothing: it answers
-with the first run, in the form `--bg` uses (`run_id`, `state: running`, `next`), so whoever asked goes on with that one;
+with the first run, in the form `--bg` uses (`run_id`, `state: running`, or `finished` when it ended at that very moment, `next`), so whoever asked goes on with that one;
 `"delegated": false`, `same_task` and `why` say that it was not given out again (#1588). `--again` runs it all the
 same (a run started beside another one does not keep a third one out). Once the first has ended (its ccx process: it may tidy up for a moment after its result), the task may be given
 again without it; within an hour of that end a line on stderr (and `done_before` in the answer of `--bg`, `ccx batch`, `ccx q run` and the MCP tools) says that this task already ran, as which run and how it

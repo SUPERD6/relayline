@@ -44,6 +44,7 @@ DAMAGED = (*nested.UNREADABLE, KeyError, TypeError, AttributeError)             
 STATES = ("running", "needs the person", "done", "partial", "blocked", "failed", "check failed", "review found problems",
           "stopped", "interrupted", "not started", "not reviewed yet", "not verified")
 # of a job; docs/mcp-jobs.md says what each means. Add at the end, never rename
+SAME_ENDED = "another job had this same task and ended just now"
 ENDED = STATES[2:10]                                        # these do not change any more
 OURS = ("user", "ccx", "ccx-review", "unknown")           # what records call the person and ccx itself
 AGAIN = "tell the person; when they have done it, send the same call again"
@@ -512,7 +513,8 @@ class Jobs:
             asks = refused["state"] == "needs the person"          # its rules changed since they were looked at above
             self._forget(seq, rid, why=None if asks else refused)
             if same := out.get("same_task"):               # nothing runs under this id: the caller can wait for that one
-                refused = {"state": "not started", "why": "another job is doing this same task now", "same_as": same,
+                refused = {"state": "not started", "why": SAME_ENDED if out.get("state") == "finished" else
+                           "another job is doing this same task now", "same_as": same,
                            "next": "ccx_show with that id"}
             return self._put_off(a, mode, refused, last) if asks else {"id": rid} | refused
         before = out.get("done_before")
