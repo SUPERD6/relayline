@@ -229,33 +229,96 @@ class TestTheReview(OnlyReviewLeft):
         self.assertEqual((self.wrote(), len(self.reviews()), self.runs()[0]["review"]["verdict"]), (1, 1, "not-run"))
         self.assertEqual(self.runs()[0]["review"]["error"], "the budget of its list is used up")
 
-    def stopped_in_the_review_made_now(self, what):
-        """`ccx q resume` is at the review when `ccx stop` comes for what `what()` names; the piece after it must not begin."""
-        self.steps("codex", WRITES, WRITES, WRITES)
+    def test_no_fix_is_begun_once_the_review_made_now_has_spent_the_rest(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review("issues")
+        mine = sum(x["ae_usd"] for x in self.runs()[0]["attempts"])
+        other = self.j("q", "--cwd", str(self.repo), "add", "two", "--brief", "x")["id"]
+        wq.update(self.repo, other, status="done", cost_usd=5 - mine - 1e-5)
+        self.j("q", "--cwd", str(self.repo), "budget", "5")
+        self.resume()
+        rec = self.runs()[0]
+        self.assertGreater(rec["review"]["usd"], 1e-5)
+        self.assertEqual((self.wrote(), len(self.reviews()), rec["review"]["verdict"], rec["fix_round_not_started"]),
+                         (1, 2, "issues", "the budget of its list is used up"))
+
+    def the_list(self):
+        return max((self.p.state / "queue-runs").glob("q-*.json"), key=lambda f: f.stat().st_mtime).stem
+
+    def stopped_when(self, there, what, *says):
+        """`ccx q resume` makes the review, and `ccx stop` comes for what `what()` names once `there()`; the piece after it must not begin."""
         first = self.piece()
         self.piece("--dep", first)
         self.id = first
-        self.cut_in_the_review("hang")
+        self.cut_in_the_review(*says)
         run = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "q", "--cwd", str(self.repo), "resume"], env=self.env,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.repo)
         try:
             end = time.monotonic() + 60
-            while not (len(got := self.runs("review:")) == 2 and got[1]["state"] == "running" and got[1].get("pid")) and time.monotonic() < end:
+            while not there() and time.monotonic() < end:
                 time.sleep(0.05)
             self.ccx("stop", what())
             run.communicate(timeout=60)
         finally:
             run.kill()
             run.wait()
+        self.assertEqual((self.it()["status"], self.it()["why"]), ("blocked", "stopped"), self.runs()[-1])
+
+    def stopped_in_the_review_made_now(self, what):
+        self.steps("codex", WRITES, WRITES, WRITES)
+        self.stopped_when(lambda: len(got := self.runs("review:")) == 2 and got[1]["state"] == "running" and got[1].get("pid"), what, "hang")
         rec = self.runs()[0]
-        self.assertEqual((self.it()["status"], self.it()["why"], self.wrote()), ("blocked", "stopped", 1), rec["review"])
-        self.assertEqual((rec["kind"], rec["state"], owed.is_owed(rec)), ("user_stopped", "stopped", False))
+        self.assertEqual((rec["kind"], rec["state"], owed.is_owed(rec), self.wrote()), ("user_stopped", "stopped", False, 1))
 
     def test_the_review_made_now_is_stopped(self):
         self.stopped_in_the_review_made_now(lambda: self.runs()[0]["run_id"])
 
     def test_the_list_is_stopped_while_the_review_is_made(self):
-        self.stopped_in_the_review_made_now(lambda: max((self.p.state / "queue-runs").glob("q-*.json"), key=lambda f: f.stat().st_mtime).stem)
+        self.stopped_in_the_review_made_now(self.the_list)
+
+    def test_the_list_is_stopped_while_what_the_review_found_is_fixed(self):
+        """The run that is fixed was begun by the list before, which is gone: the fix is found by who began it."""
+        self.env["FAKE_HANG_S"] = "60"
+        self.steps("codex", WRITES, {"files": {"two.py": TWO + "# half\n"}, "status": "hang"}, WRITES)
+        self.stopped_when(lambda: len(got := self.runs()) == 2 and got[1]["state"] == "running" and got[1].get("pid") and got[1].get("session_id"), self.the_list, "issues")
+        fix = self.runs()[1]
+        self.assertEqual((fix["kind"], fix["state"], fix["review_round"], self.wrote(), len(self.runs())), ("user_stopped", "stopped", 1, 2, 2))
+
+    def test_a_stop_between_the_review_and_the_fix(self):
+        """Nothing of it began, and the piece is not given out again: for the run's id, and for the list."""
+        for what in ("run", "list"):
+            with self.subTest(what):
+                self.tearDown()
+                self.setUp()
+                self.steps("codex", WRITES, WRITES)
+                self.piece()
+                self.cut_in_the_review("issues")
+                self.ccx("stats")                                           # which closes the run that was cut off
+                stop, look = self.plan / "stop", latereview._why_no_fix
+
+                def then(p, rec, note):
+                    stop.touch() if what == "list" else self.assertTrue(owed.ask_to_stop(p, rec["run_id"]))
+                    return "its list was stopped (`ccx stop`)" if what == "list" else look(p, rec, note)
+                with mock.patch.dict(os.environ, self.env), mock.patch.object(latereview, "_why_no_fix", then):
+                    workqueue._what_was_missing(mock.Mock(stop_request=stop, queue_run=None), self.p, self.repo, self.it(), self.runs(), load_config(self.p))
+                rec = self.runs()[0]
+                self.assertEqual((rec["kind"], rec["stop_requested"], self.wrote()), ("review_issues", True, 1))
+                self.assertIn("stopped", rec["fix_round_not_started"])
+                self.resume()
+                self.assertEqual((self.it()["status"], self.it()["why"], self.wrote()), ("blocked", "stopped", 1))
+
+    def test_somebody_else_who_is_at_the_review_ends_before_it_is_left(self):
+        self.steps("codex", WRITES)
+        self.piece()
+        self.cut_in_the_review("hang")
+        self.killed_when(lambda: len(self.reviews()) == 2 and owed.ids(self.p), "resume")
+        stop, asked = self.plan / "stop", []
+        stop.touch()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(owed, "being_made", lambda *a: not asked), \
+                mock.patch.object(owed, "ask_to_stop", lambda p, rid: asked.append(owed.is_owed(self.rec(rid)))):
+            workqueue._what_was_missing(mock.Mock(stop_request=stop), self.p, self.repo, self.it(), self.runs(), load_config(self.p))
+        self.assertEqual((asked, self.runs()[0]["kind"]), ([True], "user_stopped"))
 
     def test_somebody_else_is_at_the_fix_of_what_the_review_found(self):
         self.steps("codex", WRITES, WRITES)

@@ -2664,14 +2664,17 @@ def _what_was_missing(a, p, root: Path, it: dict, runs: list[dict], cfg: dict) -
         rid, stop, said = last["run_id"], getattr(a, "stop_request", None), False
         # somebody else may be at it, and then at the fix of what it found
         while (waits := owed.waits(p, ledger.load_run(p, rid))) or owed.being_made(p, rid):
+            theirs = owed.being_made(p, rid)
             if stop and stop.exists():
+                if waits and theirs:                       # told to end, and what it cost is written down
+                    owed.ask_to_stop(p, rid)
+                    time.sleep(0.2)
+                    continue
                 latereview.leave(p, rid, "`ccx stop` was asked for", stopped=True)
                 break
-            # what the piece has cost so far is not in the list yet
-            q, mine = wq.load(root), {**it, "cost_usd": float(it.get("cost_usd") or 0) + _runs_cost(item_runs(p, root, it))}
-            if waits and (gone := piececost.money_gone({**q, "items": {**q["items"], it["id"]: mine}}, mine)):
+            if waits and not theirs and (gone := piececost.why_no_more(ledger.load_run(p, rid), lost=False)):
                 if not owed.on(cfg):
-                    latereview.leave(p, rid, f"the budget of its {gone[0]} is used up")
+                    latereview.leave(p, rid, gone)
                 break
             try:
                 out = latereview.pay_all(p, cfg, only=rid, queue_run=getattr(a, "queue_run", None))

@@ -95,6 +95,12 @@ def money_gone(q: dict, it: dict) -> tuple[str, float, float] | None:
     return None
 
 
+def _so_far(record: dict) -> float:
+    """What a run and those before it in its chain cost, with their reviews."""
+    chain = (record.get("cost_chain") or {}).get("ae_usd")
+    return float(own_usd(record) if chain is None else chain)
+
+
 def why_no_more(record: dict, lost: bool = True) -> str | None:
     """Why nothing further is begun for the piece this run was started for, though it is not finished: its list was
     stopped, or what may be spent on the list or the piece is spent. `lost`: also when its list is not there to say so."""
@@ -104,6 +110,9 @@ def why_no_more(record: dict, lost: bool = True) -> str | None:
         found = True
         if asked or q["meta"].get("stopped"):
             return "its list was stopped (`ccx stop`)"
+        if it["status"] == "doing" and it.get("live") in (record.get("run_id"), record.get("queue_dispatch_id")):
+            it = {**it, "cost_usd": float(it.get("cost_usd") or 0) + _so_far(record)}            # not in the list before its `ccx q run` is through
+            q = {**q, "items": {**q["items"], it["id"]: it}}
         if gone := money_gone(q, it):
             return f"the budget of its {gone[0]} is used up"
     if found or not lost or is_side(record) or not re.fullmatch(r"q:q\d+", str(record.get("label") or "")):

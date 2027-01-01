@@ -203,7 +203,7 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e), "stopped": True}
     except DispatchStopped as e:                          # `ccx stop --all`, until it is lifted: no failure of the review
         _still_owed(p, rid, str(e), [], _together(cost))
-        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e), "stopped": True}
+        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
     except Exception as e:  # noqa: BLE001 — one that cannot be made leaves the debt, and the others their turn
         here = isinstance(e, NotHere)                     # a disk that only the copy of this work fills is its own trouble
         why = _why(e, named=not here)
@@ -843,8 +843,9 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict, queue_run: str | None = Non
     from .piececost import why_no_more
     from .request import Request
     from .review import fix_rereview
+    from .stop import DispatchStopped
     from .workspace import run_snapshot, write_end_tree
-    rid, release = rec["run_id"], None
+    rid, release, halted = rec["run_id"], None, False
 
     def last_look(*_) -> None:
         if why := _asks_first(p, rec["cwd"], rec.get("asked_in"), beside.second(rec)):
@@ -879,11 +880,12 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict, queue_run: str | None = Non
                 owed.drop(p, rid)
                 return f"fixed in run {fix['run_id']}" if _ended(fix) else f"run {fix['run_id']} did not fix it"
             except Exception as e:  # noqa: BLE001 — nothing started, or it broke off: the problems go to the person
-                why = _why(e, named=False) or type(e).__name__
+                why, halted = _why(e, named=False) or type(e).__name__, isinstance(e, DispatchStopped)
     finally:
         if release:
             release()
-    _change(p, rid, fix_round_not_started=why, max_usd=rec.get("max_usd"))
+    halted = owed.asked_to_stop(p, rid) or halted
+    _change(p, rid, fix_round_not_started=why, max_usd=rec.get("max_usd"), **({"stop_requested": True} if halted else {}))
     owed.drop(p, rid)
     return f"not started: {why}"
 
@@ -907,6 +909,8 @@ def leave(p: Paths, rid: str, why: str | None = None, *, stopped: bool = False) 
                 rec.update(ok=False, kind="user_stopped", state="stopped", error="stopped by `ccx stop`", stop_requested=True)
             ledger.write_record(p.runs / rid, rec)
             owed.drop(p, rid)
+        elif stopped and rec.get("fix_round_not_started"):      # it came between the review and the fix
+            ledger.write_record(p.runs / rid, {**rec, "stop_requested": True})
 
 
 def _count(rec: dict, cost: dict) -> None:
