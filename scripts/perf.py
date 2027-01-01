@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import itertools
 import json
 import os
 import queue
@@ -77,9 +78,10 @@ class Used:
 class Place:
     """One checkout with a hub and a project of its own."""
     git = None                                         # --git: the program ccx finds under that name
+    under = None                                       # where its folder is made
 
     def __init__(self, name: str, repo: Path, history: int):
-        self.name, self.repo, self.root = name, repo, Path(tempfile.mkdtemp(prefix=f"ccx-perf-{name}-"))
+        self.name, self.repo, self.root = name, repo, Path(tempfile.mkdtemp(prefix=f"ccx-perf-{name}-", dir=self.under))
         self.hub, self.home, self.proj = gen(self.root, 0, "base")
         for f, text in {".gitignore": ".ccx/\n", "half.py": "x = 0\n", "test_half.py": "def test_a():\n    import half\n"}.items():
             (self.proj / f).write_text(text, encoding="utf-8", newline="")
@@ -100,13 +102,14 @@ class Place:
         # the yes of a person to AIs changing this made-up project, as tests/agreed gives it
         subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); from ccx import firstchange; firstchange.agree(sys.argv[2])",
                         str(repo), str(self.proj)], env=self.env, check=True)
-        self.count = 0
+        self.numbers = itertools.count(1)
         self.ccx("--version")                          # bytecode is written
         self.fill(history)
 
     def fill(self, n):
         """A past of n finished jobs from the last 30 days, in 21 projects, as this checkout itself records them: copies of
-        a job that reads and one that writes (both accepted, but for one in 50) and the review of that."""
+        a job that reads and one that writes and the review of that: both accepted, but one in 25 judged wrong, one in 50 not
+        judged at all."""
         runs, ledger = self.hub / "ccx" / "runs", self.hub / "ccx" / "ledger.jsonl"
         for job in (self.read, self.write):
             self.ccx("verify", run_id(job()), "--ok", "1")
@@ -127,7 +130,8 @@ class Place:
             for row in rows:
                 if row.get("type") == "verify" and g % 50 == 49:
                     continue
-                past.append(told(json.dumps(row | {"ts": ts + (60 if row.get("type") else 0)})))
+                wrong = {"ok": False} if row.get("type") == "verify" and g % 25 == 12 else {}
+                past.append(told(json.dumps(row | wrong | {"ts": ts + (60 if row.get("type") else 0)})))
                 if row.get("type"):
                     continue
                 folder = runs / new[row["run_id"]]
@@ -137,6 +141,8 @@ class Place:
                         record = json.loads(text) | {"ts": ts}
                         if g % 50 == 49:
                             record.pop("verdict", None)
+                        elif g % 25 == 12 and record.get("verdict"):
+                            record["verdict"]["ok"] = False
                         text = json.dumps(record)
                     (folder / name).write_text(told(text), encoding="utf-8", newline="")
                     os.utime(folder / name, (ts, ts))
@@ -152,8 +158,8 @@ class Place:
         return u
 
     def task(self):
-        self.count += 1                                # never the same task twice: ccx would not start it again
-        return f"{TASK}Piece {self.count}.\n"
+        self.count = count = next(self.numbers)        # never the same task twice: ccx would not start it again
+        return f"{TASK}Piece {count}.\n"
 
     def read(self, before=(), **env):
         return self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "read", "--new", "--review", "off",
@@ -161,7 +167,7 @@ class Place:
 
     def write(self, before=(), **env):
         """A change, its check, and a review by the other vendor."""
-        self.ccx_wrote = f"half.py=x = {self.count + 1}"
+        self.ccx_wrote = f"half.py=x = {next(self.numbers)}"
         return self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "write", "--new", "--review", "on", "--reviewer", "claude",
                         "--check", f'"{sys.executable}" -c "import half"', "-", stdin=self.task(), before=before, **{"FAKE_WRITE": self.ccx_wrote} | env)
 
@@ -266,12 +272,13 @@ def page(p, repeat):
             said += line
         up = (time.perf_counter() - t) * 1000
         address, key = found.groups()
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
         def look():
             t = time.perf_counter()
             ask = urllib.request.Request(address + "/api/v1/look", data=json.dumps({"lang": "en", "trial": True, "limit": 40}).encode(),
                                          headers={"X-CCX-Token": key, "Origin": address, "Content-Type": "application/json"})
-            with urllib.request.urlopen(ask, timeout=60) as r:
+            with direct.open(ask, timeout=60) as r:
                 size = len(r.read())
             return (time.perf_counter() - t) * 1000, size
         first, size = look()
@@ -411,6 +418,17 @@ def table(title, rows, names, note=""):
         print(f"| {what} | " + " | ".join(shown) + " |")
 
 
+def away(folder):
+    """The folder this made itself; on Windows git's own files in it can be read only, which would keep them there."""
+    if os.name == "nt":
+        for at, _, files in os.walk(folder):
+            for f in files:
+                os.chmod(os.path.join(at, f), 0o600)
+    shutil.rmtree(folder, ignore_errors=True)
+    if os.path.exists(folder):
+        print(f"could not delete all of {folder}", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("checkout", nargs="+", help="NAME=FOLDER")
@@ -424,15 +442,20 @@ def main():
     a = ap.parse_args()
     if a.quick:
         a.history, a.repeat = "30", 3
+    # no git setting of this shell or person counts: GIT_DIR, say, would have the made-up project written somewhere else
+    for k in [k for k in os.environ if k.startswith("GIT_")]:
+        del os.environ[k]
+    os.environ |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     Place.git = a.git and str(Path(a.git).resolve())
     repos = {n: Path(f).resolve() for n, f in (x.split("=", 1) for x in a.checkout)}
     names, sizes, got = list(repos), [int(x) for x in a.history.split(",")], {}
-    commit = {n: subprocess.run(["git", "describe", "--always", "--dirty"], cwd=f, capture_output=True, text=True).stdout.strip() for n, f in repos.items()}
+    commit = {n: subprocess.run(["git", "describe", "--always", "--dirty"], cwd=f, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip() for n, f in repos.items()}
     print(f"# ccx measured: {', '.join(f'{n} = {c}' for n, c in commit.items())}\n\n{time.strftime('%Y-%m-%d %H:%M')}, {sys.platform}, Python {sys.version.split()[0]}, "
           f"{os.cpu_count()} processors, {a.repeat} rounds, fake AIs")
     for size in sizes:
-        places = [Place(n, f, size) for n, f in repos.items()]
+        Place.under = tempfile.mkdtemp(prefix="ccx-perf-")
         try:
+            places = [Place(n, f, size) for n, f in repos.items()]
             here = got[size] = {"speed": speed(places, a.repeat), "page": {p.name: page(p, a.repeat) for p in places}}
             steps = list(here["speed"][names[0]])
             table(f"Milliseconds, {size} finished jobs in the hub", [(s, {n: here["speed"][n][s]["ms"] for n in names}) for s in steps], names,
@@ -457,8 +480,7 @@ def main():
                 table("The rest", [(f"disk, KB: {w}", {n: here["disk"][n][w] for n in names}) for w in here["disk"][names[0]]] + [
                     ("processor ms a minute while an AI works", here["waiting"])], names)
         finally:
-            for p in places:
-                shutil.rmtree(p.root, ignore_errors=True)
+            away(Place.under)
         sys.stdout.flush()
         if a.json:
             Path(a.json).write_text(json.dumps({"commits": commit, "python": sys.version, "by_history": got}, indent=1), encoding="utf-8", newline="")

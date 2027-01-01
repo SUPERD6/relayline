@@ -69,6 +69,28 @@ def test_git_is_asked_each_time_when_the_config_includes_another_file(tmp_path, 
         assert gitconfig._read(f)["user.name"] == ["\n" + name.decode()]
 
 
+@pytest.mark.skipif(not Path("/proc/self/cwd").exists(), reason="Linux")
+def test_git_is_asked_each_time_where_a_link_leads_every_program_elsewhere(tmp_path, git_calls, monkeypatch):
+    """As the hooks are (test_git_hooks_hold_1674): `/proc/self/cwd` is another folder for ccx than for git."""
+    monkeypatch.chdir(tmp_path)
+    plain, f = tmp_path / "plain", tmp_path / "config"
+    plain.write_bytes(b"[user]\n\tname = a\n")
+    assert gitconfig._read(plain) == {"user.name": ["\na"]}
+    f.symlink_to("/proc/self/cwd/plain")
+    assert gitconfig._read(f) is None and len(git_calls) == 2
+    f.unlink()
+    f.symlink_to(plain)
+    assert gitconfig._read(f) == {"user.name": ["\na"]} and len(git_calls) == 2
+
+
+def test_a_large_config_is_left_to_git(tmp_path, git_calls, monkeypatch):
+    monkeypatch.setattr(gitconfig, "HOOK_BYTES", 10)
+    monkeypatch.setattr(gitconfig, "_bytes", lambda path: pytest.fail("read"))
+    f = tmp_path / "config"
+    f.write_bytes(b"[user]\n\tname = a\n")
+    assert gitconfig._read(f) == gitconfig._read(f) == {"user.name": ["\na"]} and len(git_calls) == 2
+
+
 def test_a_config_git_cannot_read_is_asked_about_again(tmp_path, git_calls):
     f = tmp_path / "config"
     f.write_bytes(b"[user\n")
@@ -78,7 +100,7 @@ def test_a_config_git_cannot_read_is_asked_about_again(tmp_path, git_calls):
 
 def _made_up(rng, p):
     """Runs with and without a check in their row, some with one in run.json only, judged or not, twice or probably."""
-    rows = []
+    rows, right = [], rng.choice([.5, .85])
     for i in range(rng.randrange(1, 14)):
         rid, cwd, cmd = f"r{i}", rng.choice(["/t/a", "/t/b"]), rng.choice(["pytest -q", "make test"])
         row, check = {"run_id": rid, "cwd": cwd}, {"cmd": cmd, "passed": rng.random() < .8}
@@ -90,7 +112,7 @@ def _made_up(rng, p):
         (p.runs / rid).mkdir(parents=True)
         (p.runs / rid / "run.json").write_text(json.dumps({"run_id": rid, **({"check": check} if where == 2 else {})}), encoding="utf-8")
         rows.append(row)
-        rows += [{"type": "verify", "run_id": rid, "ok": rng.random() < .5, "soft": rng.random() < .2} for _ in range(rng.randrange(3))]
+        rows += [{"type": "verify", "run_id": rid, "ok": rng.random() < right, "soft": rng.random() < .2} for _ in range(rng.randrange(3))]
     return rows
 
 
@@ -107,23 +129,26 @@ def test_a_weak_check_is_the_one_check_trust_calls_weak(tmp_path):
     assert weak > 20
 
 
-def test_no_old_record_is_read_while_nothing_was_judged_wrong(tmp_path, monkeypatch):
+def test_no_old_record_of_right_work_is_read_while_few_were_judged_wrong(tmp_path, monkeypatch):
     monkeypatch.setattr(ledger, "load_run", lambda *a: pytest.fail("read"))
-    rows = [{"run_id": "a", "cwd": "/t/a"}, {"type": "verify", "run_id": "a", "ok": True}]
+    check, rows = {"cmd": "pytest -q", "passed": True}, [{"run_id": "a", "cwd": "/t/a"}, {"type": "verify", "run_id": "a", "ok": True}]
+    assert ledger.weak_check(rows, config.Paths(tmp_path), "pytest -q", "/t/a") is None
+    for n in range(5):                                  # one of five wrong is not yet too many
+        rows += [{"run_id": f"b{n}", "cwd": "/t/a", "check": check}, {"type": "verify", "run_id": f"b{n}", "ok": n > 0}]
     assert ledger.weak_check(rows, config.Paths(tmp_path), "pytest -q", "/t/a") is None
 
 
 def test_a_line_of_the_page_is_the_same_the_second_time():
     key = "sk-" + "a1B2" * 10
     for text in (f"use {key} here\nand there", "x" * 3000, "", None, "commit " + "0123456789abcdef" * 2 + "01234567"):
-        for commits in (False, True):
-            assert apijobs.line(text, 80, commits) == apijobs.line(text, 80, commits) == apijobs._line(str(text or ""), 80, commits)
+        for size, commits in itertools.product((80, 12), (False, True)):
+            assert apijobs.line(text, size, commits) == apijobs.line(text, size, commits) == apijobs._line(str(text or ""), size, commits)
     assert key not in apijobs.line(f"use {key} here", 80)
 
 
 def test_the_past_that_the_measurement_makes_up_is_read_by_ccx(tmp_path, monkeypatch):
     import perf
-    monkeypatch.setattr(perf.tempfile, "mkdtemp", lambda prefix: str((tmp_path / prefix).mkdir() or tmp_path / prefix))
+    monkeypatch.setattr(perf.tempfile, "mkdtemp", lambda prefix, dir: str((tmp_path / prefix).mkdir() or tmp_path / prefix))
     p = perf.Place("t", Path(__file__).resolve().parents[1], 6)
     runs = [r for r in perf.rowsof(p) if r["run_id"] < perf.time.strftime("%Y%m%d")]
     assert len(runs) == 6 and len({r["run_id"] for r in runs}) == 6 and len({r["cwd"] for r in runs}) == 2
