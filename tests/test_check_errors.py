@@ -177,6 +177,10 @@ def test_what_passed_or_was_meant_to_fail_is_not_taken_for_an_error(line):
     assert picked(line + "\n" + "comparing a page\n" * 90) == ""
 
 
+def test_a_failed_test_whose_name_has_a_hash_is_an_error():
+    assert picked("not ok 1 - \\#skip moves on\n" + "comparing a page\n" * 90).startswith("not ok 1")
+
+
 def test_what_jest_prints_of_the_console_is_not_the_failure():
     assert "on purpose" not in picked(JEST)
 
@@ -239,7 +243,7 @@ def test_a_huge_log_or_line_does_not_hold_a_run_up():
     t0 = time.perf_counter()
     for log in ("a" * 3_000_000, "a.b" * 1_000_000 + "\nError: x", ("w" * 300 + "\n") * 10_000, "'" * 2_000_000, "\n" * 300_000 + "x",
                 "".join(f"ERROR: test_{n} (a.b)\nerror: timeout\n" for n in range(100_000)) + "." * 500,
-                "    a_test.go:1: x\n" * 100_000):
+                "    a_test.go:1: x\n" * 100_000, "● Console\n" * 100_000, "not ok 1 - x # todo\n" * 50_000):
         picked(log)
     assert time.perf_counter() - t0 < 10
 

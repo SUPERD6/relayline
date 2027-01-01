@@ -22,10 +22,10 @@ LABEL = "Lines of its output that look like errors, with what follows them (coun
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _ERROR = re.compile(r"^\s{0,8}(?:Caused by: |Exception in thread \"[^\"]{0,80}\" |\[ERROR\] +)?[\w.]{0,100}(?:Error|Exception|Exit|Interrupt)(?:: | \[\w+\]:|:?$)"    # ends a traceback
                     r"|(?i:\berror(?:\[\w{1,20}\]| \w{1,12})?:)"                         # compilers, `error TS2322:`
-                    r"|\bpanicked at\b|\bnot ok \d|^\s*●\s|undefined reference to|^\[ERROR\] +\S+:\[?\d+")                    # Maven: a test's place, a file's
+                    r"|\bpanicked at\b|\bnot ok \d|^\s*●\s|undefined reference to|^\[ERROR\] +\S+:\[?\d+")       # Maven: a test's place, a file's
 _NO_ERROR = re.compile(r"^\s*(?:ok \d|[✔✓√] |PASS\b|--- PASS)|(?i:\berrors?(?: \w+)?: *(?:0|no|none)\W*$)")     # its name may say `error:`
-_MEANT = re.compile(r"^\s*not ok \d.*# *(?:todo|skip)", re.I)     # known to fail
-_CONSOLE, _CONSOLE_END = re.compile(r"^\s*● Console$"), re.compile(r"^\s*(?:● (?!Console$)|Test Suites:|(?:PASS|FAIL) )")      # jest: what it printed
+_MEANT = re.compile(r"^\s*not ok \d.*\s# *(?:todo|skip)\b", re.I)     # known to fail
+_CONSOLE, _CONSOLE_END = re.compile(r"^\s*● Console$"), re.compile(r"^\s*(?:● |Test Suites:|(?:PASS|FAIL) )")      # jest: what it printed
 _GO = re.compile(r"^\s+\w+_test\.go:\d+: ")                      # an error only when its test failed (_kinds)
 _GO_FAIL = re.compile(r"^[ \t]*--- FAIL: (\S+)", re.M)
 _GO_AT = re.compile(r"^\s*(?:=== (?:RUN|NAME|CONT)|--- [A-Z]+:)\s+(\S+)")
