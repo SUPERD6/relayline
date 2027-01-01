@@ -1460,7 +1460,7 @@ def _cap_reached(record: dict, rc: dict, why: str, edited: list) -> None:
         record["review"]["edited_tests"] = edited
 
 
-def _of_the_same_vendor(p: Paths, cfg: dict, req: Request, record: dict, writers: list, passed_over: list[str]) -> list:
+def _of_the_same_vendor(p: Paths, cfg: dict, req: Request, record: dict, writers: tuple, passed_over: list[str]) -> list:
     """A fresh session of a company that wrote the change; who cannot, and why, is added to `passed_over`."""
     from .agents import find_bin
     from .metering import attempts_of
@@ -1503,7 +1503,7 @@ def _only_the_fix(p: Paths, req: Request, rc: dict, it: _Change) -> dict | None:
     return focus
 
 
-def _hold_to_a_repro(p: Paths, cfg: dict, req: Request, record: dict, rc: dict, v: dict, text: str, *, mode: str, writers: list, tried: list[str],
+def _hold_to_a_repro(p: Paths, cfg: dict, req: Request, record: dict, rc: dict, v: dict, text: str, *, mode: str, writers: tuple, tried: list[str],
                      runs: list[dict], ask: Callable, cancel) -> tuple:
     """[must] findings without a way to show them: with `confirm` a stronger reviewer settles them once; what still has none
     starts no fix round. Gives the verdict, that reviewer's run and receipt (None: it is the first one's), and the note of this."""
