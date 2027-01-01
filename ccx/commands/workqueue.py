@@ -374,11 +374,31 @@ def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float
         return None
 
 
+def _rises(was, now) -> list[str]:
+    """Of two answers of `_money`: what lets more be spent than before, each in a few words for the person's window; [] for nothing.
+    One that cannot be read counts as more, each part by itself."""
+    if was is None or now is None:
+        return ["ccx cannot read how much"]
+
+    def usd(x: float) -> str:
+        return "no limit" if x == math.inf else f"${x:.15g}"
+    out = [f"queue {usd(was[0])} -> {usd(now[0])}"] * (now[0] > was[0])
+    out += [f"queue spent {usd(was[1])} -> {usd(now[1])}"] * (was[0] < math.inf and now[1] < was[1])
+    for i, (cap, own, cost) in now[2].items():
+        had = was[2].get(i, (was[3], math.inf, 0))
+        out += [f"{i} cap {usd(had[0])} -> {usd(cap)}"] * (cap > had[0])
+        out += [f"{i} budget {usd(had[1])} -> {usd(own)}"] * (own > had[1])
+        out += [f"{i} spent {usd(had[2])} -> {usd(cost)}"] * (min(cap, own) < math.inf and cost < had[2])
+    return out + [f"{i} cap of its own" for i in sorted(now[4] - was[4])]
+
+
 def _more(was, now) -> bool:
-    """Of two answers of `_money`: can more be spent than before? One that cannot be read counts as yes, each part by itself."""
-    return (was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1] or not now[4] <= was[4]
-            or any(cap > (had := was[2].get(i, (was[3], math.inf, 0)))[0] or own > had[1]
-                   or min(cap, own) < math.inf and cost < had[2] for i, (cap, own, cost) in now[2].items()))
+    """Of two answers of `_money`: can more be spent than before?"""
+    return bool(_rises(was, now))
+
+
+class _AskFirst(Exception):
+    """More could be spent after this `ccx q confirm`, so the window asks: not while the queue is locked."""
 
 
 def _asks_whose(root: Path) -> bool:
@@ -387,6 +407,20 @@ def _asks_whose(root: Path) -> bool:
         return any(w["what"] == "moved" for w in wq.to_confirm(root, wait=0.2))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return True
+
+
+def _ask_rise(a, root: Path, rises: list[str]) -> bool:
+    """The Windows Hello window, before lines that let more be spent are taken over. False: no yes, and that is said."""
+    line = ["q", "confirm", *(a.ids or ["--all"]), "--ok", str(int(a.ok))]
+    answer, why = personcheck.check("cap", line, str(root), says="; ".join(rises))
+    if answer == "ok":
+        return True
+    _out({"ok": False, "refused": "person check", "answer": answer, "why": "nothing was taken over: more could be spent after it, so "
+          "the person has to agree in the Windows Hello window, and " + (
+              "they did not" if answer == "no" else "they could not be asked, or nobody answered") + f" ({why})",
+          "next": "an AI does not try another way and tells the person. The person: type it again and agree in that window; "
+                  "`ccx doctor --person-check check` says what is missing"})
+    return False
 
 
 def _confirm(a, root: Path) -> int:
@@ -400,11 +434,30 @@ def _confirm(a, root: Path) -> int:
         raise ValueError("name the pieces or give --all, not both")
     was, moved = _money(root), bool(a.code) and _asks_whose(root)
 
+    agreed = None                                           # what may be spent after it, as the person agreed to in the window
+
     def may(now: dict, q: dict) -> None:                    # under the lock: `was` may be old by then
-        if (who := onlyperson.an_ai()) and _more(_money(root, now), _money(root, q)):
+        before, after = _money(root, now), _money(root, q)
+        if not (rises := _rises(before, after)) or agreed and (after == agreed[0] or after and not _more(agreed[0], after)):
+            return
+        if personcheck.asks():
+            raise _AskFirst(after, rises)
+        if who := onlyperson.an_ai():
             raise ValueError(f"nothing was taken over: {onlyperson.NOT_YOURS.format(who)}: `ccx q confirm`")
+
+    def take() -> dict:
+        return wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None, may=may)
     try:
-        out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None, may=may)
+        try:
+            out = take()
+        except _AskFirst as e:
+            agreed = e.args
+            if not _ask_rise(a, root, agreed[1]):
+                return 2
+            try:
+                out = take()                                # the same code, so the same lines
+            except _AskFirst:
+                raise ValueError("nothing was taken over: what may be spent changed while the window was open. Look again: `ccx q confirm`") from None
     except BaseException:                                   # it can have been written already
         if was and _more(was, _money(root)) or moved and not _asks_whose(root):
             onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
