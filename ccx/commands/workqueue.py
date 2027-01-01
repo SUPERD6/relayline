@@ -902,9 +902,17 @@ def _commit(rec: dict, fields: dict) -> str | None:
 
 def _commit_left(p, it: dict) -> None:
     """The commit that _commit put off, of a piece that does not go on in its copy after all: it begins anew elsewhere, or is
-    given up. What it had done is on its branch then, where `ccx q ls` says it is."""
-    if (wt := it.get("worktree")) and os.path.isdir(wt) and not it.get("merged") and (rec := _run_record(p, it.get("run"))):
-        lanes.commit_block({**rec, "cwd": wt})
+    given up. What it had done is on its branch then, where `ccx q ls` says it is. Only while the copy is as that run left it
+    and nobody works there: what somebody else has there is theirs."""
+    from .. import folderhold
+    from ..workspace import chain_snapshot
+    wt, rec = it.get("worktree"), _run_record(p, it.get("run"))
+    try:
+        if wt and rec and os.path.isdir(wt) and not it.get("merged") and not folderhold.at_work(p, Path(wt), doubts=False) \
+                and (chain_snapshot(p, rec, Path(wt), rec["run_id"]) or {}).get("chain_from"):
+            lanes.commit_block({**rec, "cwd": wt})
+    except Exception:  # noqa: BLE001 — it stays there uncommitted: no reason to start nothing
+        pass
 
 
 def restored(old_run: str, rec: dict) -> str:
@@ -1644,7 +1652,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if not _write_back(p, root, it["id"], live if published else None,
                                **{**ran, **fields}, live=None):
                 return stale()
-            if missing and not fields.get("resume") and fields["status"] != "todo":
+            if not fields.get("resume") and fields["status"] != "todo":
                 _commit_left(p, it)
             again = nod.goes_on(standing, fields)
             row.update(_retry_hint(it["id"], fields, cfg, again, rec=tried))

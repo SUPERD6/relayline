@@ -1557,13 +1557,15 @@ class TestOneCompanyWroteIt(Late):
 
     def test_a_half_that_is_left_behind_is_on_its_branch(self):
         """It does not go on in its copy after all: what ccx had not committed for that is committed before it begins anew, or is given up."""
-        for given_up in (False, True):
-            with self.subTest(given_up=given_up):
+        for given_up, touched in ((False, False), (True, False), (False, True)):
+            with self.subTest(given_up=given_up, touched=touched):
                 self.tearDown()
                 self.setUp()
                 one, _, it = self.begun(claude=[{"files": {"two.py": TWO}}] * 2)
                 where = Path(it(one)["worktree"])
                 self.assertNotEqual(self.git("-C", str(where), "status", "--porcelain"), "")
+                if touched:
+                    (where / "note.txt").write_text("mine\n", encoding="utf-8")
                 self.quota("codex", 0.1)
                 self.quota("claude", 0.1)
                 if given_up:
@@ -1575,24 +1577,43 @@ class TestOneCompanyWroteIt(Late):
                     wq.update(self.repo, one, resume=False)
                     self.run_list()
                     self.assertNotEqual(Path(it(one)["worktree"]), where)
-                self.assertEqual(self.git("-C", str(where), "status", "--porcelain"), "")
-                self.assertIn("zero.py", self.git("-C", str(where), "show", "--stat", "HEAD"))
+                self.assertEqual(self.git("-C", str(where), "status", "--porcelain") == "", not touched)         # not what somebody else has there
+                self.assertEqual("zero.py" in self.git("-C", str(where), "show", "--stat", "HEAD"), not touched)
 
-    def test_what_ccx_committed_and_a_review_saw_is_not_held_against_the_next_run(self):
-        """A review that found problems saw the work: the fix after ccx's commit, reviewed alone, is all that was left."""
-        for seen, want in (("pass", "passed"), ("issues", "passed"), (None, "part")):
-            with self.subTest(seen=seen):
+    def test_what_a_review_saw_before_is_not_held_against_the_next_run(self):
+        """Also one that found problems saw the work. After ccx's commit, or after somebody was at the copy, the rest is all that was left."""
+        for seen, commit, want in (("pass", True, "passed"), ("issues", True, "passed"), ("pass", False, "part"), (None, True, "part")):
+            with self.subTest(seen=seen, commit=commit):
                 self.tearDown()
                 self.setUp()
-                one, _, it = self.begun(claude=[{"files": {"two.py": TWO}}] * 2, commit=True)
+                one, _, it = self.begun(claude=[{"files": {"two.py": TWO}}] * 2, commit=commit)
+                first = self.rec(it(one)["run"])
                 if seen:
-                    rec = self.rec(it(one)["run"])
-                    ledger.write_record(self.p.runs / rec["run_id"], {**rec, "review": {"verdict": seen, "by": "claude:x", "independent": True}})
+                    ledger.write_record(self.p.runs / first["run_id"], {**first, "review": {"verdict": seen, "by": "claude:x", "independent": True}})
+                if not commit:
+                    (Path(it(one)["worktree"]) / "note.txt").write_text("somebody looked\n", encoding="utf-8")
                 self.quota("codex", 0.1)
                 self.quota("claude", 0.1)
                 self.run_list()
                 rec = self.rec(it(one)["run"])
                 self.assertEqual((assessment.review_status({**rec, "open_before": None}), rec["review"]["verdict"]), (want, "pass"), rec["files_before"])
+                if seen == "pass":
+                    self.assertEqual((it(one)["status"], "nobody reviewed" in self.line(one), one in self.accept_all()), ("done", False, True))
+
+    def test_what_ccx_committed_only_after_the_next_run_is_still_named(self):
+        """Somebody committed a file of their own in the copy in between: that is no word for what the AI had left there."""
+        one, _, it = self.begun(claude=[{"files": {"two.py": TWO}}] * 2 + [{"files": {"three.py": "three = 3\n"}}])
+        first, where = it(one)["run"], Path(it(one)["worktree"])
+        (where / "note.txt").write_text("mine\n", encoding="utf-8")
+        for args in (("add", "note.txt"), ("commit", "-q", "-m", "mine")):
+            self.git("-C", str(where), *args)
+        self.quota("codex", 0.1)
+        self.quota("claude", 0.1)
+        self.run_list()
+        second = it(one)["run"]
+        self.assertEqual((it(one)["status"], self.git("-C", str(where), "log", "-1", "--format=%ae").strip()), ("unverified", "ccx@localhost"))
+        out = json.loads(self.ccx("resume", second, "do a little more").stdout)
+        self.assertEqual((out["assessment"]["review"], out["files_before"]["run"], out["files_before"]["files"]), ("part", first, ["zero.py"]), out)
 
     def test_under_a_yes_what_a_try_before_left_in_the_folder_has_to_be_reviewed_too(self):
         """A piece that is begun anew: in the project folder what the last try wrote is still there, a new copy is without it."""

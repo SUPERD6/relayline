@@ -265,11 +265,14 @@ def files_before(record: dict) -> dict | None:
 
 def unseen_before(record: dict) -> dict | None:
     """files_before of a run in a copy of its own whose review passed, or was made by the companies that wrote it for each other,
-    without what runs before it had left there ("files" is empty when that could not be told). Its piece waits for the person:
+    without what runs before it had left there that their own reviews did not see either ("files" is empty when that could not be told). Its piece waits for the person:
     accepting takes the whole copy, and they would take all of it for reviewed."""
     if review_status(record) not in ("part", "mutual") or worktree_repo(record.get("cwd")) is None:
         return None
-    return files_before(record) or ({"run": None, "files": []} if record.get("files_before_error") else None)
+    left = files_before(record)
+    if left is None or record.get("files_before_error"):
+        return left or ({"run": None, "files": []} if record.get("files_before_error") else None)
+    return left if left.get("unseen") is None else left["unseen"] or None
 
 
 def review_status(record: object) -> str:

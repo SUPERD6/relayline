@@ -1637,16 +1637,20 @@ def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict, asides=()) 
     changed, not what was there before that; one that counts from its own start, as somebody committed or edited in
     between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
     earlier one wrote down may have been committed or accepted since, or be missing. `asides`: wholejob.apart. What ccx itself
-    committed after a run in a copy of its own is there too, unless a review saw it."""
+    committed after a run in a copy of its own is there too, unless a review saw it. `unseen`, when reviews of those runs saw
+    some of it: the rest, {} when that is nothing."""
     from .timeouts import told
-    top = str(snap["repo"])
-    left = _left_by_each(p, runs, top, bool(snap.get("chain_from")))
-    return told(left + [x for group in asides for x in _left_by_each(p, group, top, False, aside=True)])
+    top, seen = str(snap["repo"]), set()
+    left = _left_by_each(p, runs, top, bool(snap.get("chain_from")), seen=seen)
+    left += [x for group in asides for x in _left_by_each(p, group, top, False, aside=True, seen=seen)]
+    found = told(left)
+    return {**found, "unseen": told([x for x in left if x[0] not in seen]) or {}} if found and seen & {x[0] for x in left if x[1]} else found
 
 
-def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool, aside: bool = False) -> list[tuple[str, set[str], bool]]:
+def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool, aside: bool = False, *, seen: set) -> list[tuple[str, set[str], bool]]:
     """`joined`: in a chain that is in the snapshot of whoever goes on, or in what is returned by its last run. `aside`: a message
-    that was answered, and what went on from it: what was there before that is of the job, neither named here too nor held against its own review."""
+    that was answered, and what went on from it: what was there before that is of the job, neither named here too nor held against its own review.
+    `seen`: gets those that a review of their own saw, also one that found problems."""
     from .timeouts import changed_by, committed_by_ccx, left_as_found, left_by
     left = []
     for i, run in enumerate(runs):                  # newest first (wholejob.work_so_far)
@@ -1660,7 +1664,9 @@ def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool, aside: boo
             if own or run.get("attempts"):          # neither: it ended before it began to work
                 if not joined and not settled:
                     names, unknown = left_by(top, own, changed_by(own))
-                    if not aside and worktree_repo(top) and own_review(run) not in ("passed", "issues", "mutual"):    # one that found problems saw it
+                    if own_review(run) in ("passed", "issues", "mutual"):
+                        seen.add(run["run_id"])
+                    elif not aside and worktree_repo(top):
                         names = names | committed_by_ccx(own)
                     left.insert(0, (run["run_id"], names, unknown))
                 joined = bool(own and own.get("chain_from"))

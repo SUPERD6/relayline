@@ -83,19 +83,23 @@ def _names(snap: dict, *args: str) -> list[str]:
 def changed_by(snap: dict | None) -> set[str] | None:
     """What a run (or the chain its snapshot is of) had changed when it ended and nobody committed as it left it; None
     when its end was not written down, as when its ccx was killed."""
-    from .gitpaths import unquoted
-    from .workspace import git_base
     try:
-        end = snap["after"]
-        names = {*_names(snap, "diff", "--name-only", "-z", "--no-renames", git_base(snap), end["tree"], "--")}
-        was, now = ({unquoted(n) for n in x} for x in (snap["untracked"], end["untracked"]))
-        marks, last = snap.get("untracked_marks"), snap.get("end_marks")
-        same = {unquoted(n) for n, mark in marks.items() if mark is not None and last.get(n) == mark} \
-            if isinstance(marks, dict) and isinstance(last, dict) else set()
-        names |= was - same | now - was
-        return names - _committed(snap, end["tree"], snap.get("end_blobs") or {}) if names else names
+        names = _changed(snap)
+        return names - _committed(snap, snap["after"]["tree"], snap.get("end_blobs") or {}) if names else names
     except Exception:  # noqa: BLE001 — a missing git, a tree git cleaned up, an odd old record
         return None
+
+
+def _changed(snap: dict) -> set[str]:
+    from .gitpaths import unquoted
+    from .workspace import git_base
+    end = snap["after"]
+    names = {*_names(snap, "diff", "--name-only", "-z", "--no-renames", git_base(snap), end["tree"], "--")}
+    was, now = ({unquoted(n) for n in x} for x in (snap["untracked"], end["untracked"]))
+    marks, last = snap.get("untracked_marks"), snap.get("end_marks")
+    same = {unquoted(n) for n, mark in marks.items() if mark is not None and last.get(n) == mark} \
+        if isinstance(marks, dict) and isinstance(last, dict) else set()
+    return names | was - same | now - was
 
 
 def _committed(snap: dict, tree: str, blobs: dict[str, str]) -> set[str]:
@@ -170,20 +174,30 @@ def left_by(top: str, snap: dict | None, theirs: set[str] | None) -> tuple[set[s
 
 
 def committed_by_ccx(snap: dict | None) -> set[str]:
-    """The files that differ since a run in a copy, or its chain, began because ccx itself committed them once it had ended
-    (lanes.commit_block), and that still do. Nobody has looked at them by that: a commit of a person's is their word, this is none.
-    Raises when git cannot tell."""
+    """What a run in a copy, or its chain, had changed that still differs since it began because ccx itself committed it, once
+    that run or one after it had ended (lanes.commit_block). Nobody has looked at it by that: a commit of a person's in between
+    is their word for what is in it, this is none. Raises when git cannot tell."""
     from .workspace import git_base
     if not snap:
         return set()
-    # one that was cut off has no `after`: then ccx's first commit since it began, which its AI may have put some of its own before
-    repo, end = str(snap["repo"]), (snap.get("after") or {}).get("head")
+    # one that was cut off has no `after`: then all that is in ccx's first commit since it began
+    repo, base, end = str(snap["repo"]), git_base(snap), (snap.get("after") or {}).get("head")
     began = end or (snap.get("began") if snap.get("chain_from") else "") or snap["head"]
-    rows = _ask(repo, "log", "--reverse", "--format=%H %ae %P", f"{began.partition(' ')[0]}..HEAD")
+    rows = _ask(repo, "log", "--reverse", "--format=%H %ae", f"{began.partition(' ')[0]}..HEAD")
     rows.check_returncode()
-    its = [r[0] for x in rows.stdout.decode("utf-8", "replace").splitlines() if (r := x.split(" "))[1] == "ccx@localhost" and end in (None, *r[2:])]
-    how = ("diff", "--name-only", "-z", "--no-renames", git_base(snap))
-    return {*_names(snap, *how, its[0], "--")} & {*_names(snap, *how, "HEAD", "--")} if its else set()
+    made = next((x.split(" ")[0] for x in rows.stdout.decode("utf-8", "replace").splitlines() if x.endswith(" ccx@localhost")), None)
+    if not made:
+        return set()
+
+    def between(a, b):
+        return {*_names(snap, "diff", "--name-only", "-z", "--no-renames", a, b, "--")}
+    its = between(base, made)
+    if end:
+        try:
+            its = _changed(snap) - between(end, f"{made}^")
+        except Exception:  # noqa: BLE001 — a tree git cleaned up, an odd old record: then as of one that was cut off
+            pass
+    return its & between(base, "HEAD")
 
 
 def left_as_found(top: str, first: dict | None, own: dict | None, found: dict) -> tuple[set[str], bool]:
