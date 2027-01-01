@@ -982,7 +982,7 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 在此之前，用 `ccx config set` 改这一组的选项会被拒绝，原文件保持不变。如果只有 `tiers.toml` 里的 `[run]` 写错了，可以修好原表，也可以明确设置 `run.paid_daily_usd`；只改同组的其他选项不会解除限制。
 恢复付费和提高上限一样，需要本人确认。本机的总额没修好时，`ccx setup --restore` 会拒绝恢复备份。
 
-**Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
+**Antigravity CLI（`agy`，实验性）。** 只能当子智能体，不过你说一声，它[能用 ccx 往外派活](install.zh.md#give-work-out-from-antigravity)。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
 也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后
 `ccx run "任务" --to antigravity` 就行：用账号里设的那个型号。`--model <型号名>`（从 `agy models` 里取）能另外指定；想固定用一个，就在自己的 tiers.toml 里给
 `[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。没加时 ccx 不会自己挑它

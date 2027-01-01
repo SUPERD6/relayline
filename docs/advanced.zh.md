@@ -55,7 +55,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `project` | 项目层（`.ccx/`）：`init`、`status`、`compact` | 普通功能 |
 | `fresh` | 把一段很长的对话交给同一工具的新对话：`--as`、`--session`、`--note`、`--no-model`、`--max-chars`、`--launch`；`--minutes`、`--b`、`--risk` 只在开了 `lead.model_by_task` 时才有用 | 普通功能；按任务选模型那部分是已测不推荐（Unknown） |
 | `inbox` | 不推荐（直接把文件路径给会话）。把用户给你的文件或邮件存进 `.ccx/inbox`，加一行日志：`--file`、`--name`、`--by` | 普通功能 |
-| `skills` | `find`（搜共享库）、`install`（`--apply`、`--replace`）、`stats` | 普通功能 |
+| `skills` | `find`（搜共享库）、`install`（`--apply`、`--replace`）、`stats`；`antigravity on`、`off`（`--apply`）：[给 Antigravity 装技能](install.zh.md#give-work-out-from-antigravity) | 普通功能；`antigravity` 实验性（Linux 上真的 `agy` 接假模型） |
 
 ### 账目和报告
 
