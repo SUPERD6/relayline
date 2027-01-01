@@ -19,7 +19,7 @@ from pathlib import Path
 from .. import (allowlist, alongside, beside, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
                personcheck, pictures, plan_check, prepare, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, job_cap, load_config, paths, provider_of, require_hub, usual_cap
+from ..config import DELEGATE_AGENTS, LimitWrong, PROVIDER_AGENTS, TIER_ORDER, job_cap, load_config, paths, provider_of, require_hub, usual_cap
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
@@ -2443,7 +2443,7 @@ def cmd_batch(a) -> int:
             return alone(r)
         except NotNow as e:
             return {"label": r.label, **e.row}
-        except (holds.Held, diskroom.NotStarted, NoRungLeft, BranchUnavailable) as e:
+        except (holds.Held, diskroom.NotStarted, NoRungLeft, BranchUnavailable, LimitWrong) as e:
             # #1656: this piece could not start. The others' receipts are still given.
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once

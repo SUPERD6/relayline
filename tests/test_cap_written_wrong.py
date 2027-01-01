@@ -16,7 +16,7 @@ from ccx.commands.delegation import max_tokens, max_usd  # noqa: E402
 from ccx.config import LimitWrong, Paths, load_config, usual_cap  # noqa: E402
 from ccx.request import Request  # noqa: E402
 from test_ccx import Env  # noqa: E402
-from test_mcp_jobs import JobsEnv  # noqa: E402
+from test_mcp_jobs import PATIENT, JobsEnv  # noqa: E402
 
 WRONG_USD = ("$5", "5 USD", "5,00", "", [], [5], {}, {"a": 1}, True, False, -1, float("nan"), float("inf"), 10 ** 400)
 WRONG_TOKENS = ("200000", "200k", "", [], {}, True, False, -1, 5.0, float("nan"))
@@ -124,6 +124,16 @@ class TestStarts(Env):
         self.assertIn("[run] max_usd", rec["fix_round_not_started"])
         self.assertEqual((out["kind"], rec["state"]), ("review_issues", "finished"))
 
+    def test_made_wrong_between_two_of_a_batch_the_first_one_is_told(self):
+        plan = self.work / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"id": i, "brief": f"{i}: look at it", "to": "codex", "mode": "read"} for i in "ab"]}), encoding="utf-8")
+        self.settings("[defaults]\nmax_parallel = 1\n")
+        r = self.ccx("batch", str(plan),
+                     env={"FAKE_WRITE": f"{Paths(self.hub).user_tiers}=[run]\nmax_usd = '$5'\n"})
+        one, two = json.loads(r.stdout)["results"]
+        self.assertEqual((r.returncode, one["ok"], two["ok"]), (2, True, False), r.stdout)
+        self.assertIn("[run] max_usd", two["skipped"])
+
     def test_doctor_and_config_say_it(self):
         self.settings('[run]\nmax_usd = "$5"\n')
         out = self.ccx("doctor").stdout
@@ -142,6 +152,12 @@ class TestConnection(JobsEnv):
         self.assertEqual(said["state"], "not started")
         self.assertIn("[run] max_usd / --max-usd must be 0 (no limit) or a positive amount, not '$5'", said["why"])
         self.assertEqual((self.calls(), self.runs()), ([], []))
+        f.write_text("", encoding="utf-8")
+        c = self.client("read", server=PATIENT)
+        rid = c.call("run", task="look at it", to="codex", mode="read")["id"]
+        self.done(c, rid)
+        f.write_text('[run]\nmax_usd = "$5"\n', encoding="utf-8")
+        self.assertIn("[run] max_usd", str(c.call("run", fail=True, task="more", after=rid)))
 
 
 @pytest.fixture
