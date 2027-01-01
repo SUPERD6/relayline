@@ -609,6 +609,19 @@ def test_a_follow_up_that_did_the_rest_takes_that_word_back(monkeypatch):
     assert "[a] you reported it as partial; its check `c` passed" in brief and "[b] `d` failed (exit" in brief
 
 
+
+def test_the_follow_up_is_told_the_lines_that_say_what_went_wrong(monkeypatch):
+    from ccx import checkerrors, testsran
+    errors = [{"said": "E   assert 1 == 2"}]
+    hidden = {"note": testsran.NOTE_FAILED, "unconfirmed": "its report says that a test failed (1 failed)", "errors": errors}
+    M = rec("M", None, "[a] partial: x\n[b] done: x")
+    _, fake = _finish(monkeypatch, M, [req("a", check="c"), req("b", check="d")],
+                      checks=[hidden, {"passed": False, "exit": 1, "errors": errors}, True, True, True, True], runs=[(None, "[a] done: x\n[b] done: x")])
+    a, b = fake.started[0][1].brief.split("- [b] ")
+    for told, first in ((a, "its check `c` does not count: its report says that a test failed (1 failed)"), (b, "`d` failed (exit 1)")):
+        assert f"{first}. {checkerrors.LABEL}:\n" in told and "E   assert 1 == 2" in told and "boom" in told, told
+
+
 def test_nor_when_it_is_run_again_or_did_the_piece_on_its_own(monkeypatch):
     fake = _Fake(monkeypatch, [NOTHING, False, False, True], [(None, "")] * 2)
     usual = fake._run
