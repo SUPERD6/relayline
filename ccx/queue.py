@@ -1064,6 +1064,18 @@ def run_that_counts(it: dict) -> str | None:
     return it.get("latest_run") or it.get("verdict") is None and it.get("newer_run") or it.get("run")
 
 
+def why_not_tested(p, it: dict) -> str:
+    """The same in a few words, for one that `not_tested` names."""
+    from . import ledger
+    from .assessment import missed_by_script
+    from .wholejob import whole
+    try:
+        why = missed_by_script(whole(p, ledger.load_run(p, run_that_counts(it))))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        why = ""
+    return why or "its check passes without its change too"
+
+
 def not_tested(p, it: dict) -> str:
     """assessment.not_verified for a finished piece that nobody accepted and that is not merged yet, "" for any other: its check
     misses its change. What builds on such a piece goes on all the same. `it`: marked by `judged`."""

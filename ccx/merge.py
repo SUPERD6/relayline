@@ -37,8 +37,8 @@ import os
 import re
 from pathlib import Path
 
-from . import check_reach, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
-from .assessment import NOT_TESTED, assess, misses_the_change
+from . import check_reach, check_script, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
+from .assessment import assess, misses_the_change, unproven, what_it_lacks
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
 from .plan import NoRungLeft
@@ -321,7 +321,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         return _check(checks, reqs[n].check, before)
 
     checks = Checks(cfg, cwd, runs / rec["run_id"], rec, run_check, enabled=True,
-                    start=start, mark_attempt=False, reach=lambda: check_reach.before(checks, cwd, run_snapshot(p, rec), its_own))
+                    start=start, mark_attempt=False, reach=lambda: check_reach.before(checks, cwd, run_snapshot(p, rec), its_own),
+                    script=lambda cmd: check_script.before(checks, cmd, cwd, run_snapshot(p, rec), "\n".join(r.brief for r in reqs)))
     base = compact(rec)
     kind = rec.get("kind")
     ids = piece_ids(reqs)
@@ -487,14 +488,17 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
               **({"held": held} if held else {})}
     baseline_held = (not (stop_kind or held) and any(x["state"] == BASELINE_FAILED for x in pieces)
                      and all(x["ok"] or x["state"] == BASELINE_FAILED for x in pieces))
-    not_tested = [x["id"] for x in pieces if misses_the_change(x.get("check")) and not x.get("spun_off")]       # one with a run of its own: that says it
+    not_tested = [x["id"] for x in pieces if unproven(x.get("check")) and not x.get("spun_off")]       # one with a run of its own: that says it
+    lacks = {"pieces_not_tested": not_tested} if not_tested else {}
+    if by := next((x["check"]["script_changed"] for x in pieces if x["id"] in not_tested and not misses_the_change(x["check"])), None):
+        lacks["pieces_script_changed"] = by
     if not_tested and fix_id:                            # the last run of the job is the one that is shown for it
         with contextlib.suppress(Exception):
-            ledger.write_record(p.runs / fix_id, {**ledger.load_run(p, fix_id), "pieces_not_tested": not_tested})
+            ledger.write_record(p.runs / fix_id, {**ledger.load_run(p, fix_id), **lacks})
     for rid in dict.fromkeys([rec["run_id"], first]):
         try:
             d = ledger.load_run(p, rid)
-            d.update({"pieces_not_tested": not_tested} if not_tested else {})
+            d.update(lacks)
             d.update(pieces=rows, merged=merged)
             if baseline_held:
                 d["kind"] = BASELINE_FAILED
@@ -555,9 +559,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         if x.get("check"):
             c = x["check"]
             out["check"] = {"cmd": c["cmd"], "passed": c["passed"], "exit": c["exit"],
-                            **{k: c[k] for k in ("weak", "note", "reached", "reached_why") if c.get(k) and c.get("reached")}}
-            if misses_the_change(c) and not held:                 # held: the review said no to all of it
-                out["needs_lead"] = "; ".join(filter(None, (out.get("needs_lead"), "not_tested: " + NOT_TESTED.format(run=fix_id or rec["run_id"]) + " (that accepts all pieces of this run)")))
+                            **{k: c[k] for k in ("weak", "note", "reached", "reached_why") if c.get(k) and (c.get("reached") or c.get("script_changed"))}}
+            if unproven(c) and not held:                 # held: the review said no to all of it
+                out["needs_lead"] = "; ".join(filter(None, (out.get("needs_lead"), "not_tested: " + what_it_lacks({"check": c}, fix_id or rec["run_id"]) + " (that accepts all pieces of this run)")))
             out["check"].update(log_fields(c))
             if x["check_cmd"] in checks.baselines:
                 out["check_baseline"] = checks.baselines[x["check_cmd"]]

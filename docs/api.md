@@ -950,7 +950,7 @@ How sure a result is. ccx works it out from its records, never from what an AI s
 | `unknown` | the records do not say |
 | `unfinished` | it ended without being finished: stopped, broke off, blocked, partial or failed |
 | `failed` | a check or a review found a problem that is not corrected |
-| `not_tested` | not verified: the check that passed passes without the change too, whoever reviewed it (`reached` is `no`). Not a failure, and normal when the change is not meant to alter what the program does: look at it, then accept it |
+| `not_tested` | not verified: the check that passed passes without the change too (`reached` is `no`), or only since the job changed what the check itself runs, whoever reviewed it. Not a failure, and normal when the change is not meant to alter what the program does: look at it, then accept it |
 | `not_reviewed` | a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says |
 | `reviewed` | another company reviewed it and passed it. That says nothing of tests: `check` says whether any ran |
 | `own_word` | no other company reviewed it: the AI that did it says so. `check` says whether a check passed, `reached` whether that ran what was changed |

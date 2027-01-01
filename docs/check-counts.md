@@ -10,8 +10,11 @@ A `--check` command that ends with exit code 0 has one of these results:
 | Its output reports that no test ran (none found, all skipped, only listed) | `unconfirmed` | not counted: somebody looks at the work |
 | It says that it runs tests, and its output shows neither | `unconfirmed` | not counted: somebody looks at the work |
 | Its output reports a test that failed, as in `pytest -q \| tail -5`, which ends with the exit code of `tail` | `unconfirmed` | not counted: somebody looks at the failure |
+| The run changed what the command itself runs (`check.py`), and it passes with the old version too | passed | as always |
+| The same, and with the old version it does not pass | passed, but *not verified* | the person looks, [whoever reviewed it](#when-the-run-changed-the-check-itself) |
+| The same, and it could not be run again with the old version | `unconfirmed` | not counted: somebody looks at the work |
 
-A command that does not say it runs tests (a build, a linter, `python check.py`) is still taken at its exit code;
+A command that does not say it runs tests (a build, a linter, `python check.py` that the run left as it was) is still taken at its exit code;
 only a report of a failed test, or one of `pytest` or `unittest` that no test ran, is seen there too.
 A command says so by its words: a known runner (`pytest`, `jest`, `go test`, `npm run test:unit`, `make test`, `make check`,
 ...), or a script that is named like a test or lies in a folder of tests.
@@ -20,6 +23,34 @@ A command says so by its words: a known runner (`pytest`, `jest`, `go test`, `np
 everywhere: `ccx run`, a queue, `ccx q accept` (the joint check on the merged tree), an automatic merge, the pages and MCP.
 Two things stay as they were. An automatic merge still wants a check that counts; a verdict does not stand in for one. And with
 `dispatch.cheap_first` (off by default) a cheap attempt whose check does not count is followed by one of a stronger model.
+
+## When the run changed the check itself
+
+`python check.py` passes when an AI rewrites `check.py` so that it always does. So when a run changed or deleted a file that was
+there before and that the command runs, ccx puts that file back in a copy of the folder, leaves the rest of the change in, and runs
+the command there once more. No AI is asked. `check.script_changed` in the record says which files (`files`), what came of it
+(`before`: `passes`, `fails` or `unknown`) and why.
+
+What counts as run by the command:
+
+- a script that it names: `python check.py`, `bash tools/check.sh`, `python -m tools.verify`. A program that it starts is the work and
+  not the check: one named `app.py`, `main.js` and the like, one below `src/` or `lib/`, or one that the task names and that is not called a
+  check or a test;
+- the `scripts` in `package.json` for `npm test` (also pnpm, yarn, bun), the `Makefile` for `make`, and the files of `just`, `task`, `tox` and `nox`;
+- a check script that one of these names, one step further: `npm test` with `"test": "node tools/check.mjs"`;
+- for `pytest`, what its settings say (`pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`) and `conftest.py`. When with the old ones only
+  tests fail that the run added, which may need its new fixture, that counts as passed.
+
+With the old version it *does not pass* only when it does in such a copy with the new one: then the work is not verified and no review makes up
+for it. The receipt says `UNVERIFIED` and `needs_lead: not_tested: ...` with the file, and every other place what it says of
+[a check that misses the change](check-baseline.md#work-whose-check-misses-the-change). Look at that file. When the change to it is right,
+`ccx verify <run> --ok 1`. When the task names the file, the receipt says so: the change may be what you asked for. It is no failure and is not
+done again. When the command *could not be run* there (it names the folder by its full path, or the copy lacks what it needs),
+a review that passed is enough: the reviewer is told which file was changed.
+
+Not seen: a new script, a file that the script imports or reads, settings of jest and other runners, and a folder without Git.
+Changed test files (`test_*.py`) keep their own rules. It costs one more run of the check when it passes with the old version,
+and two when it does not; nothing when no such file was changed.
 
 ## What to do
 

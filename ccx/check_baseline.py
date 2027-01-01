@@ -243,9 +243,10 @@ def _clone(start: dict, tree: Path, hooks: Path) -> None:
 
 def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, name: str = "check.baseline",
                  stop_file: Path | None = None, put_back: tuple[str, dict[str, bool]] | None = None,
-                 beside: tuple[dict, tuple[str, dict[str, bool]] | None] | None = None) -> dict:
+                 beside: tuple[dict, tuple[str, dict[str, bool]] | None] | None = None, texts: dict[str, str] | None = None) -> dict:
     """An independent local clone: no source worktree registration, index, branch or checkout is changed.
     `put_back`: (a commit or tree, files as `differing` gives them) that are to be there as that one has them.
+    `texts`: what these files hold there.
     `beside`: (what `pinned` gives, its own `put_back`) of a second repository, whose copy lies beside this one as it does itself.
     `start["include"]`: the list of what it gets besides (the second one has its own), `start["not_there"]`: what its folder has not got of that."""
     began = time.monotonic()
@@ -292,6 +293,8 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
             _git(tree, "checkout", "--detach", start["head"])
         if put_back:
             _put_back(tree, *put_back)
+        for name, text in (texts or {}).items():
+            (tree / name).write_text(text, encoding="utf-8", newline="")
         source = Path(start["repo"])
         copies = [(source, tree, start), *([(Path(beside[0]["repo"]), other, beside[0])] if beside else [])]
         brought = []
@@ -375,13 +378,15 @@ class Checks:
     """One baseline per distinct command; each actual attempt retains its own check and log paths."""
     def __init__(self, cfg: dict, cwd: Path, run_dir: Path, record: dict, runner, enabled: bool, *,
                  start: dict | None = None, mark_attempt: bool = True, stop_file: Path | None = None,
-                 snapshot=None, reach=None, beside=None):
+                 snapshot=None, reach=None, beside=None, script=None):
         self.cwd, self.run_dir, self.record, self.runner = cwd, run_dir, record, runner
         self.snapshot, self.tree = snapshot, None   # #1054: snapshot(cwd) as the latest check left it
         self.timeout = int(cfg["defaults"].get("check_timeout_sec", 900))
         self.sensitivity = (cfg.get("check") or {}).get("sensitivity", "off")
         self.reach = reach if self.sensitivity == "reach" else None      # check_reach.before
         self.beside = beside                 # alongside.Second.before_check
+        self.script = script                 # check_script.before: did the run change what the check runs
+        self.include = worktree_files.listed(cwd) if script else None
         if self.sensitivity == "reach":      # it asks another question than the comparison with the dispatch tree below
             self.sensitivity = "off"
         self.on_fail = (cfg.get("check") or {}).get("baseline") == "on_fail"
@@ -404,7 +409,7 @@ class Checks:
         """`run_baseline` for this run: what the command did to ccx's own files counts here too."""
         if there := kwargs.get("beside"):
             kwargs["beside"] = ({**there[0], "include": self.record["also"].get("check_include")}, there[1])
-        out = run_baseline({**start, "include": self.record["check_include"]}, cmd, self.run_dir, self.timeout, self._as_agreed, name, self.stop_file, **kwargs)
+        out = run_baseline({**start, "include": self.record.get("check_include", self.include)}, cmd, self.run_dir, self.timeout, self._as_agreed, name, self.stop_file, **kwargs)
         self._added(out.get("check") or {})
         return out
 
@@ -425,6 +430,7 @@ class Checks:
             return not_run
         look = self.reach() if self.reach else None        # before the check writes anything
         look_beside = self.beside(self) if self.beside else None
+        look_script = self.script(cmd) if self.script else None
         if self.stop_file is not None:
             kwargs["stop_file"] = self.stop_file
         check = self.runner(cmd, self.cwd, self.timeout, log_dir=self.run_dir,
@@ -449,6 +455,8 @@ class Checks:
             look(check)
         if look_beside and check.get("passed") is True and not self.record.get("git_held"):
             look_beside(check)
+        if look_script and check.get("passed") is True and not check.get("broken") and not self.record.get("git_held"):
+            look_script(check)
         if (self.start is None or check.get("broken") or check.get("stopped")
                 or (check["passed"] and self.sensitivity == "off")):
             return check
@@ -507,5 +515,5 @@ def log_fields(check: dict) -> dict:
     return {k: check[k] for k in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                                 "baseline_comparison", "new_failures", "sensitivity", "fixed_cases",
                                 "sensitivity_seconds", "sensitivity_hint", "reached", "reached_why", "reached_beside", "reached_beside_why", "tests_beside",
-                                "program_from_task_dir", "programs_passed_over", "none_ran", "unconfirmed", "weak", "note", "login_hint",
+                                "program_from_task_dir", "programs_passed_over", "none_ran", "unconfirmed", "weak", "note", "login_hint", "script_changed",
                                 "own_files_changed", "own_files_longer") if k in check}
