@@ -585,7 +585,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    commit_state.next" at the end of the recap) instead of the whole result, which it re-reads on every later
    turn; `ccx show <run_id>` gives the whole one, and `ccx config set output.lead full` restores it everywhere.
    Files that git sees changed since the run (or the job it goes on with) began and that are not in the agent's `files_changed` are
-   in `changed_not_said` (up to 30, then a count in `changed_not_said_more`), and the recap names five: "also changed, not in the
+   in `changed_not_said` (up to 30, then a count in `changed_not_said_more`; for merged pieces that count is in `merged`), and the recap names five: "also changed, not in the
    agent's list: b.py". In a shared folder somebody else may have written them, or the check; caches such as `__pycache__/`, what git
    ignores and the old name of a file whose new one is in the list do not count. It changes no `ok` and no label.
    The whole one leaves out what is empty, what only repeats another field and how the model was picked (#1852); a
