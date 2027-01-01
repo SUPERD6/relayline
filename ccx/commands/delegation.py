@@ -947,6 +947,306 @@ def pictures_go(a, to: str | None, cfg: dict, p=None, before: dict | None = None
             pictures.refuse(Request(to=to, brief="", images=tuple(a.image)), to, cfg)
 
 
+def _level(p, cfg, a, proj) -> dict | None:
+    """The autonomy level that this run starts under, or None."""
+    auto = None
+    from .. import autonomy
+    if proj or a.autonomy:                       # a manager's dispatch: its autonomy level decides (K4)
+        auto = autonomy.level_for(proj, p, cfg, flag=a.autonomy)
+        if proj and not a.autonomy:              # a linked worktree listed by itself: its repository's level too
+            at = Path(proj["path"]).resolve()
+            auto = min([auto, *autonomy.set_around(p, at, at)], key=lambda x: autonomy.LEVELS.index(x["level"]))
+    elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
+        auto = autonomy.plain_l0(p, cfg, a.cwd or os.getcwd())
+    return auto
+
+
+def _branch_of(p, a, folder: Path, text: str, background_id) -> dict:
+    """`--from-branch`: the branch that this run starts from, looked at before anything is detached or spent."""
+    try:
+        pin = os.environ.pop("CCX_BG_BRANCH", None) if background_id else None
+        a._branch_preview = branch = branch_start(folder, a.from_branch, mode=apply_mode(_run_spec(a, text))["mode"],
+                                                  worktree=a.worktree, expected=json.loads(pin) if pin else None)
+        if a.check:
+            _check_names_real_tests(a.check, folder, branch=branch)  # keep the exact command
+        if not background_id and (left := left_behind(folder, branch["base_ref"])):
+            print(f"ccx: warning: {left}", file=sys.stderr, flush=True)
+    except ValueError as e:
+        _bg_refused(p, a, _caller(a.caller), str(e), next_step="check the branch and files, then retry")
+        raise
+    return branch
+
+
+def _place_ok(p, a, folder: Path, branch, before, text: str) -> None:
+    """Refuse a place or a branch that the run itself would refuse."""
+    named = getattr(a, "branch", None)
+    if (copy := a.worktree and apply_mode(_run_spec(a, text))["mode"] == "write") or named is not None:
+        try:                                     # the place and the branch, as the run itself would refuse them, before a yes is used up
+            if named is not None and (before or not copy):
+                raise ValueError(BRANCH_NEEDS)
+            place_preview(folder, named, getattr(a, "base", None), branch)
+            prepare.for_new(p, folder)
+        except (ValueError, diskroom.NotStarted) as e:
+            _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
+            raise
+
+
+def _on_it(p, a, held, before) -> tuple:
+    """This run's id, and whether the same work is going on already (then that is said, and nothing starts)."""
+    going, own_id = _still_going(p, a, held)
+    if going:
+        return own_id, True
+    of = before or {}                        # with --after it is a run of that one's step
+    if (task := a.task or of.get("task")) and (step := a.step or of.get("step")):
+        from ..same_task import Going
+        try:                                 # under --bg a look only: the detached child holds it
+            held.enter_context(step_held(p, task, step, a.cwd or of.get("cwd"), own_id or os.environ.get("CCX_RUN_ID"),
+                                         again=a.again, look=a.bg))
+        except Going as e:
+            _being_done(p, a, e)
+            return own_id, True
+    return own_id, False
+
+
+def _look_at_brief(p, a, cfg, text: str, carried, folder: Path, branch) -> tuple[list, bool]:
+    """What is odd in the brief, and whether the run may start with it."""
+    from .. import briefcheck
+    pre = getattr(a, "preflight_files", None)
+    if pre is None:
+        pre = str((cfg.get("run") or {}).get("preflight_files", False)).strip().lower() in ("true", "on", "yes", "1")
+    # what the person wrote now: a file named in a conversation of before may well be gone
+    brief_warnings = briefcheck.check(carried["words"] if carried else text, apply_mode(_run_spec(a, text))["mode"],
+                                     folder, a.check, named_files=bool(pre),
+                                     path_exists=(lambda path: branch_has_path(folder, branch["base_sha"], path)) if branch else None)
+    # The foreground dispatcher already printed these; keep them in the detached child's record only.
+    if not os.environ.get("CCX_RUN_ID"):
+        briefcheck.emit(brief_warnings)
+    missing = [w for w in brief_warnings if w["code"] in ("missing_input", "missing_named_file")]
+    if missing and pre and not getattr(a, "strict_brief", False):
+        error = "named input file missing: " + "; ".join(
+            f"{w['path']} (named in {'--check' if w.get('source') == '--check' else 'the brief'})" for w in missing)
+        hint = "create or fix the path, or pass --no-preflight-files"
+        _bg_refused(p, a, _caller(a.caller), error, next_step=hint)
+        _out({"delegated": False, "error": error, "brief_warnings": brief_warnings, "hint": hint})
+        return brief_warnings, False
+    if brief_warnings and getattr(a, "strict_brief", False):
+        _bg_refused(p, a, _caller(a.caller), "strict brief check failed: " + "; ".join(
+            str(w.get("message") or w["code"]) for w in brief_warnings), next_step="put the brief right, or drop --strict-brief")
+        _out({"delegated": False, "error": "strict brief check failed", "brief_warnings": brief_warnings})
+        return brief_warnings, False
+    return brief_warnings, True
+
+
+def _better_by_hand(p, a, cfg, before, dry_run: bool) -> bool:
+    """`routing.small_self_run`: a task so small that the lead does it itself, which is then said."""
+    from ..small_tasks import enabled, run_advice
+    if enabled(cfg, "small_self_run") and not before and not picked_tier(cfg):      # a picked tier: run it, as before
+        text = _brief(a)
+        # Cache stdin too: the ordinary foreground/background path still needs the same brief.
+        a.brief, a.brief_file = [text], None
+        advice = run_advice(p, cfg, a, text, _caller(a.caller), _small_self)
+        if advice:
+            if dry_run:
+                _out({"dry_run": True, **advice})
+                return True
+            ledger.append_event(p, {"type": "small_self_run", **advice})
+            _bg_not_delegated(p, a, advice, _caller(a.caller))
+            _out(advice)
+            return True
+    return False
+
+
+def _named_and_agreed(p, a, cfg, role, spec: dict, caller: str, dry_run: bool) -> tuple:
+    """What the person named, and what the proposal says: a tier's yes for one run, or a plan of the tier's own."""
+    # what the person named on the command line: the rung reasons say so (#379); it changes no choice
+    given = {k: v for k, v in (("to", a.to if a.to != "auto" else None), ("model", a.model), ("effort", a.effort),
+                               ("tier", a.tier if a.tier != "auto" else None), ("provider", a.provider)) if v}
+    if role and hasattr(a, "_explicit"):          # a role's run defaults are not something the person named
+        given = {k: v for k, v in given.items() if f"--{k}" in a._explicit}
+    preauth, tier_self = None, False
+    if a.proposal:
+        from .. import proposals
+        try:
+            preauth = _preauth_for_run(p, cfg, a.proposal, spec)   # a tier the person picked, not a yes to it
+        except ValueError as e:
+            _bg_refused(p, a, caller, str(e))
+            raise
+        if preauth:
+            spec["tier_preauth"] = True          # the tier decided who does it: no random A/B self-run, no trial
+        else:
+            # a proposal the picked tier planned "self", or a small task's, was never offered: sending it out is the lead's own call
+            proposal = proposals.get(p, a.proposal)
+            if not proposal and not dry_run:
+                raise ValueError(f"no proposal {a.proposal!r} (`ccx propose` prints its id)")
+            tier_self = proposals.tier_decided(proposal or {})
+    return given, preauth, tier_self
+
+
+def _pick(p, a, cfg, role, spec: dict, caller: str, not_taken) -> tuple:
+    """Who does it (None: nobody, the lead itself) and why."""
+    try:
+        if role:
+            from ..plan import resolve_role
+            kw, route = resolve_role(spec, caller, p, cfg, resolve=resolve)
+            if not_taken:
+                route["role_notice"] = not_taken
+        else:
+            kw, route = resolve(spec, caller, p, cfg)
+    except ModelNotAllowed as e:          # #1059: nothing the list allows for the pick; under --bg a finished record too
+        _bg_refused(p, a, caller, str(e), next_step=NOT_LISTED_NEXT)
+        raise
+    except learn.SkillError as e:         # #1565: the installed skill is broken: the same
+        _bg_refused(p, a, caller, str(e), next_step=f"fix that script ({learn.RELINK}), then run it again")
+        raise
+    return kw, route
+
+
+def _yes_taken(p, a, cfg, proj, kw: dict, mode: dict, text: str, caller: str, person_proposal) -> bool:
+    """Use the yes that this run was given; False when it does not fit, which is then said."""
+    project = proj["name"] if proj else None
+    op = dispatch_op(a, Path(a.cwd or os.getcwd()), project=project, executor=kw["to"],
+                     mode=mode["mode"], brief=text)
+    if a.grant is not None and not a.bg:
+        try:
+            folders.before_a_yes(p, cfg, mode["mode"], a.no_copy, Path(a.cwd or os.getcwd()).resolve())
+        except diskroom.NotStarted as e:
+            with suppress(OSError):
+                _bg_refused(p, a, caller, str(e), next_step="see the error; the yes was not used")
+            raise
+    refusal = dispatch_grant(p, a, op, person_proposal)
+    if refusal:
+        _bg_refused(p, a, caller, refusal["why"], next_step="check the grant and command before retrying")
+        _out(refusal)
+        return False
+    return True
+
+
+def _not_sent(p, a, route: dict, caller: str, dry_run: bool) -> None:
+    _bg_not_delegated(p, a, route, caller)
+    ranked = route.get("quota_routing") or {}
+    hint = (f"建议自己做或等重置到 {quota.reset_text(ranked.get('resets_at'))}" if ranked.get("all_tight")
+            else INSIST if route.get("insist") else "add --force to delegate anyway")
+    _out({**({"dry_run": True} if dry_run else {}), "delegated": False, "advice": route.get("advice"),
+          "route": route, "hint": hint})
+    human_tail([f"Not delegated: {route.get('advice')}", "Cost: $0 (nothing ran)",
+                hint if ranked.get("all_tight") else f"Next: do it yourself, or {hint}"])
+
+
+def _say_route(a, route: dict, mode: dict) -> None:
+    if route.get("cheaper_self"):
+        print(f"ccx: {route['cheaper_self']}", file=sys.stderr, flush=True)
+    if route.get("auto_note"):                   # #1199: how to name an installed agent --to auto leaves out
+        print(f"ccx: {route['auto_note']}", file=sys.stderr, flush=True)
+    for line in _not_considered(route):
+        print(f"ccx: {line}", file=sys.stderr, flush=True)
+    if mode["mode"] == "write" and not a.check:  # stderr only: stdout (the JSON a lead reads) stays as it was
+        print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)
+
+
+def _level_stops(p, a, auto: dict, mode: dict, approved: bool, kw: dict, route: dict, proj, before, caller: str) -> bool:
+    """Whether the autonomy level stops this run, which is then said."""
+    from .. import autonomy
+    plan = {"to": kw["to"], "model": kw.get("model"), "effort": kw.get("effort"), "mode": mode["mode"],
+            **{k: route[k] for k in ("rung", "p", "expected_usd") if route.get(k) is not None},
+            **({"check": a.check} if a.check else {}), **({"budget_usd": a.budget} if a.budget else {}),
+            **({"project": proj["name"]} if proj else {}),
+            **({"second_folder": str(two)} if (two := canonical(a.also) if a.also else beside.second(before)) else {})}
+    stop = autonomy.gate(auto, mode["mode"], approved, plan)
+    if stop:
+        _bg_refused(p, a, caller, stop["why"], cwd=str(Path(a.cwd or os.getcwd())), to=kw["to"], next_step=stop["next"])
+        _out(stop)
+        return True
+    return False
+
+
+def _tier_yes_used(p, a, cfg, req: Request, caller: str, cwd: Path) -> None:
+    """The run of a proposal that the picked tier agreed to starts now: its one yes is used up."""
+    from .. import proposals
+    try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
+        check_listed(req, p, cfg)
+        check_left(req, p, cfg, spends_yes=True)
+    except (ValueError, OSError) as e:
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to,
+                     next_step=NOT_LISTED_NEXT if isinstance(e, ModelNotAllowed) else str(e))
+        raise
+    # the run of a proposal the picked tier pre-authorised starts now: only now is it used (once), and only now
+    # did it go out (actual_mode). Source "tier": not counted as a yes in proposals.stats. The claim is atomic:
+    # of two runs started together, only one gets it
+    if not proposals.claim(p, a.proposal):
+        err = (f"proposal {a.proposal} was pre-authorised for one run, which has already used it: run "
+               "`ccx propose` again for this task")
+        _bg_refused(p, a, caller, err)
+        raise ValueError(err)
+    proposals.answer(p, a.proposal, True, source="tier")
+
+
+def _go(p, a, req: Request, caller: str, cwd: Path, background_id) -> dict:
+    """Run it. What stops it before it starts is on record too, for whoever waits for a run under --bg."""
+    from ..delegate import SessionBusy
+    try:
+        rec = run(req, p)
+    except BranchUnavailable as e:
+        # run() consumes CCX_RUN_ID before it creates the worktree.
+        _bg_refused(p, a, caller, str(e), run_id=background_id, next_step="check the branch and retry")
+        raise
+    except DispatchStopped as e:
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=str(e))
+        raise
+    except SessionBusy as e:            # a busy --seat under --bg: a record, not a silent exit (as `ccx resume`)
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to,
+                    next_step="wait for the run or process named in the error, then run this task again")
+        raise
+    except jobcost.JobSpent as e:
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=jobcost.NEXT)
+        raise
+    except ModelNotAllowed as e:        # #1059: under --bg a finished record too, or `ccx show --wait` would wait it out
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
+        raise
+    except diskroom.NotStarted as e:
+        with suppress(OSError):         # the full disk may be this one
+            _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step="see the error; then run this task again")
+        raise
+    return rec
+
+
+def _say_what_came(p, a, cfg, rec: dict, *, role, route: dict, prev, before, proj, auto) -> None:
+    """The answer on stdout, and the lines for a person."""
+    from .. import roles
+    told = wholejob.whole(p, rec)
+    res = compact(told)
+    role_line = roles.receipt(route) if role else None
+    if role_line:
+        res = {"role": role, "role_receipt": role_line, **res}
+    if prev and not before:
+        res["continued_from"] = prev          # same sub-session: it remembers the earlier task(s)
+    res["route"] = _shown_route(route)
+    if proj:
+        res["project"] = {k: proj[k] for k in ("name", "path", "approval_rules") if proj.get(k)}
+    if auto:
+        res["autonomy"] = {k: auto[k] for k in ("level", "source")}
+        if auto["level"] == "L2" and rec["ok"] and res.get("worktree"):
+            if proj:                             # as `ccx autonomy merge` asks: the repository around it too
+                _, res["autonomy"]["merge"] = merge_asking(p, rec["run_id"], cfg, proj, a.autonomy)
+            else:
+                from .. import automerge
+                res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg, apply=auto["auto_merge"])
+    if route.get("b") is None:
+        # an explicit pick with no size: its verdict reaches the ledger but not routing (seven-cores A/B, PR #30)
+        res["route"]["learns"] = "no: give --minutes (or the rubric flags) so this run's verdict can teach routing"
+    res["recap"] = recap(told, res)             # last key: survives `| tail`
+    lead_out(res, {**cfg, "output": {**cfg.get("output", {}), "lead": "full"}} if role else cfg)
+    from ..plan import reasons_text
+    why_line = [f"Rung: {reasons_text(rec['rung_why'])}"] if rec.get("rung_why") else []
+    human_tail(([role_line] if role_line else []) + why_line + human_summary(told, res))
+
+
+def _detach(p, a, before, text, piped: bool, brief_warnings) -> int:
+    """Start it in the background and say so."""
+    return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
+                          base=_bg_base_preview(a), piped=text if piped else None,
+                          before=getattr(a, "done_before", None), shown=pictures.named(a))
+
+
 def _run_task(a, admission, held) -> int:
     from . import after, carry_on
     carry_on.check(a)
@@ -979,15 +1279,8 @@ def _run_task(a, admission, held) -> int:
         roles.apply_defaults(a, role_settings)
         if getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
             return 0
-    auto = None
     from .. import autonomy
-    if proj or a.autonomy:                       # a manager's dispatch: its autonomy level decides (K4)
-        auto = autonomy.level_for(proj, p, cfg, flag=a.autonomy)
-        if proj and not a.autonomy:              # a linked worktree listed by itself: its repository's level too
-            at = Path(proj["path"]).resolve()
-            auto = min([auto, *autonomy.set_around(p, at, at)], key=lambda x: autonomy.LEVELS.index(x["level"]))
-    elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
-        auto = autonomy.plain_l0(p, cfg, a.cwd or os.getcwd())
+    auto = _level(p, cfg, a, proj)
     typed = a.check
     if a.check and getattr(a, "from_branch", None) is None:
         a.check = _check_names_real_tests(a.check, Path(a.cwd or os.getcwd()))
@@ -999,7 +1292,6 @@ def _run_task(a, admission, held) -> int:
     dry_run = bool(getattr(a, "dry_run", False))
     if dry_run and a.bg:
         raise ValueError("--dry-run only shows the plan, in the foreground: drop --bg")
-    from .. import briefcheck
     from ..delegate import SessionBusy, refuse_if_busy
     if proj and not a.autonomy:                  # for a command that names another folder in its place: never more than L1
         a._level = lambda folder: "L0" if autonomy.plain_l0(p, cfg, folder) else min(auto["level"], "L1")
@@ -1022,17 +1314,7 @@ def _run_task(a, admission, held) -> int:
     branch = None
     background_id = os.environ.get("CCX_RUN_ID")
     if getattr(a, "from_branch", None) is not None and not a.also:           # _both refuses the two together
-        try:
-            pin = os.environ.pop("CCX_BG_BRANCH", None) if background_id else None
-            a._branch_preview = branch = branch_start(folder, a.from_branch, mode=apply_mode(_run_spec(a, text))["mode"],
-                                                      worktree=a.worktree, expected=json.loads(pin) if pin else None)
-            if a.check:
-                _check_names_real_tests(a.check, folder, branch=branch)  # keep the exact command
-            if not background_id and (left := left_behind(folder, branch["base_ref"])):
-                print(f"ccx: warning: {left}", file=sys.stderr, flush=True)
-        except ValueError as e:
-            _bg_refused(p, a, _caller(a.caller), str(e), next_step="check the branch and files, then retry")
-            raise
+        branch = _branch_of(p, a, folder, text, background_id)
         _self_check(p, cfg, a)  # no tool probes for an invalid branch
     # what the project's role files ask for and this run does not do: said here, before --bg detaches
     runs_with = {**vars(a), "check": typed, "mode": apply_mode(_run_spec(a, text))["mode"]} if role else {}
@@ -1042,69 +1324,19 @@ def _run_task(a, admission, held) -> int:
         auto = _both(p, a, cfg, auto, text)
     elif (its := beside.second(before)) and not dry_run and apply_mode(_run_spec(a, text))["mode"] == "write":
         auto = alongside.stricter(p, cfg, auto, its)         # the next part of a job that has two folders
-    named = getattr(a, "branch", None)
-    if (copy := a.worktree and apply_mode(_run_spec(a, text))["mode"] == "write") or named is not None:
-        try:                                     # the place and the branch, as the run itself would refuse them, before a yes is used up
-            if named is not None and (before or not copy):
-                raise ValueError(BRANCH_NEEDS)
-            place_preview(folder, named, getattr(a, "base", None), branch)
-            prepare.for_new(p, folder)
-        except (ValueError, diskroom.NotStarted) as e:
-            _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
-            raise
+    _place_ok(p, a, folder, branch, before, text)
     own_id = None
     if not dry_run:
-        going, own_id = _still_going(p, a, held)
-        if going:
+        own_id, on_it = _on_it(p, a, held, before)
+        if on_it:
             return 0
-        of = before or {}                        # with --after it is a run of that one's step
-        if (task := a.task or of.get("task")) and (step := a.step or of.get("step")):
-            from ..same_task import Going
-            try:                                 # under --bg a look only: the detached child holds it
-                held.enter_context(step_held(p, task, step, a.cwd or of.get("cwd"), own_id or os.environ.get("CCX_RUN_ID"),
-                                             again=a.again, look=a.bg))
-            except Going as e:
-                _being_done(p, a, e)
-                return 0
     if getattr(a, "base", None) and not os.environ.get("CCX_RUN_ID") and not (a.worktree and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write"):
         print("ccx: note: --base only applies to a write run with --worktree; ignored", file=sys.stderr, flush=True)
-    pre = getattr(a, "preflight_files", None)
-    if pre is None:
-        pre = str((cfg.get("run") or {}).get("preflight_files", False)).strip().lower() in ("true", "on", "yes", "1")
-    # what the person wrote now: a file named in a conversation of before may well be gone
-    brief_warnings = briefcheck.check(carried["words"] if carried else text, apply_mode(_run_spec(a, text))["mode"],
-                                     folder, a.check, named_files=bool(pre),
-                                     path_exists=(lambda path: branch_has_path(folder, branch["base_sha"], path)) if branch else None)
-    # The foreground dispatcher already printed these; keep them in the detached child's record only.
-    if not os.environ.get("CCX_RUN_ID"):
-        briefcheck.emit(brief_warnings)
-    missing = [w for w in brief_warnings if w["code"] in ("missing_input", "missing_named_file")]
-    if missing and pre and not getattr(a, "strict_brief", False):
-        error = "named input file missing: " + "; ".join(
-            f"{w['path']} (named in {'--check' if w.get('source') == '--check' else 'the brief'})" for w in missing)
-        hint = "create or fix the path, or pass --no-preflight-files"
-        _bg_refused(p, a, _caller(a.caller), error, next_step=hint)
-        _out({"delegated": False, "error": error, "brief_warnings": brief_warnings, "hint": hint})
+    brief_warnings, go = _look_at_brief(p, a, cfg, text, carried, folder, branch)
+    if not go:
         return 2
-    if brief_warnings and getattr(a, "strict_brief", False):
-        _bg_refused(p, a, _caller(a.caller), "strict brief check failed: " + "; ".join(
-            str(w.get("message") or w["code"]) for w in brief_warnings), next_step="put the brief right, or drop --strict-brief")
-        _out({"delegated": False, "error": "strict brief check failed", "brief_warnings": brief_warnings})
-        return 2
-    from ..small_tasks import enabled, run_advice
-    if enabled(cfg, "small_self_run") and not before and not picked_tier(cfg):      # a picked tier: run it, as before
-        text = _brief(a)
-        # Cache stdin too: the ordinary foreground/background path still needs the same brief.
-        a.brief, a.brief_file = [text], None
-        advice = run_advice(p, cfg, a, text, _caller(a.caller), _small_self)
-        if advice:
-            if dry_run:
-                _out({"dry_run": True, **advice})
-                return 0
-            ledger.append_event(p, {"type": "small_self_run", **advice})
-            _bg_not_delegated(p, a, advice, _caller(a.caller))
-            _out(advice)
-            return 0
+    if _better_by_hand(p, a, cfg, before, dry_run):
+        return 0
     if a.effort and not a.model and not a.provider and not role:
         print(EFFORT_ALONE_NOTE, file=sys.stderr, flush=True)
     if a.reviewer and role and a.review == "off" and "--review" not in getattr(a, "_explicit", ()):
@@ -1121,9 +1353,7 @@ def _run_task(a, admission, held) -> int:
         if not a.check and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write":
             print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)     # here, where the person sees it
         _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True, agreed=bool(admission))
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
-                              base=_bg_base_preview(a), piped=text if piped else None,
-                              before=getattr(a, "done_before", None), shown=pictures.named(a))
+        return _detach(p, a, before, text, piped, brief_warnings)
     text = _brief(a)
     user_task = _user_task(a, text)
     caller = _caller(a.caller)
@@ -1133,42 +1363,9 @@ def _run_task(a, admission, held) -> int:
                     pictures=spec["pictures"] or bool(pictures.rows_of(before)))
     if dry_run:
         spec["no_ab"] = True                     # a dry run opens no A/B self-run sample
-    # what the person named on the command line: the rung reasons say so (#379); it changes no choice
-    given = {k: v for k, v in (("to", a.to if a.to != "auto" else None), ("model", a.model), ("effort", a.effort),
-                               ("tier", a.tier if a.tier != "auto" else None), ("provider", a.provider)) if v}
-    if role and hasattr(a, "_explicit"):          # a role's run defaults are not something the person named
-        given = {k: v for k, v in given.items() if f"--{k}" in a._explicit}
-    preauth, tier_self = None, False
-    if a.proposal:
-        from .. import proposals
-        try:
-            preauth = _preauth_for_run(p, cfg, a.proposal, spec)   # a tier the person picked, not a yes to it
-        except ValueError as e:
-            _bg_refused(p, a, caller, str(e))
-            raise
-        if preauth:
-            spec["tier_preauth"] = True          # the tier decided who does it: no random A/B self-run, no trial
-        else:
-            # a proposal the picked tier planned "self", or a small task's, was never offered: sending it out is the lead's own call
-            proposal = proposals.get(p, a.proposal)
-            if not proposal and not dry_run:
-                raise ValueError(f"no proposal {a.proposal!r} (`ccx propose` prints its id)")
-            tier_self = proposals.tier_decided(proposal or {})
+    given, preauth, tier_self = _named_and_agreed(p, a, cfg, role, spec, caller, dry_run)
     mode = apply_mode(spec)                      # before routing: start-up cost depends on read/write
-    try:
-        if role:
-            from ..plan import resolve_role
-            kw, route = resolve_role(spec, caller, p, cfg, resolve=resolve)
-            if not_taken:
-                route["role_notice"] = not_taken
-        else:
-            kw, route = resolve(spec, caller, p, cfg)
-    except ModelNotAllowed as e:          # #1059: nothing the list allows for the pick; under --bg a finished record too
-        _bg_refused(p, a, caller, str(e), next_step=NOT_LISTED_NEXT)
-        raise
-    except learn.SkillError as e:         # #1565: the installed skill is broken: the same
-        _bg_refused(p, a, caller, str(e), next_step=f"fix that script ({learn.RELINK}), then run it again")
-        raise
+    kw, route = _pick(p, a, cfg, role, spec, caller, not_taken)
     route["mode"] = mode
     if carried:
         route["carried_on"] = {k: carried[k] for k in ("from", "session", "before", "tests", "began", "began_unsure") if carried[k]}
@@ -1199,20 +1396,7 @@ def _run_task(a, admission, held) -> int:
             check_left(first, p, cfg, spends_yes=not admission and bool(a.grant is not None or a.approved or person_proposal))
     approved = bool(admission or a.approved or person_proposal)
     if not admission and kw is not None and not dry_run and (a.grant is not None or (auto and approved)):
-        project = proj["name"] if proj else None
-        op = dispatch_op(a, Path(a.cwd or os.getcwd()), project=project, executor=kw["to"],
-                         mode=mode["mode"], brief=text)
-        if a.grant is not None and not a.bg:
-            try:
-                folders.before_a_yes(p, cfg, mode["mode"], a.no_copy, Path(a.cwd or os.getcwd()).resolve())
-            except diskroom.NotStarted as e:
-                with suppress(OSError):
-                    _bg_refused(p, a, caller, str(e), next_step="see the error; the yes was not used")
-                raise
-        refusal = dispatch_grant(p, a, op, person_proposal)
-        if refusal:
-            _bg_refused(p, a, caller, refusal["why"], next_step="check the grant and command before retrying")
-            _out(refusal)
+        if not _yes_taken(p, a, cfg, proj, kw, mode, text, caller, person_proposal):
             return 0
         approved = True
     if a.proposal and not dry_run:
@@ -1221,45 +1405,21 @@ def _run_task(a, admission, held) -> int:
             # answer (source "tier") is written only when the run really starts, below
             route["policy"] = preauth
         elif not a.bg:
+            from .. import proposals
             # the person said yes to an offer (H12, written here as before); a tier-planned "self" sent out anyway
             # is the lead's (source "lead": not a yes in proposals.stats)
             proposals.answer(p, a.proposal, True, source="lead" if tier_self else "person")
         route["proposal"] = a.proposal
     if kw is None:
-        _bg_not_delegated(p, a, route, caller)
-        ranked = route.get("quota_routing") or {}
-        hint = (f"建议自己做或等重置到 {quota.reset_text(ranked.get('resets_at'))}" if ranked.get("all_tight")
-                else INSIST if route.get("insist") else "add --force to delegate anyway")
-        _out({**({"dry_run": True} if dry_run else {}), "delegated": False, "advice": route.get("advice"),
-              "route": route, "hint": hint})
-        human_tail([f"Not delegated: {route.get('advice')}", "Cost: $0 (nothing ran)",
-                    hint if ranked.get("all_tight") else f"Next: do it yourself, or {hint}"])
+        _not_sent(p, a, route, caller, dry_run)
         return 0
-    if route.get("cheaper_self"):
-        print(f"ccx: {route['cheaper_self']}", file=sys.stderr, flush=True)
-    if route.get("auto_note"):                   # #1199: how to name an installed agent --to auto leaves out
-        print(f"ccx: {route['auto_note']}", file=sys.stderr, flush=True)
-    for line in _not_considered(route):
-        print(f"ccx: {line}", file=sys.stderr, flush=True)
-    if mode["mode"] == "write" and not a.check:  # stderr only: stdout (the JSON a lead reads) stays as it was
-        print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)
-    if auto and not dry_run:
-        plan = {"to": kw["to"], "model": kw.get("model"), "effort": kw.get("effort"), "mode": mode["mode"],
-                **{k: route[k] for k in ("rung", "p", "expected_usd") if route.get(k) is not None},
-                **({"check": a.check} if a.check else {}), **({"budget_usd": a.budget} if a.budget else {}),
-                **({"project": proj["name"]} if proj else {}),
-                **({"second_folder": str(two)} if (two := canonical(a.also) if a.also else beside.second(before)) else {})}
-        stop = autonomy.gate(auto, mode["mode"], approved, plan)
-        if stop:
-            _bg_refused(p, a, caller, stop["why"], cwd=str(Path(a.cwd or os.getcwd())), to=kw["to"], next_step=stop["next"])
-            _out(stop)
-            return 0
+    _say_route(a, route, mode)
+    if auto and not dry_run and _level_stops(p, a, auto, mode, approved, kw, route, proj, before, caller):
+        return 0
     if a.bg:
         _look_at_words(a)
         jobcost.look(p, before, {**caps(a, cfg), "caps_agreed": bool(admission)}, ask=True, after=True)
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
-                              base=_bg_base_preview(a), piped=text if piped else None,
-                              before=getattr(a, "done_before", None), shown=pictures.named(a))
+        return _detach(p, a, before, text, piped, brief_warnings)
     lead = lead_session_id(caller)
     cwd = Path(a.cwd or os.getcwd())
     if role and not a.brief_file:
@@ -1298,72 +1458,10 @@ def _run_task(a, admission, held) -> int:
         req.pictures = pictures.gathered(p, req, before)
         return _dry_run(p, hold_limits(p, req, before, cfg) if before else cfg if prev else carried_on(p, req, cfg)[1], req, route)
     if preauth:
-        try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
-            check_listed(req, p, cfg)
-            check_left(req, p, cfg, spends_yes=True)
-        except (ValueError, OSError) as e:
-            _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to,
-                         next_step=NOT_LISTED_NEXT if isinstance(e, ModelNotAllowed) else str(e))
-            raise
-        # the run of a proposal the picked tier pre-authorised starts now: only now is it used (once), and only now
-        # did it go out (actual_mode). Source "tier": not counted as a yes in proposals.stats. The claim is atomic:
-        # of two runs started together, only one gets it
-        if not proposals.claim(p, a.proposal):
-            err = (f"proposal {a.proposal} was pre-authorised for one run, which has already used it: run "
-                   "`ccx propose` again for this task")
-            _bg_refused(p, a, caller, err)
-            raise ValueError(err)
-        proposals.answer(p, a.proposal, True, source="tier")
+        _tier_yes_used(p, a, cfg, req, caller, cwd)
     req.run_id = own_id
-    try:
-        rec = run(req, p)
-    except BranchUnavailable as e:
-        # run() consumes CCX_RUN_ID before it creates the worktree.
-        _bg_refused(p, a, caller, str(e), run_id=background_id, next_step="check the branch and retry")
-        raise
-    except DispatchStopped as e:
-        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=str(e))
-        raise
-    except SessionBusy as e:            # a busy --seat under --bg: a record, not a silent exit (as `ccx resume`)
-        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to,
-                    next_step="wait for the run or process named in the error, then run this task again")
-        raise
-    except jobcost.JobSpent as e:
-        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=jobcost.NEXT)
-        raise
-    except ModelNotAllowed as e:        # #1059: under --bg a finished record too, or `ccx show --wait` would wait it out
-        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
-        raise
-    except diskroom.NotStarted as e:
-        with suppress(OSError):         # the full disk may be this one
-            _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step="see the error; then run this task again")
-        raise
-    told = wholejob.whole(p, rec)
-    res = compact(told)
-    role_line = roles.receipt(route) if role else None
-    if role_line:
-        res = {"role": role, "role_receipt": role_line, **res}
-    if prev and not before:
-        res["continued_from"] = prev          # same sub-session: it remembers the earlier task(s)
-    res["route"] = _shown_route(route)
-    if proj:
-        res["project"] = {k: proj[k] for k in ("name", "path", "approval_rules") if proj.get(k)}
-    if auto:
-        res["autonomy"] = {k: auto[k] for k in ("level", "source")}
-        if auto["level"] == "L2" and rec["ok"] and res.get("worktree"):
-            if proj:                             # as `ccx autonomy merge` asks: the repository around it too
-                _, res["autonomy"]["merge"] = merge_asking(p, rec["run_id"], cfg, proj, a.autonomy)
-            else:
-                from .. import automerge
-                res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg, apply=auto["auto_merge"])
-    if route.get("b") is None:
-        # an explicit pick with no size: its verdict reaches the ledger but not routing (seven-cores A/B, PR #30)
-        res["route"]["learns"] = "no: give --minutes (or the rubric flags) so this run's verdict can teach routing"
-    res["recap"] = recap(told, res)             # last key: survives `| tail`
-    lead_out(res, {**cfg, "output": {**cfg.get("output", {}), "lead": "full"}} if role else cfg)
-    from ..plan import reasons_text
-    why_line = [f"Rung: {reasons_text(rec['rung_why'])}"] if rec.get("rung_why") else []
-    human_tail(([role_line] if role_line else []) + why_line + human_summary(told, res))
+    rec = _go(p, a, req, caller, cwd, background_id)
+    _say_what_came(p, a, cfg, rec, role=role, route=route, prev=prev, before=before, proj=proj, auto=auto)
     return 0 if exit_ok(rec) else 2
 
 
@@ -3010,6 +3108,14 @@ def _no_copy_flag(ap) -> None:
 
 
 def register(sub) -> None:
+    for command in (
+            _roles_args, _run_args, _ask_args, _task_args, _send_args, _verify_args, _plan_args,
+            _resume_args, _namecheck_args, _stop_args, _batch_args, _route_and_propose_args,
+            _bench_args, _quota_args, _ab_args):
+        command(sub)
+
+
+def _roles_args(sub) -> None:
     from ..roles import role_name
     hlp = "experimental: show or change opt-in role assignments (project overrides global)"
     roles = sub.add_parser("roles", help=hlp, description=hlp)
@@ -3027,6 +3133,10 @@ def register(sub) -> None:
         cmd.add_argument("--cwd", default=argparse.SUPPRESS)
     for cmd in (set_, unset):
         cmd.add_argument("--project", action="store_true")
+
+
+def _run_args(sub) -> None:
+    from ..roles import role_name
     r = sub.add_parser("run", help="delegate one task to the other agent")
     # `ccx run -h`: the options most runs use first; the routing rubric and the coordinator / lead-side flags
     # under one "advanced" heading (help layout only: every option parses as before)
@@ -3166,6 +3276,9 @@ def register(sub) -> None:
     r.add_argument("--dry-run", action="store_true", help="show the rungs it would try, the first one and why "
                    "(vendor, model, effort); runs nothing")
     r.set_defaults(fn=cmd_run, job_caps=jobcost.caps_now)
+
+
+def _ask_args(sub) -> None:
     ak = sub.add_parser("ask", help="quick read-only second opinion from the other agent (low effort)")
     ak.add_argument("brief", nargs="*"); ak.add_argument("--brief-file")
     ak.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
@@ -3177,6 +3290,9 @@ def register(sub) -> None:
                     "agent's quota is used up, stop with an error instead of swapping the model or handing the ask "
                     "to the other vendor (default off: ccx may do either)")
     ak.set_defaults(fn=cmd_ask)
+
+
+def _task_args(sub) -> None:
     tk = sub.add_parser("task", help="long tasks: status, or resume an interrupted one (task-checkpoint)")
     tks = tk.add_subparsers(dest="task_cmd", required=True)
     tst = tks.add_parser("status"); tst.add_argument("task", nargs="?")
@@ -3186,6 +3302,9 @@ def register(sub) -> None:
     for x in (tst, trs):
         x.add_argument("--cwd")
     tk.set_defaults(fn=cmd_task)
+
+
+def _send_args(sub) -> None:
     se = sub.add_parser("send", help="send a message into one chosen Codex desktop/interactive session (usually: ccx say --to codex --now)",
                         epilog="See also `ccx say --to codex --now`: it also keeps the message on the project board, "
                         "pushes it wrapped as a board message (data to the receiver), is held to the board's "
@@ -3203,6 +3322,9 @@ def register(sub) -> None:
     se.add_argument("--wait", type=int, default=120, help="seconds to wait for the conversation to go idle (120)")
     se.add_argument("--force", action="store_true", help="send even while you are working in that conversation")
     se.set_defaults(fn=cmd_send)
+
+
+def _verify_args(sub) -> None:
     v = sub.add_parser("verify", help="record your verdict on a run (calibrates routing and splitting)")
     v.add_argument("run_id", nargs="?")
     v.add_argument("--grant", metavar="ID", help="one-use verified grant for verify RUN --ok 0|1")
@@ -3230,12 +3352,18 @@ def register(sub) -> None:
     vadv.add_argument("--b", type=float, help="with --builtin: the difficulty ccx route used")
     vadv.add_argument("--agent-id", help="with --builtin: the sub-agent's id, so its real cost is read and learned")
     v.set_defaults(fn=cmd_verify)
+
+
+def _plan_args(sub) -> None:
     pl = sub.add_parser("plan", help="task-split: size / check / template / record / show",
                         epilog="Everything from the first word on goes to task-split: `ccx plan size -h` (or check / "
                         "record) lists that command's options.")
     pl.add_argument("args", nargs=argparse.REMAINDER,
                     help="size / check / template / record / show, then its options")
     pl.set_defaults(fn=cmd_plan)
+
+
+def _resume_args(sub) -> None:
     rs = sub.add_parser("resume", help="follow up in the same sub-session (it keeps its context)")
     _no_copy_flag(rs)
     rs.add_argument("run_id", help="a run id, or a pipeline id (w-..., from `ccx way --preset`; experimental): go on "
@@ -3298,6 +3426,9 @@ def register(sub) -> None:
                     "stage stopped on a machine problem (kind env), or a snapshot the docs check needs is gone; "
                     "without --yes it lists them and runs nothing")
     rs.set_defaults(fn=cmd_resume, job_caps=jobcost.caps_now)
+
+
+def _namecheck_args(sub) -> None:
     nc = sub.add_parser("namecheck", help="static check for names no scope defines (NameError waiting to happen) "
                         "in changed Python functions; exit 1 on a hit")
     nc.add_argument("files", nargs="*", help="check these whole files instead of changed functions")
@@ -3306,6 +3437,9 @@ def register(sub) -> None:
                     "(default HEAD; untracked .py files count as new)")
     nc.add_argument("--json", action="store_true")
     nc.set_defaults(fn=cmd_namecheck)
+
+
+def _stop_args(sub) -> None:
     sp = sub.add_parser("stop", help="stop one delegation tree or pause all dispatch in this hub")
     target = sp.add_mutually_exclusive_group(required=True)
     target.add_argument("run_id", nargs="?", help="a run id, queue runner id (q-...), or pipeline id (w-..., "
@@ -3317,6 +3451,9 @@ def register(sub) -> None:
     sp.add_argument("--abandon", action="store_true", help="mark a run abandoned. Cancel a pending launch and end "
                     "a child whose PID is not yet recorded. Leave a registered agent running.")
     sp.set_defaults(fn=cmd_stop)
+
+
+def _batch_args(sub) -> None:
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
                        epilog="A write task's from_branch names a local or remote-tracking branch and implies worktree=true. "
                        "See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
@@ -3337,6 +3474,10 @@ def register(sub) -> None:
     b.add_argument("--approved", action="store_true", help="the person said yes to this plan (passes the stop of a folder at "
                    "autonomy level L0)")
     b.set_defaults(fn=cmd_batch)
+
+
+def _route_and_propose_args(sub) -> None:
+    from ..roles import role_name
     ro = sub.add_parser("route", help="which agent/model/effort for a task (rubric -> task-routing)",
                         epilog="See also `ccx propose`: the same estimate, but it needs --lead and the rubric or "
                         "--minutes, records an offer to delegate and prints that offer instead of the full route.")
@@ -3377,14 +3518,23 @@ def register(sub) -> None:
                     help="proposed -> agreed -> delegated -> judged, and the share of real runs with a verdict")
     padv.add_argument("--days", type=float, default=7.0, help="with --stats: the window in days")
     pr.set_defaults(fn=cmd_propose)
+
+
+def _bench_args(sub) -> None:
     bn = sub.add_parser("bench", help="public benchmark data for routing: refresh (weekly by itself) or show sources")
     bn.add_argument("what", choices=["sources", "refresh"], nargs="?", default="sources")
     bn.set_defaults(fn=cmd_bench)
+
+
+def _quota_args(sub) -> None:
     qu = sub.add_parser("quota", help="subscription quota by pace: projected use of each window at its reset")
     qu.add_argument("--probe", action="store_true", help="one tiny Claude request now, to read its windows")
     qu.add_argument("--refresh", action="store_true", help="refresh both subscriptions; probe only when needed")
     qu.add_argument("--backfill", action="store_true", help="read Claude windows from past run logs (once)")
     qu.set_defaults(fn=cmd_quota)
+
+
+def _ab_args(sub) -> None:
     ab = sub.add_parser("ab", help="close an A/B self-run sample")
     abs_ = ab.add_subparsers(dest="ab_cmd", required=True)
     abd = abs_.add_parser("done"); abd.add_argument("ab_id"); abd.add_argument("--ok", type=int, choices=[0, 1],
