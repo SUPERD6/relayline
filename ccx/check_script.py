@@ -379,18 +379,15 @@ def _again(check: dict, checks, cwd: Path, snap: dict, found: dict[str, bool], t
             return None, "there the command could not test anything", ran
         said = str(ran.get("tail") or "")
         return ran["passed"] and not (one_failed(said) and not one_failed(str(check.get("tail") or ""))), "", ran
-
-    def none_there(ran: dict) -> bool:                       # the code is that of `make`, where that runs them
-        return "no tests ran" in (said := str(ran.get("tail") or "")) and not one_failed(said)
     back = {n: True for n in found if n not in texts}
     old, why, ran = run("old-script", put_back=(base, back), texts=texts)
     fine = "it passes with them as they were too"
     if not old and ran and pytest is not None:               # new tests may need what the run added to the settings, a fixture: without them
         new, other, gone = _tests_since(top, base, snap, tree)
-        empty = dict.fromkeys(new, "")
+        empty = dict.fromkeys(new, "def test_nothing_here():\n    pass\n")           # not without any: pytest would stop what comes after it
         for name, files in [*([("no-new-tests", {})] if new and not gone else []), *([("old-tests", dict.fromkeys(other, True))] if other else [])]:
-            got, _, ran = run(f"old-script.{name}", put_back=(base, {**back, **files}), texts={**texts, **empty})
-            if got or none_there(ran):
+            got, *_ = run(f"old-script.{name}", put_back=(base, {**back, **files}), texts={**texts, **empty})
+            if got:
                 old, fine = True, "with them as they were, no test fails but those the run added or changed"
                 break
             old = old if got is None else False
