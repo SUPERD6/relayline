@@ -139,7 +139,7 @@ under a yes none of them runs beside a piece that only reads and has a check. A
 usage limit counts as no try, with a yes or without. Under a yes, a piece that names a tool whose plan is nearly used up (past `quota.avoid_above`,
 80% as shipped) and would then go on, or may go on, for money begins on another tool, as it would go on there after a limit in the middle; its receipt says who was passed over (`passed_over`).
 When nobody else can take it either, `ccx q ls` says which limit it waits for and until when. Under a yes, a piece that writes does not wait until the one before it is accepted, if that one was done in a copy of its own, its check passed
-and an AI of another vendor reviewed it and found nothing: it begins in a new copy that already holds that work (of several pieces, all of it joined), and
+and an AI of another vendor reviewed it and found nothing (or two wrote it and each found nothing in what the other wrote, [late review](late-review.md#in-a-list-you-said-yes-to)): it begins in a new copy that already holds that work (of several pieces, all of it joined), and
 `ccx q ls` writes `built on q1, lands after` in its line. `ccx q accept --all-ready` then takes them in order, in one go; a later one never without
 the one it was built on. So when you turn the earlier one down, what was built on it cannot be accepted either: it has to be done again, unless the earlier one is put right in its own copy (`ccx resume`) and accepted.
 Still waited for: a piece with no check, no review, or one by its own vendor only, with findings, "not verified", judged wrong, changed since, or one that changes the same place as

@@ -390,17 +390,17 @@ def why_no_more(record: dict) -> str | None:
     return "its list (`ccx q ls`) does not show the piece, so whether it was stopped is not known"
 
 
-def late_review(record: dict) -> None:
+def late_review(record: dict, each_other=None) -> None:
     """A piece that waited only for its review (ccx/latereview.py) is done once an independent one passed. One that two
-    companies reviewed for each other goes on waiting for the person."""
+    companies reviewed for each other goes on waiting for the person, unless `each_other` says that it counts in its list (nod.each_other)."""
     from .assessment import check_status, review_status
     said, check = review_status(record), check_status(record)
-    if (said != "passed" and (said, check) != ("part", "passed") or check in ("failed", "broken")
+    if (said not in ("passed", "mutual") and (said, check) != ("part", "passed") or check in ("failed", "broken")
             or (record.get("result") or {}).get("status") != "done"):
         return
     for root, item_id in _verdict_queues(record):
-        wq.update_of_run(root, item_id, record["run_id"],
-                         lambda it: {"status": "done"} if it.get("status") == "unverified" else None)
+        wq.update_of_run(root, item_id, record["run_id"], lambda it, root=root: {"status": "done"} if it.get("status") == "unverified" and (
+            said != "mutual" or each_other and each_other(wq.load(root), it, record)) else None)
         wq.settle(root)
 
 
@@ -412,13 +412,13 @@ def late_cost(record: dict, usd: float, unknown: bool = False) -> None:
             "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6), **({"cost_unknown": True} if unknown else {})})
 
 
-def late_fix(record: dict, fix: dict) -> None:
+def late_fix(record: dict, fix: dict, each_other=None) -> None:
     """`fix` put right what a late review found in the piece of `record`: from now it is what the piece is. Done when
     its own review passed, else it goes on waiting for that or for the person."""
     for root, item_id in _verdict_queues(record):
         now = {"run": fix["run_id"], "agent": fix.get("to"), "summary": str((fix.get("result") or {}).get("summary") or "")[:300]}
         wq.update_of_run(root, item_id, record["run_id"], lambda it: now if it.get("status") == "unverified" else None)
-    late_review(fix)
+    late_review(fix, each_other)
 
 
 def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:

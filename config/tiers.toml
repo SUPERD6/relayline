@@ -643,8 +643,9 @@ tests_effort = ""
 # Experimental, off. true: work that is due a review when nobody from another company can give one (out of quota) is
 # marked "not reviewed yet" and reviewed later by itself (see `ccx owed`), instead of by the company that wrote it.
 # When companies wrote it one after the other and there is no other one, each part is reviewed by one that did not write it: "reviewed by each other".
+# In a list you said yes to (`ccx q nod`) that counts as reviewed; elsewhere it waits for your word.
 # 实验性，默认关：该另请一家审、可别家都没额度时，标「还没审」，等额度回来自动补审，不拿写的那家自己审当审过。
-# 几家先后都写过、又没有别家时，每段由没写它的那家审，标「互审」。见 docs/late-review.zh.md。
+# 几家先后都写过、又没有别家时，每段由没写它的那家审，标「互审」；整张单子点过头（`ccx q nod`）的算审过，别处等你点头。见 docs/late-review.zh.md。
 late = false
 # Experimental, offline-only contract extraction in a source-free process. No model calls;
 # citations/hash and evidence labels only; does not change review/acceptance verdicts.

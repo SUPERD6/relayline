@@ -19,7 +19,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import decisions, handon, learn, queue as wq
-from .assessment import NO_ANSWER_HELPS, not_seen_to_run
+from .assessment import NO_ANSWER_HELPS, each_by_another, not_seen_to_run, unverified_write
 from .config import paths
 from .fence import block
 from .ledger import midnight
@@ -169,6 +169,14 @@ def standing(q: dict, left_alone=lambda: False) -> Nod | None:
     """The yes this queue goes by. It stays, also once all it covers is settled: what comes later waits for a new one, however
     the list came to its end, until the person takes the yes back."""
     return Nod(q, left_alone) if _record(q) else None
+
+
+def each_other(q: dict, it: dict, rec: dict) -> bool:
+    """Is this piece done though no company without a hand in it reviewed it: two wrote it, each reviewed what the other wrote (the
+    person agreed to that for what their yes covers, 2026-12-31), and its check passed? Not where each piece is accepted first (`--gate`)."""
+    nod = standing(q)
+    return bool(nod and not nod.gate and it["id"] in nod.covered and it.get("verdict") is not False
+                and each_by_another(rec) and not unverified_write(rec))
 
 
 def give(root: Path) -> dict:

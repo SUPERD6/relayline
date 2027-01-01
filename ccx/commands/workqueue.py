@@ -485,7 +485,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     the full JSON."""
     if not q["order"]:
         return "(queue empty)"
-    from ..accept import accepted_unmerged, already_in, not_reviewed
+    from ..accept import accepted_unmerged, already_in, by_each_other, not_reviewed
     p, now, lines = paths(), time.time(), []
     loose = set(accepted_unmerged(root, q))
     waits = wq.waiting(q, gate)
@@ -525,7 +525,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
                 row += f"; {there}"
         elif st == "unverified":
             lacks = check_not_counted(rec)
-            row += "".join(f" {x};" for x in (lacks, not_reviewed(p, it)) if x) + f" next: ccx q accept {i}"
+            row += "".join(f" {x};" for x in (lacks, not_reviewed(p, it) or by_each_other(p, it)) if x) + f" next: ccx q accept {i}"
         elif st == "todo" and i in on_rejected:
             row += f" blocked: {','.join(on_rejected[i])} judged wrong (see its line)"
         elif it.get("newer_run") and (it.get("verdict") is True or gate):
@@ -538,7 +538,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif unm and it.get("verdict") is None and i not in loose:
             # one order, the same as ccx ui: your verdict on the run first, then the merge (#1219)
             counts = wq.run_that_counts(it)
-            row += f" {unseen};" if (unseen := not_reviewed(p, it)) else ""
+            row += f" {unseen};" if (unseen := not_reviewed(p, it) or by_each_other(p, it)) else ""
             if counts and assess(rec if counts == it["run"] else _run_record(p, counts))["decision"] != "accepted":
                 row += f" next: read its changes, ccx verify {counts} --ok 1, then ccx q accept {i}"
             else:
@@ -549,7 +549,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" its worktree is gone: ccx q accept {i} says how to go on"
         elif unm:
             row += f" next: ccx q accept {i}"
-        elif st == "done" and it.get("verdict") is None and (unseen := not_reviewed(p, it)):       # it worked in the project folder
+        elif st == "done" and it.get("verdict") is None and (unseen := not_reviewed(p, it) or by_each_other(p, it)):       # it worked in the project folder
             row += f" {unseen}"
         elif st == "needs_write" and it.get("run"):
             if on := rec and that_wrote(it, {rid: _run_record(p, rid) or r for rid, r in jobcost.runs(p, rec)[0].items()}):
@@ -2618,6 +2618,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last, root)
                     status, why = _settle(whole := wholejob.Earlier(p)(last), stopped)
+                    if status == "unverified" and nod.each_other(q, it, whole):              # reviewed while nobody had written it down
+                        status = "done"
                     fixed = _fixed(p, last)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
