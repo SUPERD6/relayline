@@ -98,8 +98,8 @@ class Adapter:
     install_how: tuple = ()           # how a person installs it, word for word from its maker's page: (command on Linux
                                       # and macOS, command in Windows PowerShell, that page). ccx shows it and never
                                       # runs it; () = ccx knows no command
-    lead_env: tuple = ()              # variables it sets for the commands it runs: ccx then takes it as the lead
-                                      # (checked from the end of agents.NAMES); () = never recognised as the lead
+    lead_env: tuple = ()              # variables it sets for the commands it runs: ccx then takes it as who typed
+                                      # them, also one that cannot lead (checked from the end of agents.NAMES); () = never
     session_env: tuple = ()           # the variable(s) holding its current conversation id; () = none read
     rated_as: str = ""                # the agent name its models are rated under in the price table (the routing priors'
                                       # rungs) when that is not `name` (#885: dsh's are under the DeepSeek provider's);

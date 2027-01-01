@@ -38,8 +38,12 @@ PROVIDER_KEYS = ("DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "ZAI_API_KEY", "DASHSCO
 NATIVE_OWN = {"claude": CLAUDE_LOGIN + SHARED_LOGIN + CLAUDE_ROUTE, "codex": OPENAI_LOGIN + OPENAI_ROUTE,
               "dsh": ("DEEPSEEK_API_KEY",), "gemini": GEMINI_LOGIN}
 
-# the lead's Claude Code inbox (ccx/wake.py): never handed to any child, switch or not
-INBOX = ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN")
+# the way into the lead's open conversation: Claude Code's inbox (ccx/wake.py), and the address and token Antigravity gives
+# its own commands (1.6.7). Never handed to an AI that ccx starts, switch or not
+INBOX = ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN")
+# Antigravity's word that it runs a command is looked at before Claude Code's or Codex's (lead.lead_identity): what ccx starts
+# from there is somebody else, so it does not get it
+FROM_AGY = ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID")
 
 # Frozen: what a provider run lost before #907, still what it loses with [security] env_scrub = false. Do not add
 # names here; add them to the groups above.

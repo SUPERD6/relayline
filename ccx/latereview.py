@@ -112,10 +112,10 @@ def kick(p: Paths) -> bool:
         if no_hub(p) or not owed.on(load_config(p)) or agent_around(p):
             return False
         _looked(p).touch()
-        from .childenv import INBOX
+        from .childenv import FROM_AGY, INBOX
         from .config import ccx_argv
         env = without_launcher_vars(os.environ)
-        for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_PARENT_RUN", "CCX_RUN_ID", "CCX_LEAD", *INBOX):
+        for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_PARENT_RUN", "CCX_RUN_ID", "CCX_LEAD", *FROM_AGY, *INBOX):
             env.pop(key, None)
         with open(p.state / owed.FOLDER / "last.log", "w", encoding="utf-8") as log:
             subprocess.run([sys.executable, "-I", "-S", "-c", ON_ITS_OWN, *ccx_argv(), "owed", "--due"], stdin=subprocess.DEVNULL,
