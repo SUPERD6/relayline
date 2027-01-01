@@ -201,6 +201,19 @@ class TestTheReview(OnlyReviewLeft):
         self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews())), ("done", 1, 3))
         self.assertEqual(self.runs()[0]["review"]["usd_unknown"], 2)          # what the two that were cut off cost is not known
 
+    def test_nothing_is_begun_once_the_money_of_the_list_is_spent(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        other = self.j("q", "--cwd", str(self.repo), "add", "two", "--brief", "x")["id"]
+        wq.update(self.repo, other, status="done", cost_usd=5.0)
+        self.j("q", "--cwd", str(self.repo), "budget", "5")
+        self.resume()
+        rec = self.runs()[0]
+        self.assertEqual((self.wrote(), len(self.reviews()), rec["state"], rec["review"]["verdict"]), (1, 1, "finished", "not-run"))
+        self.assertIn("the budget of its list is used up", rec["review"]["error"])
+        self.assertEqual((self.it()["status"], self.it()["run"]), ("done", rec["run_id"]))
+
     def test_the_files_changed_since(self):
         for name, text in (("two.py", TWO + "# mine\n"), ("mine.txt", "x")):
             with self.subTest(name):
