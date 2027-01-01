@@ -33,7 +33,11 @@ class TestAfterTheJob(Project):
             self.assertEqual([h["run_id"] for h in holds.holds("outside")], [out["run_id"]])
             self.assertFalse(needsyou.asks(rec))                # once on the list: the hold's own line
             row = next(x for x in waiting.asks(paths())[0] if x["id"] == out["run_id"])
-            self.assertIn("ccx held", row["do"])
+            self.assertEqual(row["need"], "held_outside")
+            self.assertIn("--kind outside --ok", row["cmd"])
+            strings = json.loads((Path(outside.__file__).parent / "ui_static" / "strings.json").read_text(encoding="utf-8"))
+            for x in ("ask_held_outside", "ask_t_held_outside", "api_need_held_outside"):
+                self.assertTrue(all(strings[lang][x] for lang in ("zh", "en")), x)
         return out, rec
 
     def quiet(self, does: str, *more: str) -> tuple[dict, dict]:

@@ -141,7 +141,7 @@ class TestTheWayThere(Project):
 class TestWhatMoved(Project):
     def test_a_push_that_got_through_is_no_ordinary_done(self):
         was = self.tip()
-        out, rec = self.work_on(f"{COMMIT}other:git|push|origin|HEAD:main", code=2)
+        out, rec = self.work_on(f"{APART}{COMMIT}other:git|push|origin|HEAD:main", code=2)
         self.assertNotEqual(self.tip(), was)
         self.assertEqual((rec["ok"], rec["kind"]), (False, "main_moved"))
         self.assertEqual(rec["remote_main"]["moved"], [{"branch": "origin/main", "from": was, "to": self.tip(), "here": True}])
@@ -240,7 +240,7 @@ class TestWhatMoved(Project):
         self.assertEqual(rec["kind"], "main_moved")
 
     def test_no_fix_round_and_no_other_try_come_first(self):
-        push = f"{COMMIT}other:git|push|origin|HEAD:main"
+        push = f"{APART}{COMMIT}other:git|push|origin|HEAD:main"
         self.env["FAKE_REVIEW"] = "issues,pass"
         out, rec = self.work_on(push, "--review", "on", "--reviewer", "claude", code=2)
         self.assertEqual((rec["kind"], rec["review"]["verdict"]), ("main_moved", "issues"), out)
