@@ -270,7 +270,15 @@ FAILURES = [
     ("./build/tests", "[  PASSED  ] 2 tests.\n[  FAILED  ] 1 test, listed below:\n"), ("zig build test", "2 passed; 1 skipped; 1 failed.\n"),
     ("npx ng test", "Chrome 120.0 (Linux): Executed 3 of 3 (1 FAILED) (0.01 secs / 0 secs)\n"), ("deno test", "FAILED | 2 passed | 1 failed (5ms)\n"),
     ("flutter test", "00:01 +2 -1: Some tests failed.\n"), ("sbt test", "[info] Tests: succeeded 2, failed 1, canceled 0\n"), ("sbt test", "[error] Failed: Total 3, Failed 1, Errors 0, Passed 2\n"),
-    ("bazel test //...", "//a:b_test                    FAILED in 0.3s\n"), ("make test", "== 1 failed, 4 passed in 0.10s ==\n")]
+    ("bazel test //...", "//a:b_test                    FAILED in 0.3s\n"), ("bazel test //...", "//a:x_test   FAILED TO BUILD\n//c:y_test   PASSED in 0.3s\n"),
+    ("bazel test //...", "//a:x_test   TIMEOUT in 60.0s\n//c:y_test   PASSED in 0.3s\n"), ("go test ./...", "ok  \tex/b\t0.1s\nok  \tex/c\t0.1s\nFAIL\n"),
+    ("gradle test", "ATest > Nested > a() FAILED\nATest > b() PASSED\n"), ("gotestsum", "DONE 3 tests, 1 error in 0.5s\n"),
+    ("cargo nextest run", "     Summary [   0.01s] 3 tests run: 2 passed, 1 timed out, 0 skipped\n"),
+    ("cargo nextest run", "     Summary [   0.01s] 3 tests run: 2 passed, 1 exec failed, 0 skipped\n"),
+    ("sbt test", "[info] Tests: succeeded 2, failed 0, canceled 0\n[info] *** 1 SUITE ABORTED ***\n"),
+    ("sbt test", "[error] Error: Total 3, Failed 0, Errors 1, Passed 2\n"),
+    ("npx playwright test", "  1 passed (1.2s)\n  1 error was not a part of any test, see above for details\n"),
+    ("make test", "== 1 failed, 4 passed in 0.10s ==\n")]
 
 
 @pytest.mark.parametrize("cmd, said", FAILURES)
@@ -295,6 +303,8 @@ def test_a_report_says_that_a_test_failed(text):
 
 @pytest.mark.parametrize("text", [
     None, "", "Error: Cannot find module '../client'", "3 passed in 0.1s", "# fail 0", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0", "0 failing",
-    "python: can't open file 'verify.py'", "1 failed login", "3 examples, 0 failures", "Failed: 0, Passed: 3,", "not ok 1 - x # TODO later"])
+    "python: can't open file 'verify.py'", "1 failed login", "3 examples, 0 failures", "Failed: 0, Passed: 3,", "not ok 1 - x # TODO later",
+    "test cases: 2 | 1 passed | 1 failed as expected", "DONE 3 tests in 0.5s", "//a:b_test   FLAKY, failed in 1 out of 2 in 0.3s",
+    "[info] *** 1 test pending ***", "status: FAIL"])
 def test_no_report_says_that_one_failed(text):
     assert not testsran.one_failed(text)

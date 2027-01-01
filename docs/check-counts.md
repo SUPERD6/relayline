@@ -25,6 +25,8 @@ Two things stay as they were. An automatic merge still wants a check that counts
 
 - Look at the work. When it is right, `ccx verify <run> --ok 1` says so, and it goes on like any accepted work. Or an
   independent review that passed the whole change is enough.
+- When the check that `ccx q accept` runs after the merge reports a failed test, and the check of the run itself did not, nobody
+  has seen that failure yet: an earlier review or naming the piece is not enough. Look, then `ccx verify <run> --ok 1`.
 - A piece of a queue that is `unverified`, on a branch: `ccx q accept <id>` alone is enough, as naming it says that you looked. This
   holds without `--check`; a check that you give there has to count, and so has the check of a piece that was done before, and
   of all that `--all-ready` lands.
@@ -51,3 +53,4 @@ Two things stay as they were. An automatic merge still wants a check that counts
   when the first try failed. `! pytest ...`, which passes because a test fails, is left alone; the same thing said another way
   (`pytest ...; test $? -eq 1`) is not recognised.
 - A failed test is seen in the reports of the runners that ccx knows. With `| tail -1` and the like, the line that says so may be cut off.
+  So it may with `pytest -qq --continue-on-collection-errors`, for a file that could not be read.

@@ -211,25 +211,25 @@ _FAILED = re.compile(_BY + r"(?P<said>" + "|".join((
     r"FAILED \([a-z ]+=\d",                                                                      # unittest
     r" *Tests:? +(?:\d+ [a-z]+(?:, | \| ))*[1-9]\d* failed\b", r" *[1-9]\d* failing$",           # jest, vitest; mocha
     r" *Test (?:Suites|Files):? +(?:\d+ [a-z]+(?:, | \| ))*[1-9]\d* failed\b", r" *Errors +[1-9]\d* errors?$",  # a file that did not load
-    r" *--- FAIL: ", r"test result: FAILED\.", r"not ok \d+\b(?![^\n]*# *(?i:skip|todo))",         # go, cargo, TAP
+    r" *--- FAIL: ", r"(?<![^\n])FAIL$", r"test result: FAILED\.", r"not ok \d+\b(?![^\n]*# *(?i:skip|todo))",         # go (its last line too), cargo, TAP
     r"(?:#|\u2139) fail +[1-9]", r"(?:\d+ (?:examples?|specs?|(?:doc)?tests?|propert(?:y|ies)), )+[1-9]\d* failures?\b",   # node; rspec, jasmine, bats, mix
     r"\d+ examples?, \d+ failures?,[^\n]* [1-9]\d* errors? occurred",                            # rspec
     r"(?:\[ERROR\] +)?Tests run: \d+, Failures: (?:[1-9]|0, Errors: [1-9])", r"[1-9]\d* tests? completed, [1-9]\d* failed\b",   # maven, gradle
-    r"[^\n>]+ > [^\n>]+ FAILED$",                                                                # gradle, when told to say so
+    r"[^\n>]+(?: > [^\n>]+)+ FAILED$",                                                                # gradle, when told to say so
     r"(?:Failed! +- )?Failed: +[1-9]\d*, Passed: ", r" +Failed: [1-9]\d*$", r"\[  FAILED  \] [1-9]",             # dotnet, googletest
-    r" +[1-9]\d* failed$", r" *[1-9]\d* tests? failed$", r" *[1-9]\d* fail$", r"FAILED \| \d+ passed",    # playwright, ava, bun, deno
-    r"FAIL\t\S+", r"DONE \d+ tests?,[^\n]* [1-9]\d* failures?\b", r'\{[^\n]*"Action":"fail"',       # go (a package), gotestsum, go test -json
-    r" *Summary \[[^\n]*\] +\d+(?:/\d+)? tests? run: [^\n]*\b[1-9]\d* failed\b",                # cargo nextest
+    r" +[1-9]\d* failed$", r" *[1-9]\d* errors? (?:was|were) not a part of any test", r" *[1-9]\d* tests? failed$", r" *[1-9]\d* fail$", r"FAILED \| \d+ passed",    # playwright, ava, bun, deno
+    r"FAIL\t\S+", r"DONE \d+ tests?,[^\n]* [1-9]\d* (?:failure|error)s?\b", r'\{[^\n]*"Action":"fail"',       # go (a package), gotestsum, go test -json
+    r" *Summary \[[^\n]*\] +\d+(?:/\d+)? tests? run: [^\n]*\b[1-9]\d* (?:(?:exec )?failed|timed out)\b",                # cargo nextest
     r"\d+ (?:runs|tests), \d+ assertions, (?:[1-9]|\d+ failures, [1-9])",                       # ruby
     r"Tests: \d+, Assertions: \d+, (?:Errors|Failures): [1-9]",                                 # phpunit
     r"\d+% tests passed, [1-9]\d* tests failed", r"Result: FAIL$",                              # ctest, prove
     r"\t? *Executed \d+ tests?, with (?:\d+ tests? skipped and )?[1-9]\d* failures?\b", r"[^\w\n]*Test run with \d+ tests? [^\n]*\bfailed\b",   # swift
     r"\d\d:\d\d \+\d+(?: ~\d+)? -[1-9]\d*: ",                                                   # dart, flutter
-    r"\[info\] Tests: succeeded \d+, failed [1-9]", r"\[error\] Failed: Total \d+, ",             # sbt
-    r"[^\n]*\bExecuted \d+ of \d+ \([1-9]\d* FAILED\)", r"//\S+ +FAILED in ",                     # karma, bazel
+    r"\[info\] Tests: succeeded \d+, failed [1-9]", r"\[error\] (?:Failed|Error): Total \d+, ", r"\[\w+\] \*\*\* [1-9]\d* \w+ (?:FAILED|ABORTED) \*\*\*",            # sbt
+    r"[^\n]*\bExecuted \d+ of \d+ \([1-9]\d* FAILED\)", r"//\S+ +(?:FAILED (?:in|TO BUILD)|TIMEOUT in)\b",                     # karma, bazel
     r"[1-9]\d* failures, \d+ errors\.", r"0 failures, [1-9]\d* errors\.",                          # lein
     r"(?P<some>\d+) of (?!(?P=some) )\d+ test suites? \(", r"\d+ passed; \d+ skipped; [1-9]\d* failed\.",         # cabal, zig
-    r"(?:\[doctest\] )?test cases: +\d+ \|(?: +\d+ passed \|)? +[1-9]\d* failed",                 # doctest, Catch2
+    r"(?:\[doctest\] )?test cases: +\d+ \|(?: +\d+ passed \|)? +[1-9]\d* failed\b(?! as expected)",  # doctest, Catch2
 )) + ")", re.M)
 
 def one_failed(text: object) -> bool:
