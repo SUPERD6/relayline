@@ -51,16 +51,16 @@ def _at_work(p: Paths) -> Iterator[str]:
 
 def _conversations() -> Iterator[str]:
     """Before the hub: `ccx archive --restore` needs its record."""
-    at, live, there = archive.shelf(), claude_home() / "projects", archive.shelved()
+    at, live, there, old = archive.shelf(), claude_home() / "projects", archive.shelved(), archive.kept_originals()
     if there is None:
         yield f"{at}: conversations of jobs Claude Code did, which ccx moved out of its list; not all of it can be looked at now"
     elif n := sum(x.suffix == ".jsonl" for x in there):
         yield (f"{at}: {n} conversation{'' if n == 1 else 's'} of jobs Claude Code did, which ccx moved out of its list. To have one back, `ccx archive "
                f"--restore` with the name of its job, before you delete the hub or the program; later, move its file by hand into the folder "
                f"of the same name in {live} (make that folder if it is gone). Delete {at} if you want none of them")
-    elif there:
-        yield f"{at}: no conversations any more, but something else: {_all(set(there))}. Look at it, then delete that folder"
-    if old := archive.kept_originals():
+    elif more := set(there) - set(old):
+        yield f"{at}: no conversations any more, but something else: {_all(more)}. Look at it, then delete that folder"
+    if old:
         yield (f"conversations from which ccx made a copy when it moved them; they may say more than the copy if something was still writing in them. "
                f"Look, then delete them: {_all(set(old))}")
 

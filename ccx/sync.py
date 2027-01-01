@@ -1182,9 +1182,11 @@ def uninstall(p: Paths, apply: bool, before: tuple[dict[Path, bytes], list[Path]
     if at.is_dir() and not is_link_or_reparse(at) and archive.shelved() == []:
 
         def drop():
-            with contextlib.suppress(OSError):               # one is in use, or has something in it again: it stays
+            with contextlib.suppress(OSError):               # one is in use, or has something in it again
                 for x, *_ in os.walk(at, topdown=False):
                     os.rmdir(x)
+            if at.exists():
+                plan.warnings.append(f"{at} could not all be removed (is it in use?): look in it, then delete it yourself")
         plan.do(f"remove {at}: nothing is in it, ccx had put conversations there", drop)
     if waitlist.left(p):
         plan.do("remove the Windows alarm for work that goes on by itself", lambda: waitlist.clear(p))

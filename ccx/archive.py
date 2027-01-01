@@ -341,9 +341,9 @@ def shelved() -> list[Path] | None:
 
 
 def kept_originals() -> list[Path]:
-    """What `_retain_transcript` put beside a conversation."""
+    """What `_retain_transcript` put beside a conversation (eight digits are a date, so a person's)."""
     return sorted(f for top in (shelf(), claude_home() / "projects") for f in top.glob("*/*.jsonl.*.bak")
-                  if re.search(r"\.jsonl\.[a-z0-9_]{8}\.bak\Z", f.name))
+                  if re.search(r"\.jsonl\.(?![0-9]{8}\.)[a-z0-9_]{8}\.bak\Z", f.name))
 
 
 def _left_archived(sid: str) -> list[Path]:

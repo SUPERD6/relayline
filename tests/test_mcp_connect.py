@@ -136,7 +136,8 @@ def test_two_projects_do_not_touch_each_other(home):
 
 def test_uninstall_takes_the_connections_out_too(home):
     home.ccx("mcp", "add", "--apply")
-    assert home.ccx("uninstall").count("remove the MCP server") == 3 and len(home.codex()) == 2
+    out = home.ccx("uninstall")
+    assert out.count("remove the MCP server") == 3 and len(home.codex()) == 2 and "goes with it" not in out
     home.ccx("uninstall", "--apply")
     assert list(home.codex()) == ["mine"] and not any(mc.ours(home.p, a) for a in mc.clients())
     assert "nothing to remove" in home.ccx("uninstall")
@@ -160,7 +161,7 @@ def test_uninstall_names_what_was_changed_by_hand(home, edit):
         entry["args"] += [option, value]
     f.write_text(json.dumps(data), encoding="utf-8")
     out = home.ccx("uninstall")
-    assert ("goes with it" in out) is (edit != "none") and (edit == "none" or f"goes with it: {edit.removesuffix(' --jobs')}" in out), out
+    assert ("goes with it" in out) is (edit != "none") and (edit == "none" or f"goes with it: {edit if option != 'something' else 'something in it that is not as ccx noted it, unless an older ccx wrote it'}\n" in out), out
 
 
 def test_status_tells_a_broken_connection(home):

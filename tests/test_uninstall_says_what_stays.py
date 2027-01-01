@@ -186,14 +186,17 @@ def test_conversations_ccx_put_aside_are_named(machine, capsys):
     assert out.index(str(at.parent)) < out.index("the record of ")                             # its way back needs the hub
     (at / "a.jsonl").unlink()
     kept.unlink()
-    (kept.parent / "mine.jsonl.old.bak").write_text("", encoding="utf-8")
+    for when in ("old", "20261231"):
+        (kept.parent / f"mine.jsonl.{when}.bak").write_text("", encoding="utf-8")
     assert cli.main(["uninstall"]) == 0
     out = capsys.readouterr().out
     assert at.is_dir() and f"remove {at.parent}: " in out and "onversations of jobs" not in out and "mine.jsonl" not in out
     (at / "x").write_text("", encoding="utf-8")
     assert cli.main(["uninstall", "--apply"]) == 0
     assert str(at / "x") in said(machine, "no conversations any more") and f"remove {at.parent}: " not in capsys.readouterr().out
-    (at / "x").unlink()
+    (at / "x").rename(at / "a.jsonl.x1_abcde.bak")
+    assert "may say more" in said(machine, "a.jsonl.x1_abcde.bak")
+    (at / "a.jsonl.x1_abcde.bak").unlink()
     assert cli.main(["uninstall", "--apply"]) == 0
     assert not at.parent.exists() and "conversations of jobs" not in capsys.readouterr().out
 
@@ -217,6 +220,7 @@ def test_what_ccx_keeps_beside_the_deepseek_app_is_named(machine, monkeypatch):
         assert archive.dsh_mark(app, True)[0]
         assert said(machine, name).startswith(f"{f.with_name(name)}: ")
     now = f.read_bytes()
+    monkeypatch.setenv("CCX_DSH_DESKTOP", "closed")
     assert cli.main(["uninstall", "--apply"]) == 0
     assert f.read_bytes() == now
 

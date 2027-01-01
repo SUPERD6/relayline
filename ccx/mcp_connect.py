@@ -317,7 +317,7 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
                        "every conversation there sees it, in any folder; it works on this project only") + ")", write)
             with contextlib.suppress(ValueError):                # not to be read just now: not noted, an old copy of it stays
                 new = _find(p, agent, room) if apply and not o.tasks and not o.rules_ok else None
-                if new and all(want.get(k, v if k == "type" else {}) == v for k, v in new.raw.items()):       # as the tool wrote it down
+                if new and not _off(new.raw) and all(want.get(k) == v or k not in want and (k == "type" or not v) for k, v in new.raw.items()):     # as the tool wrote it down
                     synced.note_parts(p, ["mcp", new.raw])
             plan.levels.add(o.jobs)
             plan.wrote.add(agent)
