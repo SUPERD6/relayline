@@ -155,7 +155,8 @@ def _vendor(who: str | None) -> str:
         return "codex"
     if c in ("dsh", "", "user", "unknown"):
         return vendor_of(c)
-    return "claude"
+    from .agents import NAMES, get
+    return c if c in NAMES and not get(c).can_lead else "claude"        # its own: no hook of another tool's shows it
 
 
 def _pending(p, run_id: str, lead: str | None, session: str | None, cwd: str | None, line: str) -> None:
