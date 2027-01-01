@@ -95,10 +95,21 @@ def money_gone(q: dict, it: dict) -> tuple[str, float, float] | None:
     return None
 
 
-def _so_far(record: dict) -> float:
-    """What a run and those before it in its chain cost, with their reviews."""
-    chain = (record.get("cost_chain") or {}).get("ae_usd")
-    return float(own_usd(record) if chain is None else chain)
+def _so_far(p, record: dict) -> float:
+    """What a run cost and, when it is the fix of what a review found, those before it, with their reviews. The sum of such a chain
+    (delegate.link_fix) is on its record once it is through."""
+    at, usd, seen = record, 0.0, set()
+    while at and at.get("run_id") not in seen:
+        seen.add(at.get("run_id"))
+        if (chain := (at.get("cost_chain") or {}).get("ae_usd")) is not None:
+            return usd + float(chain)
+        usd += float(own_usd(at))
+        up = went_on_from(at) if at.get("review_round") else None
+        at = ledger.look_record(p.runs / up / "run.json")[0] if is_run_id(up) else None
+    return usd
+
+
+LIST_STOPPED = "its list was stopped (`ccx stop`)"
 
 
 def why_no_more(record: dict, lost: bool = True) -> str | None:
@@ -109,9 +120,9 @@ def why_no_more(record: dict, lost: bool = True) -> str | None:
     for _, q, it in pieces_of(p, record, lambda root: asked.extend(asked_to_stop(p, root))):
         found = True
         if asked or q["meta"].get("stopped"):
-            return "its list was stopped (`ccx stop`)"
+            return LIST_STOPPED
         if it["status"] == "doing" and it.get("live") in (record.get("run_id"), record.get("queue_dispatch_id")):
-            it = {**it, "cost_usd": float(it.get("cost_usd") or 0) + _so_far(record)}            # not in the list before its `ccx q run` is through
+            it = {**it, "cost_usd": float(it.get("cost_usd") or 0) + _so_far(p, record)}            # not in the list before its `ccx q run` is through
             q = {**q, "items": {**q["items"], it["id"]: it}}
         if gone := money_gone(q, it):
             return f"the budget of its {gone[0]} is used up"

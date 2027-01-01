@@ -2661,20 +2661,24 @@ def _what_was_missing(a, p, root: Path, it: dict, runs: list[dict], cfg: dict) -
             delegate.count_reviews(p, last["run_id"])
         if not last.get("cut_off_after"):
             return False
-        rid, stop, said = last["run_id"], getattr(a, "stop_request", None), False
+        rid, stop, said, until = last["run_id"], getattr(a, "stop_request", None), False, None
         # somebody else may be at it, and then at the fix of what it found
         while (waits := owed.waits(p, ledger.load_run(p, rid))) or owed.being_made(p, rid):
             theirs = owed.being_made(p, rid)
             if stop and stop.exists():
-                if waits and theirs:                       # told to end, and what it cost is written down
+                if waits and theirs:                       # asked to begin nothing further; a review it is in the middle of is its own
                     owed.ask_to_stop(p, rid)
+                    if time.monotonic() > (until := until or time.monotonic() + 10):
+                        break
                     time.sleep(0.2)
                     continue
                 latereview.leave(p, rid, "`ccx stop` was asked for", stopped=True)
                 break
+            if waits and not theirs and dispatch_mark(p).exists():
+                break                                      # `ccx stop --all`: it stays owed, `ccx owed --run` makes it once the list goes on
             if waits and not theirs and (gone := piececost.why_no_more(ledger.load_run(p, rid), lost=False)):
-                if not owed.on(cfg):
-                    latereview.leave(p, rid, gone)
+                if (ended := gone == piececost.LIST_STOPPED) or not owed.on(cfg):
+                    latereview.leave(p, rid, gone, stopped=ended)
                 break
             try:
                 out = latereview.pay_all(p, cfg, only=rid, queue_run=getattr(a, "queue_run", None))
@@ -2684,6 +2688,8 @@ def _what_was_missing(a, p, root: Path, it: dict, runs: list[dict], cfg: dict) -
                 said = True
                 time.sleep(1)
                 continue
+            if any(r.get("held") for r in out) and not (stop and stop.exists()):
+                break                                      # the same, and it came just now
             if (stopped := any(r.get("stopped") for r in out) or bool(stop and stop.exists())) or not owed.on(cfg):
                 latereview.leave(p, rid, stopped=stopped)
             break

@@ -203,7 +203,7 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e), "stopped": True}
     except DispatchStopped as e:                          # `ccx stop --all`, until it is lifted: no failure of the review
         _still_owed(p, rid, str(e), [], _together(cost))
-        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
+        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e), "held": True}
     except Exception as e:  # noqa: BLE001 — one that cannot be made leaves the debt, and the others their turn
         here = isinstance(e, NotHere)                     # a disk that only the copy of this work fills is its own trouble
         why = _why(e, named=not here)
@@ -843,7 +843,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict, queue_run: str | None = Non
     from .piececost import why_no_more
     from .request import Request
     from .review import fix_rereview
-    from .stop import DispatchStopped
+    from .stop import DispatchStopped, HubUnknown
     from .workspace import run_snapshot, write_end_tree
     rid, release, halted = rec["run_id"], None, False
 
@@ -880,7 +880,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict, queue_run: str | None = Non
                 owed.drop(p, rid)
                 return f"fixed in run {fix['run_id']}" if _ended(fix) else f"run {fix['run_id']} did not fix it"
             except Exception as e:  # noqa: BLE001 — nothing started, or it broke off: the problems go to the person
-                why, halted = _why(e, named=False) or type(e).__name__, isinstance(e, DispatchStopped)
+                why, halted = _why(e, named=False) or type(e).__name__, isinstance(e, DispatchStopped) and not isinstance(e, HubUnknown)
     finally:
         if release:
             release()

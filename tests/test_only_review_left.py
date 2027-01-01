@@ -9,7 +9,7 @@ import sys
 import time
 from unittest import mock
 
-from ccx import delegate, endkept, latereview, ledger, oslock, owed, snapshots
+from ccx import delegate, endkept, latereview, ledger, metering, oslock, owed, piececost, snapshots
 from ccx import queue as wq
 from ccx.commands import workqueue
 from ccx.config import load_config
@@ -242,6 +242,46 @@ class TestTheReview(OnlyReviewLeft):
         self.assertGreater(rec["review"]["usd"], 1e-5)
         self.assertEqual((self.wrote(), len(self.reviews()), rec["review"]["verdict"], rec["fix_round_not_started"]),
                          (1, 2, "issues", "the budget of its list is used up"))
+
+    def test_the_review_of_a_fix_is_not_begun_once_both_rounds_have_spent_the_rest(self):
+        self.steps("codex", WRITES, {"files": {"two.py": TWO + "# better\n"}}, WRITES)
+        self.piece()
+        self.says("claude", "issues", "hang")
+        self.killed_when(lambda: len(self.reviews()) == 2 and len(self.runs()) == 2 and self.kept().get("checked"))
+        self.ccx("stats")
+        both = sum(metering.own_usd(r) for r in self.runs())
+        self.assertNotIn("cost_chain", self.runs()[1])
+        other = self.j("q", "--cwd", str(self.repo), "add", "two", "--brief", "x")["id"]
+        wq.update(self.repo, other, status="done", cost_usd=5 - both + 1e-6)
+        self.j("q", "--cwd", str(self.repo), "budget", "5")
+        self.resume()
+        self.assertEqual((self.wrote(), len(self.reviews())), (2, 2))
+        self.assertIn("the budget of its list is used up", self.runs()[1]["review"]["error"])
+
+    def test_while_ccx_begins_nothing_the_review_stays_owed(self):
+        """`ccx stop --all`: also without `[review] late`, where a review that nobody can give is given up."""
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        self.ccx("stats")                                                   # closed before: what runs is stopped by it, not this
+        self.ccx("stop", "--all")
+        self.resume()
+        rec = self.runs()[0]
+        self.assertEqual((self.it()["status"], owed.is_owed(rec), self.wrote(), len(self.reviews())), ("unverified", True, 1, 1), rec["review"])
+        self.j("stop", "--lift", "--yes")
+        self.assertIn("its list was stopped", self.j("owed", "--run", rec["run_id"])["reviewed"][0]["why"])
+        self.resume()                                                       # the list goes on
+        self.assertEqual(self.j("owed", "--run", rec["run_id"])["reviewed"][0]["review"], "pass")
+        self.assertEqual(self.wrote(), 1)
+
+    def test_a_list_that_was_stopped_keeps_its_piece_stopped(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        self.ccx("stats")
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(piececost, "why_no_more", lambda *a, **k: piececost.LIST_STOPPED):
+            workqueue._what_was_missing(mock.Mock(stop_request=None), self.p, self.repo, self.it(), self.runs(), load_config(self.p))
+        self.assertEqual((self.runs()[0]["kind"], len(self.reviews())), ("user_stopped", 1))
 
     def the_list(self):
         return max((self.p.state / "queue-runs").glob("q-*.json"), key=lambda f: f.stat().st_mtime).stem
