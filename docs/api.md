@@ -974,7 +974,7 @@ The check ccx ran itself. Words may be added.
 | `not_yet` | there is one and it has not run yet |
 | `passed` | passed |
 | `self_checked` | passed, on tests the AI wrote itself |
-| `unconfirmed` | it ended well, but it ran no test or nothing shows that one ran: somebody looks before it counts |
+| `unconfirmed` | it ended well, but it ran no test, nothing shows that one ran, or its report says that one failed: somebody looks before it counts |
 | `weak` | passed, but it proves little |
 | `failed` | failed |
 | `broken` | the command tested nothing |

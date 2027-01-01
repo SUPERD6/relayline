@@ -295,7 +295,7 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
         said = {True: "passed", False: "failed"}.get(check.get("passed"), "no result")
         tail = "\n" + "\n".join("| " + x for x in check["tail"].splitlines()) if check.get("tail") else ""
         said += (", but it ran no test" if check.get("none_ran") else
-                 ", but nothing shows that it ran a test" if check.get("unconfirmed") else "")
+                 ", but nothing shows that its tests passed" if check.get("unconfirmed") else "")
         parts.append(("check", f"Last check ({said}{', before the latest edits' if check.get('stale') else ''}): {check.get('cmd')}" + tail))
         if check.get("errors"):
             parts.append(("check errors", "Lines earlier in its output that look like errors:\n"
