@@ -40,7 +40,7 @@ def second(rec: object) -> str | None:
 def record(rec: dict) -> dict:
     """The run as it is told of its second folder: who, when and how it ended are the same, where and what are that folder's."""
     also = rec[KEY]
-    out = {k: v for k, v in rec.items() if k not in (KEY, "files_by_git", "worktree", *ITS_OWN)}
+    out = {k: v for k, v in rec.items() if k not in (KEY, "files_by_git", "changed_not_said", "worktree", *ITS_OWN)}
     return {**out, "cwd": also["cwd"], "resumed_from": also.get("goes_on_from"), **{k: also[k] for k in ITS_OWN if k in also}}
 
 

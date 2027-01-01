@@ -101,7 +101,8 @@ def _line(row):
         return f"{label} · CI {row['facts']['ci']} · review {_short(row['facts']['review'] or 'none')}"
     blocked = ", ".join(map(str, row.get("blocked_by") or []))
     return (f"{label} · worker {_short(row.get('worker') or 'unknown', 32)}"
-            f" · blocked by {_short(blocked or 'unknown')} · next: {_short(row.get('next') or 'unknown')}")
+            f" · blocked by {_short(blocked or 'unknown')} · next: {_short(row.get('next') or 'unknown')}"
+            + (f" · why: {_short(row['why'])}" if row.get("why") else ""))
 
 
 def _changes(items, old, session_keys):

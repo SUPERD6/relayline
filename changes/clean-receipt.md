@@ -7,4 +7,4 @@
   delivery done, check missing, review missing, decision pending, version unknown" on each. `--json` keeps every fact.
 - Changed: a receipt no longer carries `route.learns`, which was about routing and not about the run. The one-line receipt also
   leaves out `git_pending` when nothing is pending, and `requested_agent` and `requested_model` when they are who did it, as
-  the whole one did already. `output.lead full` and `ccx show --full` are as before.
+  the whole one did already. `output.lead full` is as before.

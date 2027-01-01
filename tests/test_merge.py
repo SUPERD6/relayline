@@ -347,6 +347,7 @@ class TestBatchMerge(AdapterEnv):
         run_id = out["results"][0]["run_id"]
         self.assertEqual(out["results"][0]["files_changed"], [])        # fake reports a.py: outside both pieces
         self.assertEqual(out["merged"][0]["unattributed"], ["a.py"])
+        self.assertEqual([r.get("changed_not_said") for r in out["results"]], [["a.txt"], ["b.txt"]])        # each piece its own
         dry = json.loads(self.ccx("undo", run_id, "--piece", "p0").stdout)
         self.assertEqual((dry["restore"], dry["piece"]), (["a.txt"], "p0"))
         done = json.loads(self.ccx("undo", run_id, "--piece", "p0", "--apply").stdout)

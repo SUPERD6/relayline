@@ -1,5 +1,6 @@
 """Which changed files a receipt adds to the ones the agent named (#1860), and which it says the agent left out; the runs
 themselves: test_carry_on.py, test_leadview.py."""
+import json
 import os
 import subprocess
 
@@ -7,7 +8,9 @@ import pytest
 
 from ccx import leadview, receipt
 from ccx.config import Paths
-from ccx.timeouts import FILES, before_takeover, left_unsaid, not_said
+from ccx.timeouts import FILES, before_takeover, not_said
+from ccx.unsaid import left_unsaid
+from ccx.workspace import undo_snapshot
 
 
 @pytest.fixture()
@@ -117,6 +120,39 @@ def test_a_name_that_was_used_does_not_stand_for_another_file(snap, tmp_path):
     (tmp_path / "sub" / "b.py").write_text("new\n", encoding="utf-8")
     rec = {"result": {"files_changed": ["b.py", "./b.py", "sub/__init__.py"]}, "attempts": TWO[:1], "cwd": snap["repo"]}
     assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["sub/b.py"]
+
+
+def test_a_file_that_is_here_and_did_not_change_stands_for_no_other(snap, tmp_path):
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "b.py").write_text("same\n", encoding="utf-8")
+    snap["untracked"].append("other/b.py")
+    rec = {"result": {"files_changed": ["other/b.py", "sub/__init__.py"]}, "attempts": TWO[:1], "cwd": snap["repo"]}
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["b.py"]
+
+
+def test_a_renamed_file_is_told_by_its_new_name(tmp_path):
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)  # noqa: E731
+    git("init", "-q")
+    for name in ("old.py", "gone.py"):
+        (tmp_path / name).write_text("".join(f"{name} line {n}\n" for n in range(20)), encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "x")
+    snap = undo_snapshot(tmp_path)
+    (tmp_path / "old.py").rename(tmp_path / "new.py")
+    (tmp_path / "gone.py").unlink()
+    rec = {"result": {"files_changed": ["new.py"]}, "attempts": TWO[:1], "cwd": str(tmp_path)}
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py"]
+    assert left_unsaid(Paths(tmp_path / "hub"), {**rec, "result": {"files_changed": []}}, snap) == ["gone.py", "new.py", "old.py"]
+
+
+def test_an_earlier_list_counts_only_where_its_changes_do(snap, tmp_path_factory):
+    p = Paths(tmp_path_factory.mktemp("hub"))
+    first = "20270101-000000-aaaaaa"
+    (p.runs / first).mkdir(parents=True)
+    (p.runs / first / "run.json").write_text(json.dumps({"run_id": first, "result": {"files_changed": ["b.py"]}}), encoding="utf-8")
+    rec = {"result": {"files_changed": ["sub/__init__.py"]}, "attempts": TWO[:1], "cwd": snap["repo"], "resumed_from": first}
+    assert left_unsaid(p, rec, {**snap, "chain_from": first}) == []
+    assert left_unsaid(p, rec, snap) == ["b.py"]                    # the lead committed in between: counted from this run's start
 
 
 def test_the_recap_names_five_of_them():

@@ -472,7 +472,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             x["state"] = "not_run"
     changed = list(base.get("files_changed") or [])
     declared = set().union(*[_files(t) for t in tasks]) if tasks else set()
-    unattributed = [f for f in changed if declared and not _under(_norm(f), declared)]
+    unsaid = list(base.get("changed_not_said") or [])
+    unattributed = [f for f in [*changed, *unsaid] if declared and not _under(_norm(f), declared)]
     rows = []
     for x in pieces:                       # run.json keeps the verdicts, not the checks' output
         row = {k: v for k, v in x.items() if k != "check"}
@@ -541,6 +542,11 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         files = _piece_files(t, changed, [x for x in tasks if x is not t])
         out.update(label=x["id"], ok=x["ok"], piece_state=x["state"], merged_run=rec["run_id"], merged_with=ids,
                    files_changed=files if files is not None else changed, status=x["state"])
+        if files is not None and unsaid:         # each piece names its own
+            out.pop("changed_not_said_more", None)
+            out["changed_not_said"] = _piece_files(t, unsaid, [x for x in tasks if x is not t])
+            if not out["changed_not_said"]:
+                del out["changed_not_said"]
         if files is None:
             out["files_note"] = "this piece declared no paths: these are the whole merged run's files"
         out.pop("check", None)

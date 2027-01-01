@@ -1557,7 +1557,8 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
         out["unverified"] = last_build["not_tested"]
     changed = [s for s in out["stages"] if s.get("files_changed")]
     out["changes"] = ({"where": out["cwd"], "by_runs": {s["run_id"]: s["files_changed"] for s in changed}}
-                      if changed else {"where": out["cwd"], "by_runs": {}, "note": "no stage changed a file"})
+                      if changed else {"where": out["cwd"], "by_runs": {}, "note": "no stage said it changed a file: see `changed_not_said`"
+                            if any(s.get("changed_not_said") for s in out["stages"]) else "no stage changed a file"})
     undo, unread = _undo_order(p, out)
     out.pop("undo", None)
     out.pop("undo_unclear", None)

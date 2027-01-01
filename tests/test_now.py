@@ -58,10 +58,11 @@ INSIDE = ("execution ", "delivery ", "missing", "decision ", "version unknown", 
     ("running", "running", {"execution": "running"}, []), ("queued", "queued", {"execution": "unknown", "delivery": "unknown"}, []),
     ("stuck", "blocked", {"delivery": "blocked"}, []), ("waiting", "asks", {"delivery": "blocked"}, ["says it is blocked"]),
     ("stuck", "rework", {"check": "failed"}, ["check failed"]), ("stuck", "stopped", {"execution": "stopped"}, []),
-    ("stuck", "stuck", {"execution": "stopped", "check": "unknown"}, ["execution stopped, its check did not finish"]),
+    ("stuck", "stuck", {"execution": "stopped", "check": "unknown"}, ["was stopped, its check did not finish"]),
     ("delivered", "unverified", {}, ["no check, no review"]), ("delivered", "review", {"check": "passed"}, ["check passed, no review"]),
     ("delivered", "review", {"check": "weak", "review": "issues"}, ["check passed, but proves little, review found problems"]),
-    ("delivered", "review", {}, []), ("delivered", "review", {"check": "passed", "review": "new word", "decision": "accepted"},
+    ("delivered", "unverified", {"review": "passed"}, ["no check, review passed"]), ("delivered", "unverified", {"review": "skipped"}, ["no check, no review"]),
+    ("delivered", "review", {"check": "passed", "review": "skipped"}, ["check passed, no review"]), ("delivered", "review", {"check": "passed", "review": "new word", "decision": "accepted"},
                                       ["check passed, review new word, accepted"])])
 def test_the_line_says_what_a_person_can_use(group, status, facts, said):
     usual = {"version": 1, "execution": "finished", "delivery": "done", "check": "missing", "review": "missing", "decision": "pending"}
@@ -88,6 +89,39 @@ def test_what_did_not_get_done_says_why(project):
     assert lines["fell"].endswith("why: exit 7") and rows["fell"]["next"] == "exit 7"        # said once; a program still reads `next`
     assert "why" not in rows["fine"] and "all of it" not in text
     assert rows["no-file"]["facts"]["check"] == "missing" and rows["no-file"]["facts"]["revision"] == "unknown"
+
+
+def _row(source="queue", status="blocked"):
+    return {"source": source, "status": status}
+
+
+def test_a_run_without_a_record_yet_has_nothing_to_say():
+    """`ccx run --bg` a moment ago: its row has the facts of no record (workbench)."""
+    for status, group in (("queued", "queued"), ("stale", "stuck")):
+        assert card._evidence({"group": group, "status": status, "facts": assessment.assess(None)}) == []
+    assert card._why(_row("run", "stale"), {}, {}) == "it ended before it wrote anything down"
+    assert not card._why(_row(), {}, {})
+
+
+@pytest.mark.parametrize("item, rec, why", [
+    ({"why": "partial"}, {"kind": "ok", "result": {"status": "partial", "summary": "half is moved"}}, "half is moved"),
+    ({"why": "stopped", "cap_hit": {"said": "its cap is used up"}}, {"kind": "max_usd"}, "its cap is used up"),
+    ({"why": "stopped"}, {"kind": "stopped"}, "it was stopped"), ({"why": "its folder is gone"}, {"error": "exit 7"}, "its folder is gone"),
+    ({}, {"kind": "no_changes", "result": {"status": "done", "summary": "all done"}}, "it says it is done, but changed nothing"),
+    ({}, {"kind": "no_answer", "result": {"status": "done"}}, "it gave no answer"),
+    ({}, {"kind": "ok", "namecheck": {"hits": [{"name": "x"}]}, "result": {"status": "done"}}, "it uses names that are defined nowhere"),
+    ({"why": ["odd"]}, {"kind": ["odd"]}, "['odd']")])
+def test_the_reason_is_a_sentence_and_not_a_word_of_the_queue(item, rec, why):
+    assert card._why(_row(), item, rec) == why
+
+
+def test_a_queue_piece_done_in_part_says_what_its_agent_said(project):
+    p = paths()
+    it = queue.add(project, "Move the config", "Move it")
+    _run(p, project, "half", label=f"q:{it['id']}", result={"status": "partial", "summary": "heron.cfg is missing, half is moved"})
+    queue.update(project, it["id"], status="blocked", why="partial", run="half")
+    line = next(x for x in now(project, "--all", "--offline").splitlines() if "Move the config" in x)
+    assert line.endswith("· partial · codex · why: heron.cfg is missing, half is moved")
 
 
 def test_card_groups_evidence_and_no_writes(project, tmp_path):

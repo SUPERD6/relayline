@@ -66,8 +66,6 @@ def pruned(res: dict) -> dict:
         out.pop("requested_model", None)
     if out.get("actual_first_rung") and out.get("actual_first_rung") == out.get("planned_first_rung"):
         del out["actual_first_rung"], out["planned_first_rung"]
-    if isinstance(route := out.get("route"), dict) and "learns" in route:       # says nothing of this run: `output.lead full`
-        out["route"] = {k: v for k, v in route.items() if k != "learns"}
     pending = out.get("git_pending")
     if isinstance(pending, dict):
         stage = pending.get("auto_stage")

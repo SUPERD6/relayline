@@ -1986,7 +1986,8 @@ def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict 
         ds = None
     if ds:
         record["diffstat"] = ds
-        from .timeouts import FILES, left_unsaid, not_said
+        from .timeouts import FILES, not_said
+        from .unsaid import left_unsaid
         if ds != "no changes" and (more := not_said(record, snap, prev)):
             record["files_by_git"] = {"files": more[:FILES], "more": len(more) - FILES if len(more) > FILES else 0}
         elif ds != "no changes" and (more := left_unsaid(p, record, snap)):
