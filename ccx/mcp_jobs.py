@@ -21,7 +21,7 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 
-from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, remotemain, runners
+from . import check_reach, checkerrors, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, remotemain, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .wholejob import mode_of_job, whole
@@ -1571,7 +1571,7 @@ class Jobs:
             text = f"command: {check.get('cmd')}\nexit: {check.get('exit')}\npassed: {check.get('passed')}\n" if check else ""
             text += f"unconfirmed: {why}\n" if (why := not_seen_to_run(check)) else ""
             text += "tested the change: %s, %s\n" % reached if (reached := check_reach.of(check)) else ""
-            text += check.get("tail") or ""
+            text += checkerrors.said({**check, "retry_tail": None}, PART)[1] if check.get("tail") else ""
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""

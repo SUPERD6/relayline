@@ -37,7 +37,7 @@ import os
 import re
 from pathlib import Path
 
-from . import check_reach, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
+from . import check_reach, checkerrors, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
 from .assessment import NOT_TESTED, assess, misses_the_change
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
@@ -375,9 +375,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 lines.append(f"- [{x['id']}] you reported it as {x['state']}; its check `{told.get(x['id']) or x['check_cmd']}` "
                              "passed, but shows nothing about it")
             elif x.get("check"):
-                tail = str(x["check"].get("retry_tail", x["check"].get("tail")) or "")[-TAIL_CHARS:]
+                what, tail = checkerrors.said(x["check"], TAIL_CHARS)
                 lines.append(f"- [{x['id']}] `{told.get(x['id']) or x['check_cmd']}` failed (exit "
-                             f"{x['check'].get('exit')}):\n```\n{tail}\n```")
+                             f"{x['check'].get('exit')}). {what}:\n```\n{tail}\n```")
             elif x["state"] == "unconfirmed":
                 lines.append(f"- [{x['id']}] your summary had no line for it: do it if it is not done, then report it")
             else:

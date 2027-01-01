@@ -108,7 +108,7 @@ def test_focused_retry_reads_the_setting():
 
 def test_check_retry_prompt_names_same_or_stronger_model():
     from ccx.prompts import CHECK_RETRY, CHECK_RETRY_SAME
-    text = CHECK_RETRY.format(run_id="r1", cmd="pytest -q", exit=1, tail="E assert 1 == 2", model_line=CHECK_RETRY_SAME)
+    text = CHECK_RETRY.format(run_id="r1", cmd="pytest -q", exit=1, what="The end of its output", tail="E assert 1 == 2", model_line=CHECK_RETRY_SAME)
     assert "pytest -q" in text and "E assert 1 == 2" in text and "Same model as before" in text
     json.dumps(text)
 

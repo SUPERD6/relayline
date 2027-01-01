@@ -669,7 +669,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
 5. **Recover from problems.**
    - Codex reports `blocked`: ccx continues **in the same Codex session** one rung up (high), with no re-briefing.
    - Codex says done but ccx's own `--check` fails: it climbs a rung too (in the same session when the agent stays
-     the same). With `ccx config set defaults.focused_retry true` that attempt is handed the failing command and the
+     the same), told the lines of the output that look like errors, when its end does not show them, and its last 400 characters
+     ([why](research/2027-01-01-check-errors.md)). With `ccx config set defaults.focused_retry true` that attempt is handed the failing command and the
      last ~2000 characters of its output and told to fix only that (default off until a measured round backs it).
      Exception (#827): if the check's first word is a program that is not on PATH, the check could not run, which says
      nothing about the work: the result is `check_broken` ("check program not found: <name>"), with no climb; see

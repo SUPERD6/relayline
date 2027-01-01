@@ -32,7 +32,7 @@ import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, alongside, beside, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
+from . import agents, allowlist, alongside, beside, check_programs, check_shell, checkerrors, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
 from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, pictures, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
                recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob, worktree_files)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
@@ -3596,12 +3596,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if chk.get("reason"):           # "namecheck": mode fail stood in for the command, which did not run
                     record["attempts"][-1]["check_reason"] = chk["reason"]
                 _write_record(run_dir, record)
-                retry_tail = chk.get("retry_tail", chk["tail"])
+                what, output = checkerrors.said(chk, CHECK_TAIL_CHARS if focused else 400)
                 # #856: the retry shows the check in the spelling the first prompt used (shown_check is req.check unless a
                 # Claude write run on Windows was shown the slash form); Codex and a check that is not req.check keep theirs
                 shown = (shown_check if chk["cmd"] == req.check and (cli == "claude" or shown_check != req.check)
                          else chk["cmd"])
-                summary = f"you said done, but `{shown}` failed (exit {chk['exit']}):\n{retry_tail[-400:]}"
+                summary = f"you said done, but `{shown}` failed (exit {chk['exit']}). {what}:\n{output}"
                 nxt = plan[i + 1]
                 if insensitive_retry and only_baseline(chk):
                     summary = dispatch.sensitivity_prompt(chk)
@@ -3613,15 +3613,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     # [defaults] focused_retry: the same session, told what failed (~2000 characters of the check's
                     # output) and to fix only that; the ladder itself is unchanged (still the next rung)
                     same = (nxt["model"], nxt["effort"]) == (spec["model"], spec["effort"])
-                    prompt = CHECK_RETRY.format(run_id=run_id, cmd=shown, exit=chk["exit"],
-                                                tail=str(retry_tail or "")[-CHECK_TAIL_CHARS:],
+                    prompt = CHECK_RETRY.format(run_id=run_id, cmd=shown, exit=chk["exit"], what=what,
+                                                tail=output,
                                                 model_line=CHECK_RETRY_SAME if same else CHECK_RETRY_STRONGER)
                     record["attempts"][-1]["retry"] = "focused"
                     _write_record(run_dir, record)
                 elif nxt["agent"] == to and session:
                     prompt = ESCALATE.format(run_id=run_id, status="check_failed", summary=summary)
                 else:
-                    prompt, session = anew(oc) + ("\n" + retry_tail if chk.get("new_failures") else ""), None
+                    prompt, session = anew(oc) + ("\n" + chk["retry_tail"] if chk.get("new_failures") else ""), None
                 prompt += still_asked(oc.result)
                 dispatch_phase = "escalation"
                 i += 1
@@ -3861,7 +3861,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
 def focused_retry(cfg: dict) -> bool:
     """[defaults] focused_retry (default false): after ccx's check failed, the next attempt on the same agent gets the
-    failing command and ~2000 characters of its output, and is told to fix only that (prompts.CHECK_RETRY)."""
+    failing command and ~2000 characters of its output (checkerrors.said), and is told to fix only that (prompts.CHECK_RETRY)."""
     v = (cfg.get("defaults") or {}).get("focused_retry", False)
     return v is True or str(v).strip().lower() in ("true", "on", "yes", "1")
 
