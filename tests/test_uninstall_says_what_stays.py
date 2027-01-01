@@ -250,7 +250,7 @@ def test_settings_ccx_cannot_read_are_left_with_nothing_beside_them(machine):
 
 def test_a_copy_that_cannot_be_read_stops_nothing(machine, monkeypatch, capsys):
     f = machine / ".claude" / "CLAUDE.md"
-    f.write_text("# mine\n", encoding="utf-8")
+    f.write_bytes(b"# mine\n")
     assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
     bad, real = next(f.parent.glob("CLAUDE.md.ccx-backup-*")), Path.read_bytes
     monkeypatch.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(PermissionError(13, "no")) if self == bad else real(self))
@@ -334,6 +334,7 @@ def test_links_are_not_followed_and_their_folder_goes(machine, tmp_path):
     copy = machine / ".claude" / "settings.json.ccx-backup-20260101"
     copy.symlink_to(real)
     (machine / ".gemini" / "skills").mkdir()                                                   # empty, and not made by ccx
+    (hub(machine).skills / "x").mkdir(parents=True)
     for folder in (".claude", ".codex", ".gemini"):
         sync.link_noted(hub(machine), hub(machine).skills / "x", machine / folder / "skills" / "x")
     (machine / ".codex" / "skills" / "mine").mkdir()
