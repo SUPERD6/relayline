@@ -286,7 +286,7 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
     if (later := _went_on(p, rec["run_id"], whole=True)) and (said := _said_there(p, later)):
         said.update(_together(list((note.get("parts_done") or {}).values())))
         return said, "review_failed" if said["verdict"] == "issues" else None          # its fix round is over
-    if why := why_no_more(rec):
+    if why := why_no_more(rec, lost=False):
         raise NotNow(why, by_hand=f"{why}: raise it or look at the change yourself; `ccx owed --run {rec['run_id']}` has it reviewed then"
                      if "budget" in why else f"{why}: look at the change yourself")
     cfg = joblimits.within(cfg, rec.get("job_limits"))

@@ -6,7 +6,7 @@ import os
 import time
 from unittest import mock
 
-from ccx import hookbudget, jobcost, ledger, owed, piececost, recover
+from ccx import hookbudget, jobcost, ledger, mcp_jobs, owed, piececost, queuecopy, recover
 from ccx import queue as wq
 from ccx.receipt import _spent
 from ccx.request import Request
@@ -124,6 +124,9 @@ class TestGoingOnWithAPieceByHand(_Piece):
             self.assertEqual([it["id"] for _, _, it in piececost.pieces_of(self.p, new)], [self.id])
             self.assertEqual(list(piececost.pieces_of(self.p, {**new, "continued": True})), [])
             self.assertEqual(list(piececost.pieces_of(self.p, {**new, "resume_chain": 0})), [], "a message answered there")
+            told = self.went_on(rec, "20270101-000000-claude-dddddd", 0.25, resumed_from=rec["run_id"], resume_chain=0, label=rec["label"])
+            again = {**told, "run_id": "20270101-000000-claude-eeeeee", "resumed_from": told["run_id"], "resume_chain": 1}
+            self.assertEqual(list(piececost.pieces_of(self.p, again)), [], "what went on from that answer")
 
     def went_on(self, rec, name, cost, **more):
         """Another run with this record's work, written down and not yet in the ledger."""
@@ -173,8 +176,12 @@ class TestGoingOnWithAPieceByHand(_Piece):
         rec = self.ran()
         with mock.patch.dict(os.environ, self.env):
             self.assertEqual(len(list(piececost.pieces_of(self.p, rec))), 1)
-            old = {**rec, "ts": self.it()["added"] - 3600, "run_id": "20260101-000000-claude-cccccc"}
-            self.assertEqual(list(piececost.pieces_of(self.p, old)), [])
+        ledger.write_record(self.p.runs / rec["run_id"], {**rec, "ts": self.it()["added"] - 3600})       # of the list that was here before
+        before = self.spent()
+        out = json.loads(self.resume(rec["run_id"]).stdout)             # it keeps the label of the old piece
+        self.q("budget", str(round(before / 2, 6)))
+        self.resume(out["run_id"])
+        self.assertEqual(self.spent(), before)
 
     def test_a_run_that_was_only_accepted_into_a_list_is_not_its_work(self):
         self.piece()
@@ -281,6 +288,28 @@ class TestAPartOfASplitPiece(_Piece):
         self.assertLessEqual(self.rec(got["run"])["max_usd_cap"], 0.5)
         self.assertAlmostEqual(self.asked(got["run"])[0], 1.0 - other["cost_usd"], 6)
 
+    def test_no_limit_typed_for_the_list_is_none_for_a_part(self):
+        self.parts(1.0, "--max-usd", "0")
+        rid = self.it(self.a)["run"]
+        self.assertIsNone(self.asked(rid)[0])
+        req = Request(to="", brief="")
+        with mock.patch.dict(os.environ, self.env):
+            jobcost.later(self.p, req, self.rec(rid), self.rec(rid))
+        self.assertIsNone(req.max_usd)
+        self.resume(rid)
+
+    def test_a_connection_names_no_cap_for_what_the_list_gave(self):
+        """It would be the share of then, and as a named cap it counts as raised when the part has less by now."""
+        self.parts(0, "--max-usd", "1")
+        rid = self.it(self.a)["run"]
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p, jobs._started_here = self.p, lambda run: False
+        with mock.patch.dict(os.environ, self.env):
+            self.assertIsNone(jobs._outside_cap(self.rec(rid)))
+        out = json.loads(self.resume(rid, "--max-usd", "0.3").stdout)
+        with mock.patch.dict(os.environ, self.env):
+            self.assertEqual(jobs._outside_cap(self.rec(out["run_id"])), 0.3)
+
     def test_what_a_person_named_for_this_work_goes_with_it(self):
         self.parts(1.0)
         wq.update(self.repo, self.b, cost_usd=1.0)
@@ -326,6 +355,13 @@ class TestALateReview(_Piece):
         wq.set_meta(self.repo, "stopped", lambda q: "now")
         self.ccx("owed", "--run", rec["run_id"])
         self.assertEqual(self.reviews(), [])
+
+    def test_it_is_made_as_before_when_the_list_is_gone(self):
+        rec = self.owing()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            queuecopy.file_for(self.p, self.repo).unlink()
+        self.pay(rec["run_id"])
+        self.assertEqual(len(self.reviews()), 1)
 
     def test_the_fix_after_it_is_counted_once(self):
         rec = self.owing()

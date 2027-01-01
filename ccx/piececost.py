@@ -95,9 +95,9 @@ def money_gone(q: dict, it: dict) -> tuple[str, float, float] | None:
     return None
 
 
-def why_no_more(record: dict) -> str | None:
+def why_no_more(record: dict, lost: bool = True) -> str | None:
     """Why nothing further is begun for the piece this run was started for, though it is not finished: its list was
-    stopped, or what may be spent on the list or the piece is spent."""
+    stopped, or what may be spent on the list or the piece is spent. `lost`: also when its list is not there to say so."""
     p, found, asked = paths(), False, []
     # asked before the list is read: a runner notes it there, then takes the request away
     for _, q, it in pieces_of(p, record, lambda root: asked.extend(asked_to_stop(p, root))):
@@ -106,7 +106,7 @@ def why_no_more(record: dict) -> str | None:
             return "its list was stopped (`ccx stop`)"
         if gone := money_gone(q, it):
             return f"the budget of its {gone[0]} is used up"
-    if found or not re.fullmatch(r"q:q\d+", str(record.get("label") or "")):
+    if found or not lost or not re.fullmatch(r"q:q\d+", str(record.get("label") or "")):
         return None
     return "its list (`ccx q ls`) does not show the piece, so whether it was stopped is not known"
 
