@@ -1190,8 +1190,12 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         later = list(dict.fromkeys(i for x in out["broken_together"] for i in reversed(x["landed_after"])))
         undo = [f"`ccx undo {x['run']} --apply`" for x in reversed(landed) if x["id"] in later]
         out["next"] = (f"all of them are in {target}, nothing was taken back: put it right on top of them, or take out what came later, "
-                       f"the last one first: {', then '.join(undo)} (without --apply it only shows what would go) "
+                       f"the last one first: {', then '.join(undo)} (without --apply it only shows what would go; "
+                       "where it refuses, as in a protected branch, `take_out` in its answer has the git commands) "
                        "(都还在分支上，没有撤；在上面修好，或从最后收的开始撤)")
+    elif out.get("not_checked_together"):
+        out["next"] = (f"run what `not_checked_together` names yourself, on {target} as it is now, before anything is started on top of it "
+                       "(先自己把没有结果的检查跑一遍)")
     if out.get("conflict"):
         out["conflict_next"] = ("the other pieces were not touched; for each conflict, merge the project's branch "
                                 "into the piece's worktree and resolve it there yourself (or redo the piece on top "
@@ -1214,18 +1218,26 @@ def _still_right(p, cfg: dict, root: Path, landed: list[dict], target: str, ref:
     for n, x in enumerate(landed):
         if x["check"] and (cmd := _alone(x["step"], cfg)):
             was = last.get(cmd) or {"ids": [], "of": [], "was": x["was"]}
+            if was.get("seen") and not_seen_to_run(x["check"]):
+                continue                             # it ran tests before, and none with this piece in: that is no pass of those before
             last[cmd] = {**was, "ids": [*was["ids"], x["id"]], "of": [*was["of"], x["of"]], "n": n, "tip": x["tip"],
                          "given": x["step"].get("given"), "seen": not not_seen_to_run(x["check"])}
     out: dict = {}
     for cmd, x in last.items():
         if x["tip"] == tip:
             continue
-        ids, after = ", ".join(x["ids"]), [y["id"] for y in landed[x["n"] + 1:]]
+        ids = ", ".join(x["ids"])
+        after = [y["id"] for y in landed[x["n"] + 1:] if y["was"] != y["tip"]]       # the others were in the branch before
         chk, why = None, halt or _moved(root, target, ref, tip)
         if not why:
             said = [] if x["given"] else [testcmd.refused(_rec(p, i) or {}, cmd, root, then="when it is right, run it yourself") for i in x["of"]]
-            chk = next(filter(None, said), None) or run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": x["was"]})
-            if chk.get("git_held"):
+            try:
+                chk = next(filter(None, said), None) or run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": x["was"]})
+            except OSError as exc:                   # every piece is recorded by now: what became of them is still told
+                chk, why = None, str(exc)
+            if not chk:
+                pass
+            elif chk.get("git_held"):
                 why = halt = f"stopped: {gitconfig.said_held(chk['git_held'])}"
             elif chk.get("own_files_changed"):
                 why = halt = f"stopped: {chk['broken']}"
@@ -1237,7 +1249,7 @@ def _still_right(p, cfg: dict, root: Path, landed: list[dict], target: str, ref:
             row["check"].update(exit=chk["exit"], tail=check_tail(chk)[-400:], **own_files.kept(chk))
         if why:
             key, row["why"] = "not_checked_together", (
-                f"the check of {ids} did not run again on the final code, with {', '.join(after)} in: {why} (最后的代码上没重新检查)")
+                f"the check of {ids} gave no answer on the final code, with {', '.join(after)} in: {why} (最后的代码上没有检查结果)")
         elif not chk["passed"] or x["seen"] and not_seen_to_run(chk):
             key, row["why"] = "broken_together", (
                 f"the check of {ids} passed when it landed and " + ("does not pass" if not chk["passed"] else f"does not count ({not_seen_to_run(chk)})")

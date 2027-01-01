@@ -2636,7 +2636,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   piece's check was the same one (so `--check CMD` costs nothing more). `checked_together` names the pieces that still pass.
   `broken_together` (exit 2) names the ones that do not any more (`ids`) and what landed after them (`landed_after`).
   Nothing is taken back then, as each of them passed what it was asked for: `next` gives the `ccx undo` of the later ones, or
-  put it right on top. `not_checked_together` (exit 2) says why a check could not run again (the batch had stopped, somebody
+  put it right on top. A piece that replaces an earlier one's work on purpose is named here too. `not_checked_together` (exit 2) says why a check gave no answer there (the batch had stopped, somebody
   moved the project). A plan's `changed_only` is judged only when its piece lands.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not

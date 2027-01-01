@@ -60,6 +60,18 @@ class TestTogether(AcceptEnv):
         ev, = self.ledger_rows("q_accept_together")
         self.assertEqual((ev["result"], ev["ids"], ev["landed_after"]), ("broken_together", [q1], [q2]))
 
+    def test_what_came_later_is_named_the_last_one_first_and_only_what_came(self):
+        q1, q2, c = self.pair(third="")
+        q3, q4 = self.typed("three", {"c.txt": "c\n"}, c["third"]), self.typed("four", {"d.txt": "d\n"}, c["third"])
+        items = wq.load(self.work)["items"]
+        git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", items[q4]["branch"])
+        out = self.accept(q1, q2, q3, q4, code=2)
+        row, = out["broken_together"]
+        self.assertEqual((row["ids"], row["landed_after"], len(out["accepted"])), ([q1], [q2, q3], 4))
+        at = [out["next"].find(items[q]["run"]) for q in (q3, q2)]
+        self.assertTrue(0 < at[0] < at[1], out["next"])
+        self.assertNotIn(items[q4]["run"], out["next"])
+
     def test_all_right_together(self):
         self.repo()
         c = self.checks(first="", second="")
@@ -116,6 +128,7 @@ class TestTogether(AcceptEnv):
         row, = out["not_checked_together"]
         self.assertEqual((row["ids"], row["landed_after"]), ([q1], [q2]))
         self.assertIn("left changes in tracked files", row["why"])
+        self.assertIn("run what `not_checked_together` names yourself", out["next"])
         self.assertNotIn("broken_together", out)
 
     def test_the_project_moves_or_gets_edits_meanwhile(self):
@@ -143,19 +156,33 @@ class TestTogether(AcceptEnv):
         out = self.accept(q1, q2, q3)
         self.assertEqual((self.ran(), out["checked_together"]), (["listed", "second", "listed"], [q1]))
 
-    def test_tests_that_ran_before_and_do_not_any_more(self):
+    def skipping(self):
+        """A command that runs the tests in t/, and a piece's test that is skipped once b.txt is there."""
         self.repo()
         t = f'"{sys.executable}" -m unittest discover -s t'
         (self.work / "t").mkdir()
         (self.work / "t" / "keep.txt").write_text("", encoding="utf-8")
         git(self.work, "add", "-A")
         git(self.work, "commit", "-qm", "t")
+        return t, {"t/test_a.py": "import unittest, os\n\n\nclass A(unittest.TestCase):\n    @unittest.skipIf(os.path.exists('b.txt'), 'b')\n"
+                   "    def test_a(self):\n        pass\n"}
+
+    def test_tests_that_ran_before_and_do_not_any_more(self):
+        t, one = self.skipping()
         c = self.checks(second="")
-        q1 = self.typed("one", {"t/test_a.py": "import unittest, os\n\n\nclass A(unittest.TestCase):\n    @unittest.skipIf(os.path.exists('b.txt'), 'b')\n"
-                                "    def test_a(self):\n        pass\n"}, t)
+        q1 = self.typed("one", one, t)
         q2 = self.typed("two", {"b.txt": "b\n"}, c["second"])
         out = self.accept(q1, q2, code=2)
         self.assertIn("does not count", out["broken_together"][0]["why"])
+
+    def test_the_same_command_that_a_later_piece_keeps_from_testing(self):
+        """It lands, as somebody said that it is right; the tests of the one before it do not run any more."""
+        t, one = self.skipping()
+        q1, q2 = self.typed("one", one, t), self.typed("two", {"b.txt": "b\n"}, t)
+        run = wq.load(self.work)["items"][q2]["run"]
+        self.assertEqual(self.ccx("verify", run, "--ok", "1").returncode, 0)
+        out = self.accept(q1, q2, code=2)
+        self.assertEqual([(x["ids"], x["landed_after"]) for x in out["broken_together"]], [([q1], [q2])])
 
 
 del AcceptEnv
