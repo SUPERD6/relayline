@@ -504,6 +504,19 @@ class TestQuotaRouting(Env):
         with quota.reading_scope():
             self.assertEqual(quota.at_start(self.p)["pace"]["codex"]["primary"]["used"], 0.4)
 
+    def test_a_run_shares_its_readings_whoever_calls_it(self):
+        """`ccx resume` and the threads of `ccx batch` call `run` with no reading scope around it."""
+        from ccx import delegate
+        from ccx.request import Request
+        seen = []
+
+        def look(p):
+            seen.append(quota._READINGS.get())
+            raise KeyboardInterrupt
+        with mock.patch.object(delegate, "load_config", look), self.assertRaises(KeyboardInterrupt):
+            delegate.run(Request("codex", "x", cwd=self.work), self.p)
+        self.assertEqual(seen, [{}])
+
     def test_ready_route_demotes_missing_login_before_cost_pick(self):
         from ccx.agents import cache_login
         cache_login(self.p, "codex", False)
