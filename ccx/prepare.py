@@ -206,16 +206,18 @@ def _run(p: Paths, wt: Path, run_dir: Path, record: dict) -> None:
     print(f"ccx: run {run_dir.name}: getting {wt} ready: {said}", file=sys.stderr, flush=True)
     if "had" not in record["prepared"]:                     # a try that was cut off may have left more by now
         record["prepared"]["had"] = sorted(_changes(wt))
-        ledger.write_record(run_dir, record)
+    record["prepared"].pop("tree_job", None)                # of an earlier try
+    record["host"] = socket.gethostname()                   # where `ccx stop` looks for what it leaves, however this ends: no agent may come to say it
+    ledger.write_record(run_dir, record)
     out = run_check(said, wt, MINUTES * 60, log_dir=run_dir, log_name="prepare", env={**os.environ, **NO_HOOKS, "CCX_PARENT_RUN": run_dir.name},          # by that `ccx stop` finds what it leaves at work
                     stop_file=run_dir / "stop.request")
     if out.get("own_files_longer"):
         record["own_files_longer"] = out["own_files_longer"]
     if out.get("git_config_changed"):
         record["git_config_changed"] = out["git_config_changed"]
+    if out.get("tree_job"):
+        record["prepared"]["tree_job"] = out["tree_job"]
     if out.get("stopped"):
-        if out.get("tree_job"):                             # it is of this computer, where `ccx stop --all` looks for what still runs
-            record["host"], record["prepared"]["tree_job"] = socket.gethostname(), out["tree_job"]
         return
     if not out["passed"]:
         if why := _away(wt):
