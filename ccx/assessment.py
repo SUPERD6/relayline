@@ -98,7 +98,7 @@ from __future__ import annotations
 import re
 
 from .gitpaths import worktree_repo
-from .printed import file_name
+from .printed import file_name, is_run_id
 
 # ccx/review.py and ccx/review_tests.py write this when no usable reviewer from another vendor exists (only one
 # vendor's CLI installed, or the others have no usable rung configured): no review was possible, which is the
@@ -230,7 +230,8 @@ def script_changed(check: object) -> str:
         return ""
     old, names = "the old one" if len(files) == 1 else "the old ones", ", ".join(files[:3]) + (f" and {len(files) - 3} more" if len(files) > 3 else "")
     asked = f" (the task names {', '.join(map(file_name, said['asked'][:3]))}: this may be what was asked for)" if isinstance(said.get("asked"), list) and said["asked"] else ""
-    return f"the run changed {names}, which the check itself runs, and " + (
+    who = f"an earlier run of this job, {since}," if is_run_id(since := said.get("since")) else "the run"
+    return f"{who} changed {names}, which the check itself runs, and " + (
         f"with {old} the check does not pass" if said["before"] == "fails" else f"it could not be run again with {old}: {said.get('why')}") + asked
 
 

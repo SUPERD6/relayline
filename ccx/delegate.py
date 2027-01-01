@@ -60,7 +60,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       is_policy_line, review_permission, still_asked)
 from . import check_reach, check_script, coverage
 from .coverage import SELF_CHECKED, on_self_checked
-from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_status, unproven
+from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_status, script_in_doubt, unproven
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
@@ -300,7 +300,7 @@ def _start_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, ru
     from .workspace import _check_doubt
     shadow = dict(record, result=result)
     shadow["check"] = {"cmd": req.check, "passed": True, **_check_doubt(req.check, cwd),
-                       **check_script.noted(req.check, cwd, run_snapshot(p, record), task_text(p, record) or req.brief)}
+                       **check_script.noted(req.check, cwd, run_snapshot(p, record))}
     cancel, asked = threading.Event(), []
 
     def go() -> None:
@@ -1587,6 +1587,17 @@ def _settled(run: dict) -> bool:
     return decision == "accepted" or decision != "rejected" and review_status(run) == "passed" and record_headline(run) == "DONE"
 
 
+def _script_in_doubt(p: Paths, prev: dict | None, cmd: str) -> tuple[str, dict, list[str]] | None:
+    """`earlier` of check_script.before: the run this one goes on from changed what this check runs, and nobody who may has said yes."""
+    check = (prev or {}).get("check")
+    if not script_in_doubt(check) or check.get("cmd") != cmd or assess(prev)["decision"] == "accepted" or not unproven(check) and review_status(prev) == "passed":
+        return None
+    said = check["script_changed"]
+    since = str(said.get("since") or prev.get("run_id"))
+    snap = run_snapshot(p, {"run_id": since} if since != prev.get("run_id") else prev)
+    return (since, snap, said["files"]) if snap else None
+
+
 def _note_the_ones_before(p: Paths, record: dict, prev: dict, snap: dict, side: bool) -> None:
     """Into the record of a run that goes on from `prev`: what that work left which is not in its own change or review."""
     from .review import fix_passed
@@ -2715,7 +2726,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     stop_file=stop_file, beside=side.before_check,
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None,
                     reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record), second=side.at)) if req.mode == "write" else None,
-                    script=(lambda cmd: check_script.before(checks, cmd, cwd, run_snapshot(p, record), task_text(p, record) or req.brief, second=side.at))
+                    script=(lambda cmd: check_script.before(checks, cmd, cwd, run_snapshot(p, record), task_text(p, record) or req.brief, second=side.at,
+                                                            earlier=None if cont else _script_in_doubt(p, prev, cmd)))
                     if req.mode == "write" and req.check else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     fix_round = bool(prev and req.review_round and not cont)

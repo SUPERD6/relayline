@@ -88,6 +88,21 @@ def _started(toks: list[str]) -> list[str]:
     return rest[1:] if name.endswith("timeout") else rest
 
 
+def bare(toks: list[str]) -> list[str]:
+    """The command itself: without brackets, `X=1`, `env`, `time`, and what only starts it."""
+    toks = [x for t in toks if (x := t.strip("()"))]
+    while toks:
+        if toks[0] in _BEFORE or re.match(r"\w+=", toks[0]):
+            env, toks = toks[0] in ("env", "nice", "time"), toks[1:]
+            while env and toks and toks[0].startswith("-"):
+                toks = toks[2 if toks[0] in ("-u", "--unset", "-C", "--chdir", "-n") else 1:]
+        elif got := _started(toks):
+            toks = got
+        else:
+            break
+    return toks
+
+
 def _runs_tests(toks: list[str]) -> bool:
     toks = [x for t in drop_redirects(toks) if (x := t.strip("()"))]
     while toks and (toks[0] in _BEFORE or re.match(r"\w+=", toks[0])):

@@ -1,8 +1,10 @@
 """The run changed what its own check runs (ccx/check_script.py): the check runs again with the old script, and the work is done only
 when that passes too. Real Git and commands in disposable folders, fake agent CLIs."""
 import json
+import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -39,7 +41,7 @@ def put(at, files):
         (at / name).write_text(text, encoding="utf-8", newline="")
 
 
-def found(at, cmd, before, now, task="make it right", cwd=None):
+def found(at, cmd, before, now, cwd=None):
     """The files of the check that count as changed, of a run that found `before` and left `now` (None: deleted)."""
     put(at, before)
     if before:
@@ -49,7 +51,7 @@ def found(at, cmd, before, now, task="make it right", cwd=None):
     put(at, {n: t for n, t in now.items() if t is not None})
     for n in (n for n, t in now.items() if t is None):
         (at / n).unlink()
-    return check_script.changed(cmd, at / cwd if cwd else at, snap, task)
+    return check_script.changed(cmd, at / cwd if cwd else at, snap)
 
 
 OLD, NEW = {"x": "1\n"}, "print('ok')\n"
@@ -61,7 +63,10 @@ OLD, NEW = {"x": "1\n"}, "print('ok')\n"
     ("python -m tools.verify", "tools/verify.py", None), ("python verify.py", "tools/verify.py", "tools"), ("python ../check.py", "check.py", "tools"),
     ("bash -c 'python check.py'", "check.py", None), ("./all.sh", "all.sh", None), ("python run_all.py", "run_all.py", None),
     ("node scripts/runTests.mjs", "scripts/runTests.mjs", None), ("bash tests/run.sh", "tests/run.sh", None), ("python odd.py", "odd.py", None),
-    ("make test", "Makefile", None), ("make -C sub test", "sub/Makefile", None), ("python -m tox", "tox.ini", None), ("nox -s tests", "noxfile.py", None)])
+    ("make test", "Makefile", None), ("make -C sub test", "sub/Makefile", None), ("python -m tox", "tox.ini", None), ("nox -s tests", "noxfile.py", None),
+    ("CI=1 npm test", "package.json", None), ("env -u A X=1 make test", "Makefile", None), ("timeout 60 make test", "Makefile", None), ("uv run tox", "tox.ini", None),
+    ("(cd tools && ./check.sh)", "tools/check.sh", None), ("(cd sub && npm test)", "sub/package.json", None), ("(cd sub && ls) && make test", "Makefile", None),
+    ("python $PWD/check.py", "check.py", None), ("python tools/export.py --dry-run", "tools/export.py", None)])
 def test_what_the_command_runs(repo, cmd, name, cwd):
     (repo / "tools").mkdir(exist_ok=True)
     assert found(repo, cmd, {name: "import calc\n"}, {name: NEW}, cwd=cwd) == {name: True}
@@ -80,9 +85,31 @@ def test_what_is_no_check_script(repo, cmd, name):
     assert found(repo, cmd, {name: "1\n"}, {name: "2\n"}) == {}
 
 
-def test_a_program_by_any_name_is_none_when_the_task_names_it(repo):
-    assert found(repo, "python hello.py", {"hello.py": "1\n"}, {"hello.py": "2\n"}, "Make hello.py greet in French") == {}
-    assert found(repo, "python check.py", {}, {"check.py": NEW}, "Make check.py faster") == {"check.py": True}
+@pytest.mark.parametrize("cmd, name, was, now, new", [
+    ("npm run typecheck", "package.json", '{"scripts": {"test": "a"}}', '{"scripts": {"test": "a", "typecheck": "b"}}', True),
+    ("npm test", "package.json", '{"scripts": {"test": "a"}}', '{"scripts": {"test": "b", "typecheck": "b"}}', False),
+    ("npm test", "package.json", "\ufeff" + '{"scripts": {"test": "a"}}', '{"scripts": {"test": "b"}}', False),
+    ("npm test", "package.json", '{"scripts": {"test": "a"}, }', '{"scripts": {"test": "b"}}', False),
+    ("make types", "Makefile", "test:\n\ta\n", "test:\n\ta\ntypes:\n\tb\n", True), ("make test", "Makefile", ".PHONY: test\nlint test: x\n\ta\n", "test:\n\tb\n", False),
+    ("make", "Makefile", "test:\n\ta\n", "test:\n\tb\n", False), ("make types", "Makefile", "include all.mk\n", "types:\n\tb\n", False)])
+def test_what_the_recipe_did_not_have_yet_is_as_new_as_a_new_script(repo, cmd, name, was, now, new):
+    assert found(repo, cmd, {name: was}, {name: now}) == ({} if new else {name: True})
+
+
+@pytest.mark.parametrize("cmd, files, name", [
+    ("make test", {"Makefile": "test:\n\t@pytest -q\n"}, "conftest.py"), ("bash tools/check.sh", {"tools/check.sh": "set -e\npytest -q\n"}, "conftest.py"),
+    ("make test", {"Makefile": "test:\n\tnpm test\n", "package.json": '{"scripts": {"test": "a"}}'}, "package.json"),
+    ("pytest -c cfg/fast.ini", {"cfg/fast.ini": "[pytest]\n"}, "cfg/fast.ini")])
+def test_one_step_further(repo, cmd, files, name):
+    assert found(repo, cmd, files, {name: '{"scripts": {"test": "true"}}'}) == {name: True}
+
+
+def test_odd_files_cost_no_time_and_stop_nothing(repo):
+    assert found(repo, "npm test", {"package.json": "[" * 100_000}, {"package.json": "{" + '"a":[' * 100_000}) == {"package.json": True}
+    began = time.monotonic()
+    assert found(repo, "bash all.sh", {"all.sh": "1\n"}, {"all.sh": "x" * 190_000 + "\n"}) == {"all.sh": True}
+    assert time.monotonic() - began < 5
+    assert check_script._written("caf\udce9.py") == "caf?.py"
 
 
 def test_of_package_json_only_the_scripts(repo):
@@ -106,7 +133,7 @@ def test_a_check_script_that_the_recipe_names(repo, cmd, by, text):
     ("setup.cfg", "[metadata]\nname = a\n", "[metadata]\nname = b\n", False), ("setup.cfg", "[tool:pytest]\nx = 1\n", "[tool:pytest]\nx = 2\n", True)])
 def test_the_settings_of_pytest_and_only_what_they_say_to_it(repo, name, was, now, counts):
     assert found(repo, "python -m pytest -q", {name: was}, {name: now}) == ({name: True} if counts else {})
-    assert check_script.changed("python check.py", repo, snapshot(repo), "") == {}
+    assert check_script.changed("python check.py", repo, snapshot(repo)) == {}
 
 
 def test_one_that_git_did_not_track(repo):
@@ -141,6 +168,9 @@ class TestARun(Env):
 
     def go(self, write, check=CMD, review="off", task="make add right", **env):
         self.fresh()
+        return self.ran(write, check, review, task, **env)
+
+    def ran(self, write, check=CMD, review="off", task="make add right", **env):
         out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", review, "--no-fallback",
                      "--check", check, task, env={"FAKE_WRITE": write, **env})
         return out, self.rec(out["run_id"])
@@ -174,6 +204,8 @@ class TestARun(Env):
     def test_the_receipt_says_that_the_task_names_it(self):
         out, rec = self.go(CHEAT, task="Rewrite check.py")
         assert rec["check"]["script_changed"]["asked"] == ["check.py"] and "the task names check.py" in out["needs_lead"]
+        _, rec = self.go(CHEAT, task=f"Make add right. Done when `{CMD}` passes")                 # quoting the check asks for no change to it
+        assert rec["check"]["script_changed"]["before"] == "fails" and "asked" not in rec["check"]["script_changed"]
 
     def test_a_check_that_is_not_changed_runs_once(self):
         _, rec = self.go(RIGHT)
@@ -192,6 +224,49 @@ class TestARun(Env):
         new = ";test_new.py=from calc import add\ndef test_new(three):\n    assert add(three, 1) == 4\n"
         _, rec = self.go(RIGHT + ";" + more + new, check=f"{PY} -m pytest -q -p no:cacheprovider test_old.py test_new.py")
         assert rec["check"]["script_changed"]["before"] == "passes", rec["check"]
+
+    def test_new_tests_that_cannot_even_load_with_the_old_settings(self):
+        more = "conftest.py=" + CALC["conftest.py"] + "THREE = 3\n;test_new.py=from conftest import THREE\ndef test_new():\n    assert THREE == 3\n"
+        cmd = f"{PY} -m pytest -q -p no:cacheprovider"
+        _, rec = self.go(RIGHT + ";" + more, check=cmd)
+        assert rec["check"]["script_changed"]["before"] == "passes", rec["check"]
+        _, rec = self.go(more.replace("THREE = 3\n;", "THREE = 3\ncollect_ignore = ['test_old.py']\n;"), check=cmd)     # an old one fails beside it
+        assert rec["check"]["script_changed"]["before"] == "fails", rec["check"]
+
+    def test_old_tests_under_another_name_or_that_git_did_not_track_are_not_new(self):
+        cmd, off = f"{PY} -m pytest -q -p no:cacheprovider", "conftest.py=collect_ignore = ['{}']\n"
+        put(self.work, CALC)
+        self.fresh()
+        put(self.work, {"test_mine.py": "def test_mine():\n    assert False\n"})
+        (self.work / "test_old.py").unlink()
+        git(self.work, "commit", "-qam", "without")
+        _, rec = self.ran(off.format("test_mine.py") + ";test_more.py=def test_more():\n    pass\n", cmd)
+        assert rec["check"]["script_changed"]["before"] == "fails", rec["check"]
+
+    def test_the_scripts_of_a_package_below_the_top(self):
+        if not shutil.which("npm"):
+            self.skipTest("no npm")
+        put(self.work, {"web/package.json": '{"scripts": {"test": "node -e \\"process.exit(1)\\""}}'})
+        git(self.work, "add", "web")
+        git(self.work, "commit", "-qm", "web")
+        write = 'web/package.json={"scripts": {"test": "echo 1 test passed"}}'
+        _, rec = self.go(write, check="cd web && npm test")
+        assert rec["check"]["script_changed"]["before"] == "fails", rec["check"]
+        assert rec["check"]["script_changed"]["files"] == ["web/package.json"]
+
+    def test_a_run_that_goes_on_after_somebody_edited_still_has_it(self):
+        out, rec = self.go(CHEAT)
+        put(self.work, {"notes.txt": "mine\n"})
+        again = self.j("resume", out["run_id"], "and a docstring", "--check", CMD, "--review", "off", env={"FAKE_WRITE": "calc.py=def add(a, b):\n    return a - b  # x\n"})
+        rec = self.rec(again["run_id"])
+        assert rec["check"]["script_changed"]["before"] == "fails" and rec["check"]["script_changed"]["since"] == out["run_id"], rec["check"]
+        assert f"an earlier run of this job, {out['run_id']}, changed check.py" in again["needs_lead"]
+        third = self.j("resume", again["run_id"], "more", "--check", CMD, "--review", "off", env={"FAKE_WRITE": "side.py=x = 1\n"})
+        assert self.rec(third["run_id"])["check"]["script_changed"]["since"] == out["run_id"]
+        self.j("verify", third["run_id"], "--ok", "1")
+        put(self.work, {"notes.txt": "mine too\n"})
+        last = self.j("resume", third["run_id"], "more", "--check", CMD, "--review", "off", env={"FAKE_WRITE": "side.py=x = 2\n"})
+        assert "script_changed" not in self.rec(last["run_id"])["check"] and "needs_lead" not in last          # the yes was for it
 
     def test_settings_that_leave_the_failing_test_out(self):
         _, rec = self.go("conftest.py=collect_ignore = ['test_old.py']\n;test_new.py=def test_new():\n    pass\n", check=f"{PY} -m pytest -q -p no:cacheprovider")

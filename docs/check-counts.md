@@ -33,22 +33,27 @@ the command there once more. No AI is asked. `check.script_changed` in the recor
 
 What counts as run by the command:
 
-- a script that it names: `python check.py`, `bash tools/check.sh`, `python -m tools.verify`. A program that it starts is the work and
-  not the check: one named `app.py`, `main.js` and the like, one below `src/` or `lib/`, or one that the task names and that is not called a
-  check or a test;
+- a script that it names: `python check.py`, `bash tools/check.sh`, `python tools/export.py`. Only what is named or kept like a program
+  is the work and not the check: `app.py`, `main.js` and the like, and a `.py` or `.js` below `src/` or `lib/`. A check of a script by
+  that script alone (`python export.py`, when the task is to mend it) therefore needs your yes: the one who wrote it also wrote what judges it;
 - the `scripts` in `package.json` for `npm test` (also pnpm, yarn, bun), the `Makefile` for `make`, and the files of `just`, `task`, `tox` and `nox`;
-- a check script that one of these names, one step further: `npm test` with `"test": "node tools/check.mjs"`;
+- what one of these, or a shell script, names or hands on to, one step further: `npm test` with `"test": "node tools/check.mjs"`,
+  `make test` that runs `npm test` or `pytest`. A script or target that was not in the old file (`npm run typecheck`, when the task is to
+  add it) is new and does not count;
 - for `pytest`, what its settings say (`pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`) and `conftest.py`. When with the old ones only
-  tests fail that the run added, which may need its new fixture, that counts as passed.
+  tests fail that the run added, which may need its new fixture, that counts as passed. A test that was only renamed or moved, or that Git did
+  not track, is not one of those.
 
 With the old version it *does not pass* only when it does in such a copy with the new one: then the work is not verified and no review makes up
 for it. The receipt says `UNVERIFIED` and `needs_lead: not_tested: ...` with the file, and every other place what it says of
 [a check that misses the change](check-baseline.md#work-whose-check-misses-the-change). Look at that file. When the change to it is right,
-`ccx verify <run> --ok 1`. When the task names the file, the receipt says so: the change may be what you asked for. It is no failure and is not
+`ccx verify <run> --ok 1`. When the task names the file (other than by quoting the command), the receipt says so: the change may be what you asked for. When the work goes on in
+another run, it stays not verified until somebody says yes or the old script is back. It is no failure and is not
 done again. When the command *could not be run* there (it names the folder by its full path, or the copy lacks what it needs),
 a review that passed is enough: the reviewer is told which file was changed.
 
-Not seen: a new script, a file that the script imports or reads, settings of jest and other runners, and a folder without Git.
+Not seen: a new script, a file that the script imports or reads, one that Git ignores, a package named by `npm -w` or `pnpm --filter`, settings of
+jest and other runners, a folder without Git, and the check of `ccx relay`, which is on its way out.
 Changed test files (`test_*.py`) keep their own rules. It costs one more run of the check when it passes with the old version,
 and two when it does not; nothing when no such file was changed.
 

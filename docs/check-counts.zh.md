@@ -30,19 +30,23 @@ AI 把 `check.py` 改成一定通过，`python check.py` 就会过。所以一�
 
 哪些算「命令自己要跑的」：
 
-- 命令里写到的脚本：`python check.py`、`bash tools/check.sh`、`python -m tools.verify`。命令启动的程序是活本身，不是检查：叫 `app.py`、`main.js`
-  这类名字的，在 `src/`、`lib/` 下面的，或者任务里点了名、名字又不像检查和测试的，都不算；
+- 命令里写到的脚本：`python check.py`、`bash tools/check.sh`、`python tools/export.py`。只有名字或位置像程序的才算活本身，不算检查：叫 `app.py`、
+  `main.js` 这类名字的，和在 `src/`、`lib/` 下面的 `.py`、`.js`。所以让一个脚本自己检查自己（任务是修 `export.py`，检查就是
+  `python export.py`）要你点一次头：写它的人也写了判它的东西；
 - `npm test`（还有 pnpm、yarn、bun）看 `package.json` 里的 `scripts`，`make` 看 `Makefile`，`just`、`task`、`tox`、`nox` 看各自的文件；
-- 上面这些再往下一步写到的检查脚本：`npm test` 里写着 `"test": "node tools/check.mjs"`；
+- 上面这些和 shell 脚本再往下一步写到或转交的：`npm test` 里写着 `"test": "node tools/check.mjs"`，`make test` 里跑 `npm test` 或 `pytest`。
+  旧文件里还没有的脚本或目标（任务就是加一个 `npm run typecheck`）算新的，不算改了检查；
 - `pytest` 看它的设置（`pytest.ini`、`pyproject.toml`、`setup.cfg`、`tox.ini` 里和它有关的部分）和 `conftest.py`。换回原来的以后，没过的全是
-  这件活新加的测试（可能要用它新加的 fixture），算过了。
+  这件活新加的测试（可能要用它新加的 fixture），算过了。只是改名、搬家的测试，和 Git 没跟踪的测试，不算新加的。
 
 「没过」要同时满足：同样一份副本里，用新的能过，换回原来的不过。这时活算没核实，别家审过也不算。回执写 `UNVERIFIED` 和
 `needs_lead: not_tested: ...`，带上文件名；别处的写法和[检查没测到改动](check-baseline.zh.md#检查没测到改动的活)一样。看一眼那个文件，改得对就
-`ccx verify <run> --ok 1`。任务里点了这个文件的名，回执会写出来：可能本来就是要改它。这不算失败，也不会重做。
+`ccx verify <run> --ok 1`。任务里点了这个文件的名（只是照抄检查命令的不算），回执会写出来：可能本来就是要改它。
+这件活换一次运行接着做，仍算没核实，直到有人点头，或者原来的脚本换了回来。这不算失败，也不会重做。
 副本里没能跑（命令写了这个文件夹的全路径，或者副本里缺东西）时，有审查通过就够：审查的人会被告知改了哪个文件。
 
-看不出来的：新写的脚本，脚本再去导入或读取的文件，jest 等别的测试工具的设置，没用 Git 的文件夹。改了测试文件（`test_*.py`）仍按原来的规矩。
+看不出来的：新写的脚本，脚本再去导入或读取的文件，被 Git 忽略的文件，用 `npm -w`、`pnpm --filter` 点名的包，jest 等别的测试工具的设置，
+没用 Git 的文件夹，还有 `ccx relay` 自己跑的检查（它快要退掉了）。改了测试文件（`test_*.py`）仍按原来的规矩。
 多花的时间：换回原来的也过，多跑一遍检查；没过，多跑两遍；没改这类文件就不多跑。
 
 ## 怎么办

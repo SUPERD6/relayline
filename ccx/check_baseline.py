@@ -293,8 +293,8 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
             _git(tree, "checkout", "--detach", start["head"])
         if put_back:
             _put_back(tree, *put_back)
-        for name, text in (texts or {}).items():
-            (tree / name).write_text(text, encoding="utf-8", newline="")
+        for path, text in (texts or {}).items():
+            (tree / path).write_text(text, encoding="utf-8", newline="")
         source = Path(start["repo"])
         copies = [(source, tree, start), *([(Path(beside[0]["repo"]), other, beside[0])] if beside else [])]
         brought = []
