@@ -140,7 +140,8 @@ desktop.
   older one ccx cannot tell; removed when the job has ended, though a program it left running may write one more; a `GIT_TRACE2_EVENT` of your own gets nothing of the job's).
   A commit, merge or pull that is not in there counts as somebody else's, also when git could not write it down. What you or another session commit, merge or pull there meanwhile stops nothing and is a line on the receipt; a branch that only
   followed the one of its name on the remote, and what you change with a ccx command, is not mentioned. Of everything else, such as a settings file edited by hand, ccx
-  cannot tell whether it was the job or somebody else, and says so. A job that failed anyway keeps its own ending. This notices a change, it does not prevent one. Not covered: a
+  cannot tell whether it was the job or somebody else, and says so: when you edit a settings file by hand while a job is at work, that job stops once for
+  you to look; `ccx config set` does not do that. A job that failed anyway keeps its own ending. This notices a change, it does not prevent one. Not covered: a
   session that `ccx relay continue` starts, which is a lead of its own, and a ccx that was itself ended midway.
 - **A Claude sub-agent that may change files** is refused the git commands that would move such a branch, where it writes them out (`git commit`, `git merge`, `git reset`,
   `git branch -f` and the like, `ccx/mainguard.py`, `main_guard` in `run.json`); in a worktree of its own it commits as before. This is **no wall** either: it reads the command, not what a
