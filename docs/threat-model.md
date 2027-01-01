@@ -136,7 +136,9 @@ desktop.
   ledger with the records of jobs that had ended. When one changed and ccx has no note of a command for it, the job is no ordinary done
   (`changed_outside`): the receipt says what changed, nothing does the work again, and "waiting for you" shows the line to type once you have looked
   (`ccx held "FOLDER" --kind outside --ok`). ccx puts nothing back. **Who it was** is said only where something shows it: git writes down which commands the
-  job's AI gave it and when (git 2.22 or later; removed when the job has ended). What you or another session commit, merge or pull there meanwhile stops nothing and is a line on the receipt; a branch that only
+  job's AI gave it and when (git 2.22 or later, with an
+  older one ccx cannot tell; removed when the job has ended, though a program it left running may write one more; a `GIT_TRACE2_EVENT` of your own gets nothing of the job's).
+  A commit, merge or pull that is not in there counts as somebody else's, also when git could not write it down. What you or another session commit, merge or pull there meanwhile stops nothing and is a line on the receipt; a branch that only
   followed the one of its name on the remote, and what you change with a ccx command, is not mentioned. Of everything else, such as a settings file edited by hand, ccx
   cannot tell whether it was the job or somebody else, and says so. A job that failed anyway keeps its own ending. This notices a change, it does not prevent one. Not covered: a
   session that `ccx relay continue` starts, which is a lead of its own, and a ccx that was itself ended midway.

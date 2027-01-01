@@ -4,7 +4,7 @@ commands refuse it; this looks afterwards, before and after compared, whether th
 and ccx puts nothing back.
 
 Who did it is said only where something shows it. Git started below the sub-agent writes down in the run's folder when it ran and where
-(git's own trace, `TRACE`), and git's log of a branch says when it moved and by which command: the two together say whether it was this
+(its own trace, `ledger.GIT_TRACE`), and git's log of a branch says when it moved and by which command: the two together say whether it was this
 run. A commit, merge or pull at another moment was begun somewhere else, by the person for example, and stops nothing. So does
 what ccx wrote itself (ownwrites.py), and a branch that only followed the one of its name on the remote (remotemain.py looks at that). Of
 everything else ccx cannot tell, and says so; then the run is not done until the person has looked (`holds.py`, kind `outside`)."""
@@ -25,7 +25,6 @@ from .runners import git_exe
 
 KIND = "outside"                # of the hold
 CHANGED = "changed_outside"     # how such a run ends
-TRACE = "git-trace.jsonl"       # in the run's folder, until it has ended
 # what git notes for the commands people use on a branch; not `git branch -f`, `git update-ref`, a push to this same folder
 USUAL = re.compile(r"(commit|merge|pull|rebase|cherry-pick|revert|reset|am|fetch|ccx q accept)\b")
 HERE = {"commit", "merge", "pull", "rebase", "cherry-pick", "revert", "reset", "am", "checkout", "switch"}     # move what is checked out where they run
@@ -51,16 +50,25 @@ def _noted(cwd: Path, ref: str) -> list[tuple[str, int, str]]:
     return out
 
 
+def _places(repo: Path) -> list[Path]:
+    """The folders in which a branch of it is checked out, its own one and its worktrees."""
+    said = git(repo, "worktree", "list", "--porcelain").splitlines()
+    return [at for x in said if x.startswith("worktree ") and (at := Path(x.removeprefix("worktree "))).is_dir()]
+
+
 class _Gits:
     """The git commands of this run that can move a branch, as git wrote them down: (names, folder, from, to) in seconds."""
 
     def __init__(self, file: Path):
         self.ran: list[tuple[set[str], str, float, float]] = []
         self.heads: dict[str, tuple[Path | None, list[tuple[str, int, str]]] | None] = {}
+        self.copies: set[str] = set()                               # the folders it asked `git worktree` for, by their last name
+        self.kept = True                                            # False: this git writes nothing of the kind
         seen: dict[str, dict] = {}
         try:
             lines = file.open("rb")
-        except FileNotFoundError:                                   # it used no git
+        except FileNotFoundError:                                   # it used no git, as far as git says
+            self.kept = tuple(map(int, re.findall(r"\d+", git(file.parents[1], "--version"))[:2])) >= (2, 22)
             return
         with lines:
             for line in lines:
@@ -71,25 +79,35 @@ class _Gits:
                     at = datetime.fromisoformat(row["time"]).timestamp()
                     one = seen.setdefault(row["sid"], {"names": set(), "in": "", "from": at})
                     one["to"] = at + (row["event"] != "atexit")      # ended by force: a moment more
-                    if row["event"] == "cmd_name":
+                    if row["event"] == "start":
+                        one["said"] = row["argv"]
+                    elif row["event"] == "cmd_name":
                         one["names"].add(row["name"])
                     elif row["event"] == "def_repo":
                         one["in"] = one["in"] or row.get("worktree") or ""
-        self.ran = [(x["names"], x["in"], x["from"], x["to"]) for x in seen.values() if x["names"] & (HERE | ANY)]
+        for x in seen.values():
+            said = x.get("said") or []
+            if "worktree" in x["names"]:
+                self.copies |= {os.path.basename(a.rstrip("/\\")) for a in said}
+            if x["names"] & (HERE | ANY) and ("branch" not in x["names"] or any(re.match(r"-[a-zA-Z]*[fmMcCdD]|--(force|move|copy|delete)", a) for a in said)):
+                self.ran.append((x["names"], x["in"], x["from"], x["to"]))
 
     def did(self, commit: str, when: int, noted: str, repo: Path) -> bool:
         """Was it one of them, when git noted this about a branch of `repo`?"""
-        usual = USUAL.match(noted)
+        usual, gone = USUAL.match(noted), False
         for names, folder, begun, ended in self.ran:
             if not int(begun) <= when <= ended or usual and usual[1] not in names and "update-ref" not in names:
                 continue
             if folder not in self.heads:
                 there = Path(folder) if folder and os.path.isdir(folder) else None
                 self.heads[folder] = ((holds.repo_dirs(there) or (None, None))[1], _noted(there, "HEAD")) if there else None
-            # what was done where a branch is checked out is in the log of HEAD there too; of a folder that is gone nobody can ask
-            if not (at := self.heads[folder]) or at[0] == repo and (names & ANY or any(x[:2] == (commit, when) for x in at[1])):
-                return True
-        return False
+            # what was done where a branch is checked out is in the log of HEAD there too
+            if at := self.heads[folder]:
+                if at[0] == repo and (names & ANY or any(x[:2] == (commit, when) for x in at[1])):
+                    return True
+            elif folder:                     # a folder that is gone: a worktree of this run's, or some other repository
+                gone = gone or os.path.basename(folder) in self.copies
+        return gone and not any(x[:2] == (commit, when) for at in _places(repo) for x in _noted(at, "HEAD"))
 
 
 class _Branches:
@@ -117,7 +135,7 @@ class _Branches:
                 continue
             if own:
                 stop.append({**row, "by": "run"})
-            elif steps and all(USUAL.match(x) and self.since <= when <= time.time() + 1 for _, when, x in steps):
+            elif gits().kept and steps and all(USUAL.match(x) and self.since <= when <= time.time() + 1 for _, when, x in steps):
                 seen.append(row)
             else:
                 stop.append(row)
@@ -187,7 +205,7 @@ class Watch:
     def env(self, env: dict[str, str]) -> None:
         if run := env.get("CCX_PARENT_RUN"):
             # git 2.22 or later: one line for each thing a git command did, no more than the first level of them
-            env.update(GIT_TRACE2_EVENT=str(self.p.runs / run / TRACE), GIT_TRACE2_EVENT_NESTING="1")
+            env.update(GIT_TRACE2_EVENT=str(self.p.runs / run / ledger.GIT_TRACE), GIT_TRACE2_EVENT_NESTING="1", GIT_TRACE2_EVENT_BRIEF="0")
 
     def settle(self, run_id: str, record: dict) -> bool:
         """Write down what changed. True: something waits for the person, so the run is no ordinary "done"."""
@@ -199,8 +217,7 @@ class Watch:
                     changed += look(log)
                 except Exception:  # noqa: BLE001
                     unknown.append(what)
-        trace = self.p.runs / run_id / TRACE
-        gits = functools.cache(lambda: _Gits(trace))          # only when a branch moved
+        gits = functools.cache(lambda: _Gits(self.p.runs / run_id / ledger.GIT_TRACE))          # only when a branch moved
         for b in self.branches:
             try:
                 stop, other = b.moved(gits)
@@ -210,8 +227,7 @@ class Watch:
             there = {"folder": str(b.cwd)} if b.cwd != self.folders[0] else {}
             changed += [{**x, **there} for x in stop]
             seen += [{**x, **there} for x in other]
-        with suppress(OSError):
-            trace.unlink(missing_ok=True)
+        ledger.drop_git_trace(self.p.runs / run_id)
         if changed or seen or unknown:
             record["outside"] = {"changed": changed, **({"moved": seen} if seen else {}), **({"not_checked": unknown} if unknown else {})}
         if not changed:
@@ -316,7 +332,7 @@ def note(out: dict, record: dict) -> None:
     if found.get("changed"):
         out["needs_lead"] = "; ".join(x for x in (out.get("needs_lead"), f"{CHANGED}: {said(record)}") if x)
     if found.get("moved"):
-        out["local_main"] = f"moved meanwhile: {_few(found['moved'])}. By git commands that this run did not start itself"
+        out["local_main"] = f"moved meanwhile: {_few(found['moved'])}. git has no note that a command of this run did it"
     if found.get("not_checked"):
         out["outside_not_checked"] = f"nobody could look whether these changed meanwhile: {', '.join(map(holds.plain, found['not_checked']))}"
 

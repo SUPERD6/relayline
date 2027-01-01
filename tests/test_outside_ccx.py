@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_remote_main import COMMIT, Project, git
 
-from ccx import firstchange, holds, needsyou, outside, ownwrites, remotemain, verdicts, waiting
+from ccx import firstchange, holds, ledger, needsyou, outside, ownwrites, remotemain, verdicts, waiting
 from ccx.config import paths
 
 
@@ -82,7 +82,7 @@ class TestAfterTheJob(Project):
 
     def test_what_somebody_else_committed_meanwhile_stops_nothing(self):
         out, rec = self.quiet(f"other:{COMMIT}")
-        self.assertIn("By git commands that this run did not start", out["local_main"])
+        self.assertIn("git has no note that a command of this run did it", out["local_main"])
 
     def test_a_branch_moved_without_a_word_of_who(self):
         git(self.repo, "switch", "-qc", "mine")
@@ -123,11 +123,35 @@ class TestAfterTheJob(Project):
         out, rec = self.ends(f"git|worktree|add|-q|{copy}|main\ngit|-C|{copy}|commit|-q|--allow-empty|-m|x\ngit|worktree|remove|{copy}\n")
         self.assertEqual([x["by"] for x in rec["outside"]["changed"]], ["run"])
 
+    def test_somebody_else_while_it_commits_in_a_repository_of_a_moment(self):
+        """A project's own tests begin repositories and throw them away."""
+        t = Path(self.tmp.name) / "t"
+        own = f"git|init|-q|{t}\n" + f"git|-C|{t}|-c|user.name=a|-c|user.email=a@example.invalid|commit|-q|--allow-empty|-m|x\n" * 3
+        out, rec = self.quiet(own + f"other:{COMMIT}" + own[own.index("\n") + 1:] + py(f"import shutil;shutil.rmtree({str(t)!r})"))
+        self.assertEqual([x["name"] for x in rec["outside"]["moved"]], ["main"])
+
+    def test_a_git_that_writes_nothing_down(self):
+        said = outside.git
+        with mock.patch.object(outside, "git", lambda cwd, *a: "git version 2.20.1" if a == ("--version",) else said(cwd, *a)):
+            self.assertFalse(outside._Gits(Path(self.tmp.name) / "a" / "b").kept)
+            b = outside._Branches(self.repo, holds.repo_dirs(self.repo)[1], ["main"])
+            git(self.repo, "commit", "-q", "--allow-empty", "-m", "x")
+            stop, other = b.moved(lambda: outside._Gits(Path(self.tmp.name) / "a" / "b"))
+        self.assertEqual(([x["by"] for x in stop], other), ([None], []))
+        self.assertTrue(outside._Gits(Path(self.tmp.name) / "a" / "b").kept)
+
+    def test_who_closes_a_run_takes_the_trace_away(self):
+        d = Path(self.tmp.name) / "run"
+        d.mkdir()
+        (d / ledger.GIT_TRACE).write_text("x")
+        self.assertTrue(ledger.claim_final(d, "stop"))
+        self.assertFalse((d / ledger.GIT_TRACE).exists())
+
     def test_git_works_for_the_job_as_it_does_for_anybody(self):
         out, rec = self.quiet("git|switch|-q|-c|mine\ngit|switch|-q|-\ngit|switch|-q|-\n" + COMMIT)
         self.assertEqual(self.codes(), [True] * 4)
         self.assertEqual(git(self.repo, "log", "-1", "--format=%gs", "-g", "mine"), "commit: work")
-        self.assertFalse((self.hub / "ccx" / "runs" / out["run_id"] / outside.TRACE).exists())
+        self.assertFalse((self.hub / "ccx" / "runs" / out["run_id"] / ledger.GIT_TRACE).exists())
 
     def test_settings_written_past_ccx(self):
         f = self.hub / "ccx" / "settings.toml"

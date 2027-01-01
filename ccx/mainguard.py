@@ -78,11 +78,13 @@ def _begun(args: list[str], short: str, *long: str) -> str | None:
 
 def _named(sub: str, args: list[str]) -> list[str]:
     """The branches the command itself names as the ones it moves."""
+    if sub == "update-ref" and "-m" in args[:-1]:
+        args = [x for i, x in enumerate(args) if "-m" not in args[max(i - 1, 0):i + 1]]
     plain = [x for x in args if not x.startswith("-")]
     short = "".join(x[1:] for x in args if re.fullmatch(r"-[A-Za-z]+", x))
     if sub == "branch":
         if set(short) & set("dDmM") or {"--delete", "--move"} & set(args):
-            return plain
+            return plain if len(plain) != 1 or set(short) & set("dD") or "--delete" in args else ["HEAD"]       # one name: for this branch
         return plain[:1] if "f" in short or "--force" in args else plain[-1:] if "C" in short else []
     if sub == "update-ref":
         return [plain[0]] if plain else []
@@ -172,7 +174,7 @@ def refuses(text: str, at: Path, repos: list[str], mains: list[str]) -> str | No
         sub, args, on = rest[0], rest[1:], now_on.get(found[2], found[1])
         told = [x.removeprefix("refs/heads/") for x in _named(sub, args)]
         if sub in MOVES and not set(MOVES[sub]) & set(args) or sub == "reset" and _resets(args, place) or \
-                sub == "pull" and _pulls(args, on) or sub == "update-ref" and "HEAD" in told:
+                sub == "pull" and _pulls(args, on) or "HEAD" in told:
             told.append(on)
         for branch in told:
             if any(fnmatch.fnmatchcase(branch, x) for x in mains):
@@ -192,7 +194,8 @@ def main(argv: list[str]) -> int:
     """The tool call as JSON on stdin; exit 2 with the reason on stderr refuses it."""
     try:
         of, call = json.loads(argv[0]), json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
-        why = refuses(call["tool_input"]["command"], Path(call.get("cwd") or os.getcwd()), of["repos"], of["mains"])
+        said = call["tool_input"]["command"]
+        why = refuses(said.replace("\\", "/") if call.get("tool_name") == "PowerShell" else said, Path(call.get("cwd") or os.getcwd()), of["repos"], of["mains"])
     except Exception:  # noqa: BLE001 — what cannot be read is judged by the permission rules alone
         return 0
     if why:

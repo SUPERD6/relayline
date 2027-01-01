@@ -41,7 +41,7 @@ def refused(place: Path, command: str, at: str = "repo") -> str | None:
     "if true; then git commit -m x; fi",
     "git switch mine; git checkout main && git merge mine", "git switch -c fix; git switch main; git commit -m x", "git checkout f.py && git commit -m x",
     "(cd ../other && ls); git commit -m x", "git commit -m x 2>&1 | tail -3", "git reset --hard HEAD~1 >/dev/null", "git pull . mine",
-    "git pull origin mine"])
+    "git pull origin mine", "git update-ref -m why refs/heads/main abc", "git branch -m new"])
 def test_written_out_it_is_refused(place, command):
     assert "main branch of this project" in refused(place, command)
 
@@ -73,6 +73,8 @@ def test_a_call_it_cannot_read_goes_through(place):
         return subprocess.run([hook["command"], *hook["args"]], input=said, capture_output=True, cwd=place / "other")
     assert call(b"no json").returncode == call(b"{}").returncode == 0
     r = call(json.dumps({"cwd": str(place / "repo"), "tool_input": {"command": "git commit -m x"}}).encode())
+    shell = {"tool_name": "PowerShell", "tool_input": {"command": f"cd {str(place / 'repo').replace('/', chr(92))}; git commit -m x"}}
+    assert call(json.dumps(shell).encode()).returncode == 2
     assert r.returncode == 2 and b"ccx refused this command" in r.stderr
 
 

@@ -15,7 +15,7 @@ import socket
 import sys
 import time
 from collections import defaultdict
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from . import happened, hookbudget, oslock, ownwrites
@@ -1186,7 +1186,17 @@ def claim_final(run_dir: Path, by: str) -> bool:
     """Only one writer closes a run (its own ccx process, or `ccx stop` when that process is gone): the first to
     create final.lock writes the final state and the ledger row; the other leaves both alone. #1132: the file also
     names the machine and the process (`host`, `start`), so a closer that died before its row can be told apart."""
-    return _claim(run_dir / "final.lock", by)
+    if got := _claim(run_dir / "final.lock", by):
+        drop_git_trace(run_dir)
+    return got
+
+
+GIT_TRACE = "git-trace.jsonl"       # which git commands its AI gave and when (outside.py): with every word of them, so only while it works
+
+
+def drop_git_trace(run_dir: Path) -> None:
+    with suppress(OSError):
+        (run_dir / GIT_TRACE).unlink(missing_ok=True)
 
 
 def _claim(f: Path, by: str) -> bool:
