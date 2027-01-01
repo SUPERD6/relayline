@@ -276,7 +276,7 @@ class Watch:
             ref, _, when = at.removesuffix("}").rpartition("@{")
             name = next((x for x in self.remotes if ref.startswith(f"refs/remotes/{x}/")), "")
             if (name or of) and when.isdigit():
-                out.append((name, ref.removeprefix(f"refs/remotes/{name}/"), commit, outside.how(what), int(when)))
+                out.append((name, ref.removeprefix(f"refs/remotes/{name}/"), commit, what, int(when)))
         return out
 
     def _from_here(self, commit: str, log: list[tuple[str, str, str, str, int]]) -> bool:

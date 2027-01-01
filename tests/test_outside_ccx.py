@@ -86,13 +86,13 @@ class TestAfterTheJob(Project):
 
     def test_a_branch_moved_without_a_word_of_who(self):
         git(self.repo, "switch", "-qc", "mine")
-        for does in ("git|branch|-f|main|HEAD\n", "other:git|update-ref|refs/heads/main|HEAD\n"):
+        for does, by in (("git|branch|-f|main|HEAD\n", "run"), ("other:git|update-ref|refs/heads/main|HEAD\n", None)):
             with self.subTest(does):
                 git(self.repo, "commit", "-q", "--allow-empty", "-m", "x")
                 out, rec = self.work_on(does)
                 self.assertEqual(rec["kind"], "changed_outside")
-                self.assertIsNone(rec["outside"]["changed"][0]["by"])
-                self.assertIn("by somebody else at work here, which ccx cannot tell", out["needs_lead"])
+                self.assertEqual(rec["outside"]["changed"][0]["by"], by)
+                self.assertIn("by a git command of this run" if by else "by somebody else at work here, which ccx cannot tell", out["needs_lead"])
 
     def test_main_that_only_followed_the_remote(self):
         other = Path(self.tmp.name) / "other"
@@ -101,6 +101,33 @@ class TestAfterTheJob(Project):
         git(other, "push", "-q", "origin", "HEAD:main")
         out, rec = self.quiet("other:git|pull|-q|--ff-only|origin|main\n")
         self.assertNotIn("outside", rec)
+
+    def test_a_branch_of_the_remote_that_is_not_this_one(self):
+        git(self.repo, "switch", "-qc", "feature")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "nobody looked at it")
+        git(self.repo, "push", "-q", "origin", "feature")
+        git(self.repo, "switch", "-q", "main")
+        out, rec = self.ends("git|merge|-q|--ff-only|origin/feature\n")
+        self.assertEqual([x["by"] for x in rec["outside"]["changed"]], ["run"])
+
+    def test_what_another_command_did_at_that_moment_is_not_this_runs(self):
+        copy = Path(self.tmp.name) / "copy"
+        git(self.repo, "worktree", "add", "-q", "-b", "mine", str(copy))
+        commit = "git|-C|{}|commit|-q|--allow-empty|-m|x\n"
+        out, rec = self.quiet(commit.format(copy) + f"other:{COMMIT}" + commit.format(copy))
+        self.assertEqual([x["name"] for x in rec["outside"]["moved"]], ["main"])
+
+    def test_a_copy_that_is_gone_again(self):
+        git(self.repo, "switch", "-qc", "mine")
+        copy = Path(self.tmp.name) / "copy"
+        out, rec = self.ends(f"git|worktree|add|-q|{copy}|main\ngit|-C|{copy}|commit|-q|--allow-empty|-m|x\ngit|worktree|remove|{copy}\n")
+        self.assertEqual([x["by"] for x in rec["outside"]["changed"]], ["run"])
+
+    def test_git_works_for_the_job_as_it_does_for_anybody(self):
+        out, rec = self.quiet("git|switch|-q|-c|mine\ngit|switch|-q|-\ngit|switch|-q|-\n" + COMMIT)
+        self.assertEqual(self.codes(), [True] * 4)
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%gs", "-g", "mine"), "commit: work")
+        self.assertFalse((self.hub / "ccx" / "runs" / out["run_id"] / outside.TRACE).exists())
 
     def test_settings_written_past_ccx(self):
         f = self.hub / "ccx" / "settings.toml"
@@ -113,6 +140,25 @@ class TestAfterTheJob(Project):
         out, rec = self.while_it_works("config", "set", "ui.lang", "zh")
         self.assertIn("zh", (self.hub / "ccx" / "settings.toml").read_text(encoding="utf-8"))
         self.assertNotIn("outside", rec)
+
+    def test_what_else_the_person_does_meanwhile_with_ccx(self):
+        """A command that is let go of, a queue begun anew, another hub."""
+        from ccx import config, queuecopy, testcmd
+        with mock.patch.dict(os.environ, self.env):
+            p = paths()
+        testcmd.agree(p, self.repo, "pytest", {})
+        f = p.state / "queues" / ("0" * 64 + ".jsonl")
+        f.parent.mkdir(exist_ok=True)
+        f.write_bytes(b'{"root": "r", "node": "n"}\n{"a": 1}\n')
+        watch = outside.Watch(p, [self.repo], config.load_config(p))
+        with mock.patch.dict(os.environ, self.env):
+            testcmd.forget(p, self.repo)
+            with mock.patch.multiple(queuecopy, copy_of=lambda *_: f, _head=lambda *_: {"root": "r", "node": "n"}, _mirror=lambda *_: True):
+                queuecopy.begin_anew(p, self.repo, b'{"b": 1}', lambda: None)
+            config.save_hub(Path(self.tmp.name) / "hub2")
+        record = {}
+        self.assertFalse(watch.settle("r-1", record), record)
+        self.assertEqual(f.read_bytes().count(b'{"a": 1}'), 0)
 
     def test_a_yes_written_past_ccx(self):
         d = self.hub / "ccx" / "may-change"
@@ -198,6 +244,19 @@ class TestWhoWrote(unittest.TestCase):
         self.put("d")                                   # ccx wrote last, on top of somebody else's
         self.assertFalse(self.explained("a"))
 
+    def test_what_it_wrote_just_before_the_job_began(self):
+        self.put("a", said=False)
+        self.put("b")
+        begun = time.time()
+        self.put("c")
+        rows = ownwrites.rows(self.state, 0)
+        for was, good in (("b", True), ("a", True), ("x", False)):
+            self.assertEqual(ownwrites.explains(rows, self.f, ownwrites.digest(was.encode()), begun=begun), good)
+        self.put("x", said=False)
+        self.put("b")
+        self.put("d")
+        self.assertFalse(ownwrites.explains(ownwrites.rows(self.state, 0), self.f, ownwrites.digest(b"b"), begun=begun))
+
     def test_from_inside_a_job_it_says_nothing_for_it(self):
         self.put("a", said=False)
         self.put("b", CCX_DEPTH="1")
@@ -211,12 +270,3 @@ class TestWhoWrote(unittest.TestCase):
     def test_no_content_is_kept(self):
         self.put("key = 'sesame-open'")
         self.assertNotIn("sesame", (self.state / ownwrites.LOG).read_text())
-
-
-class TestTheSign(unittest.TestCase):
-    def test_what_git_would_have_noted(self):
-        for noted, was in {"ccx-run-1-a: fix it": "commit: fix it", "ccx-run-1: Fast-forward": "merge: Fast-forward",
-                           "ccx-run-1: Merge made by the 'ort' strategy.": "merge: Merge made by the 'ort' strategy.",
-                           "ccx-run-1 (finish): refs/heads/f onto 1": "rebase (finish): refs/heads/f onto 1",
-                           "ccx-run-1: updating HEAD": "reset: updating HEAD", "commit: ccx-run-1: x": "commit: ccx-run-1: x"}.items():
-            self.assertEqual(outside.how(noted), was)

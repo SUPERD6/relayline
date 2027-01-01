@@ -122,9 +122,9 @@ class TestTheWayThere(Project):
         """Nothing is written down that could outlive the job: while it runs, git's settings are as they were."""
         settings, seen = self.repo / ".git" / "config", Path(self.tmp.name) / "seen"
         was = settings.read_bytes()
-        self.work_on(f"{COMMIT}git|push|origin|HEAD:side\nother:git|push|origin|HEAD:side\n"
+        self.work_on(f"{APART}{COMMIT}git|push|origin|HEAD:side\nother:git|push|origin|HEAD:side\n"
                      f"{sys.executable}|-c|import shutil; shutil.copy({str(settings)!r}, {str(seen)!r})", code=0)
-        self.assertEqual(self.codes(), [True, False, True, True])
+        self.assertEqual(self.codes(), [True, True, False, True, True])
         self.assertEqual((seen.read_bytes(), settings.read_bytes()), (was, was))
         self.assertTrue(git(self.origin, "rev-parse", "side"))
         self.assertNotIn("GIT_CONFIG_PARAMETERS", os.environ)
@@ -220,7 +220,7 @@ class TestWhatMoved(Project):
         self.assertEqual((rec["kind"], rec["main_moved_from"]), ("main_moved", "no_changes"), out)
 
     def test_another_branch_is_nobody_s_business(self):
-        _, rec = self.work_on(f"{COMMIT}other:git|push|origin|HEAD:feature", code=0)
+        _, rec = self.work_on(f"{APART}{COMMIT}other:git|push|origin|HEAD:feature", code=0)
         self.assertEqual(rec["remote_main"], {"moved": []})
 
     def test_a_default_branch_of_another_name(self):

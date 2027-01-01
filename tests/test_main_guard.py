@@ -38,7 +38,10 @@ def refused(place: Path, command: str, at: str = "repo") -> str | None:
     "git reset --hard HEAD~1", "git branch -f main mine", "git branch -D main", "git update-ref refs/heads/main abc", "git update-ref HEAD abc",
     "git checkout -B main mine", "git switch -C release/1 x", "git push . mine:main", "git fetch . mine:main", "git -c a.b=x -C . commit -m x",
     "git.exe commit -m x", "(git commit -m x)", "# note\ngit commit -m x", "cat <<EOF > f\nhello\nEOF\ngit commit -m x",
-    "if true; then git commit -m x; fi"])
+    "if true; then git commit -m x; fi",
+    "git switch mine; git checkout main && git merge mine", "git switch -c fix; git switch main; git commit -m x", "git checkout f.py && git commit -m x",
+    "(cd ../other && ls); git commit -m x", "git commit -m x 2>&1 | tail -3", "git reset --hard HEAD~1 >/dev/null", "git pull . mine",
+    "git pull origin mine"])
 def test_written_out_it_is_refused(place, command):
     assert "main branch of this project" in refused(place, command)
 
@@ -48,7 +51,10 @@ def test_written_out_it_is_refused(place, command):
     "git reset", "git reset f.py", "git reset HEAD f.py", "git reset -- f.py", "git reset --hard", "git branch x main", "git branch -f mine main",
     "git checkout main", "git checkout -b main2", "git fetch origin main", "git pull", "git commit --dry-run", "cd $X && git commit -m x",
     "cd {top}/other && git commit -m x", "git -C {top}/other commit -m x", "cd {top}/copy && git commit -m x", "git push origin HEAD:main",
-    "rg 'git commit' .", "# git commit", "git commit-graph write", "echo \"unclosed"])
+    "rg 'git commit' .", "git switch -c fix && git commit -m x", "git checkout -qb fix; git commit -m 'a > b'",
+    "git checkout --detach; git commit -m x", "git switch -; git commit -m x", "git checkout fix; git commit -m x",
+    "mkdir t && cd t && git init -q && git commit -m x", "git clone -q x t; cd t; git commit -m x", "git reset --hard 2>&1", "git reset >/dev/null",
+    "git pull -q origin main", "(cd ../other && git commit -m x)", "cat <<<'git commit'", "# git commit", "git commit-graph write", "echo \"unclosed"])
 def test_everything_else_goes_through(place, command):
     assert refused(place, command) is None
 

@@ -56,10 +56,11 @@ def _add(state: Path, row: dict) -> None:
         out.write((json.dumps({"at": time.time(), **row, **({"in": True} if _in_job() else {})}) + "\n").encode())
 
 
-def about(path: Path, new: bytes | None) -> None:
-    """ccx is about to write `new` there (None: to remove it). Said before, so that who finds the new content finds this too."""
+def about(path: Path, new: bytes | None, state: Path | None = None) -> None:
+    """ccx is about to write `new` there (None: to remove it). Said before, so that who finds the new content finds this too.
+    state: ccx's folder in the hub, for a file that is not in it."""
     with suppress(OSError, ValueError, IndexError):
-        if (state := _state(path)) and state.name == "ccx" and state.is_dir():
+        if (state := state or _state(path)) and state.name == "ccx" and state.is_dir():
             _add(state, {"f": key(path), "was": digest(read(path)), "is": digest(new)})
 
 
@@ -69,10 +70,14 @@ def added(path: Path, line: bytes) -> None:
         _add(path.parent, {"f": key(path), "line": digest(line.strip())})
 
 
-def put_in_order(ledger: Path) -> None:
-    """ccx is about to write the whole ledger anew."""
+def put_in_order(path: Path, state: Path) -> None:
+    """ccx is about to write the whole ledger anew, or the person begins a queue anew."""
     with suppress(OSError, ValueError):
-        _add(ledger.parent, {"f": key(ledger)})
+        _add(state, {"f": key(path), "anew": True})
+
+
+def anew(log: list[dict], path: Path, in_job: bool = True) -> bool:
+    return any(r.get("anew") and r["f"] == key(path) and (in_job or not r.get("in")) for r in log)
 
 
 def rows(state: Path, since: float) -> list[dict]:
@@ -86,10 +91,11 @@ def rows(state: Path, since: float) -> list[dict]:
     return out
 
 
-def explains(log: list[dict], path: Path, was: str | None, in_job: bool = False) -> bool:
-    """Did ccx write all that became of `path` since it was `was` (None: not known)? Not when somebody else wrote it in between, even
-    if ccx did last. `in_job`: what an AI's own ccx commands wrote counts too."""
+def explains(log: list[dict], path: Path, was: str | None, in_job: bool = False, begun: float = 0.0) -> bool:
+    """Did ccx write all that became of `path` since it was `was` at `begun` (None: not known)? Not when somebody else wrote it in
+    between, even if ccx did last. `in_job`: what an AI's own ccx commands wrote counts too."""
     own = [r for r in log if r["f"] == key(path) and "is" in r and (in_job or not r.get("in"))]
+    own = own[max((i + 1 for i, r in enumerate(own) if r["is"] == was and r["at"] < begun), default=0):]      # what it began with
     made = {r["is"] for r in own}
     strange = {r.get("was") for r in own} - made - {was}
     return digest(read(path)) in made and len(strange) <= (was is None)

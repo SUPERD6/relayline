@@ -91,9 +91,13 @@ def lift(p: Paths, yes: bool) -> dict:
         print("Allow new dispatch in this hub? [y/N] ", end="", file=sys.stderr, flush=True)
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
             raise ValueError("Lift cancelled. Dispatch setting unchanged.")
+    unmark(p)
+    return {"dispatch_paused": False}
+
+
+def unmark(p: Paths) -> None:
     ownwrites.about(dispatch_mark(p), None)
     dispatch_mark(p).unlink(missing_ok=True)
-    return {"dispatch_paused": False}
 
 
 def queue_request(p: Paths, qid: str) -> Path:

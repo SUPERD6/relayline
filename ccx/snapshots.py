@@ -28,7 +28,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import beside, events, holds, ledger, lineends, oslock, outside, recover
+from . import beside, events, holds, ledger, lineends, oslock, recover
 from .config import Paths, load_config
 from .gitpaths import canonical, places, worktree_repo
 from .jsonfile import atomic_json
@@ -507,20 +507,9 @@ def sweep(p: Paths) -> list[str]:
 
 
 def _log(g: Git) -> list[list[str]]:
-    """The folder's own log of HEAD, newest first: [commit, how it came there]. Where a run signed it (outside.py), git leaves out whether a
-    commit was amended or picked from elsewhere: the one has the parent of what was there, the other an author's date of its own."""
-    rc, out, _ = g.run("log", "-g", "--no-show-signature", "--no-color", "--format=%H%x09%P%x09%at%x09%ct%x09%gs", "HEAD")
-    rows = [(row.split("\t", 4) + [""] * 4)[:5] for row in out.decode("utf-8", "replace").split("\n") if row] if rc == 0 else []
-    told = []
-    for i, (at, parents, wrote, came, noted) in enumerate(rows):
-        what = outside.how(noted)
-        if what != noted and what.startswith("commit: ") and i + 1 < len(rows):
-            if rows[i + 1][0] not in parents.split():
-                what = what.replace("commit: ", "commit (amend): ", 1)
-            elif wrote != came:
-                what = what.replace("commit: ", "cherry-pick: ", 1)
-        told.append([at, what])
-    return told
+    """The folder's own log of HEAD, newest first: [commit, how it came there]."""
+    rc, out, _ = g.run("log", "-g", "--no-show-signature", "--no-color", "--format=%H%x09%gs", "HEAD")
+    return [(row.split("\t", 1) + [""])[:2] for row in out.decode("utf-8", "replace").split("\n") if row] if rc == 0 else []
 
 
 def _commits(g: Git, was: str | None, now: str | None, had: int | None) -> dict:

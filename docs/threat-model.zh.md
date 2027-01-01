@@ -109,11 +109,11 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 - **这台电脑上的主线、ccx 的设置、你点过头的记录、以前的活的记录**：每件能改文件的活，开工前和干完后都比一次（`ccx/outside.py`）。看的是这台电脑上这个仓库里和上面同样的几个分支、
   `ccx/own_files.py` 列的那些文件，还有账本和已经结束的活的记录。哪样变了、ccx 又没有对应命令的记录，这件活就不算平常做完（`changed_outside`）：回执写清变了什么，
   谁也不会把它重做一遍，「等你处理」里会有一行命令，你看过以后再敲（`ccx held "文件夹" --kind outside --ok`）。ccx 不会替你改回去。
-  **是谁改的**，看得出来才说：干活的 AI 自己起的 git 动了分支，git 会记下是哪件活。你或别的会话这期间在那里提交、合并、拉取，不拦，只在回执里提一句；
-  分支只是跟上了远端，或者你用 ccx 命令改的，就不提。其余的，比如手改了设置文件，ccx 分不清是这件活改的还是别人改的，会照实说分不清。
-  本来就没做成的活保持原来的结局。这是发现得了，不是防得住。
+  **是谁改的**，看得出来才说：干活的 AI 让 git 办过哪些事、什么时候，git 会记下来（要 git 2.22 或更新；活结束就删掉）。你或别的会话这期间在那里提交、合并、拉取，不拦，只在回执里提一句；
+  分支只是跟上了远端同名的那个，或者你用 ccx 命令改的，就不提。其余的，比如手改了设置文件，ccx 分不清是这件活改的还是别人改的，会照实说分不清。
+  本来就没做成的活保持原来的结局。这是发现得了，不是防得住。管不到的：`ccx relay continue` 开的会话（它自己就是主导），还有 ccx 自己半路被结束的时候。
 - **能改文件的 Claude 子智能体**，把会动主线的 git 命令直接写出来时会被挡下（`git commit`、`git merge`、`git reset`、`git branch -f` 这一类，`ccx/mainguard.py`，`run.json` 里的 `main_guard`）；
-  在它自己的 worktree 里提交照常。这同样**不是一堵墙**：它看的是命令本身，看不到命令启动的程序做了什么。要 Claude Code 2.1.295 或更新。
+  在它自己的 worktree 里提交照常。这同样**不是一堵墙**：它看的是命令本身，看不到命令启动的程序做了什么。要 Claude Code 2.1.295 或更新；`main_guard` 只说明 ccx 把这个钩子交给了它，你或项目的 Claude 设置里写了 `disableAllHooks` 的，照样不起作用。
 - **替你说「同意」、替你判活做得对不对**，ccx 派出去的 AI 也办不了：`ccx run` 的 `--approved`、`--autonomy`、
   `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx batch`、`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
   `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`，还有 `ccx mem accept`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。

@@ -135,13 +135,15 @@ desktop.
   change files (`ccx/outside.py`): the same branches as above in the repository on this computer, the files `ccx/own_files.py` names, and the
   ledger with the records of jobs that had ended. When one changed and ccx has no note of a command for it, the job is no ordinary done
   (`changed_outside`): the receipt says what changed, nothing does the work again, and "waiting for you" shows the line to type once you have looked
-  (`ccx held "FOLDER" --kind outside --ok`). ccx puts nothing back. **Who it was** is said only where something shows it: git notes which job moved a branch
-  when that job's AI started it. What you or another session commit, merge or pull there meanwhile stops nothing and is a line on the receipt; a branch that only
-  followed the remote, and what you change with a ccx command, is not mentioned. Of everything else, such as a settings file edited by hand, ccx
-  cannot tell whether it was the job or somebody else, and says so. A job that failed anyway keeps its own ending. This notices a change, it does not prevent one.
+  (`ccx held "FOLDER" --kind outside --ok`). ccx puts nothing back. **Who it was** is said only where something shows it: git writes down which commands the
+  job's AI gave it and when (git 2.22 or later; removed when the job has ended). What you or another session commit, merge or pull there meanwhile stops nothing and is a line on the receipt; a branch that only
+  followed the one of its name on the remote, and what you change with a ccx command, is not mentioned. Of everything else, such as a settings file edited by hand, ccx
+  cannot tell whether it was the job or somebody else, and says so. A job that failed anyway keeps its own ending. This notices a change, it does not prevent one. Not covered: a
+  session that `ccx relay continue` starts, which is a lead of its own, and a ccx that was itself ended midway.
 - **A Claude sub-agent that may change files** is refused the git commands that would move such a branch, where it writes them out (`git commit`, `git merge`, `git reset`,
   `git branch -f` and the like, `ccx/mainguard.py`, `main_guard` in `run.json`); in a worktree of its own it commits as before. This is **no wall** either: it reads the command, not what a
-  program does that the command starts. Needs Claude Code 2.1.295 or later.
+  program does that the command starts. Needs Claude Code 2.1.295 or later; `main_guard` says whether ccx gave it the hook, and a `disableAllHooks` in your or the
+  project's Claude settings turns it off all the same.
 - **Saying yes for you, or judging work** is not done for an AI ccx started either: `--approved`, `--autonomy`,
   `--proposal` and `--rules-ok` on `ccx run`, `--no-copy` on `ccx run` and `ccx resume`, `--approved` on `ccx batch`, `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
   `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`, `ccx mem accept`. It is told to
