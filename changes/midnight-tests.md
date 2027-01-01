@@ -1,0 +1,1 @@
+- Tests: one of `tests/test_went_on_1829.py` no longer fails between midnight and one o'clock of the machine's time (#2365).
