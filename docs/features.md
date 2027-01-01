@@ -2751,8 +2751,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - It is kept in ccx's own folder, not in the project: nothing in a repository can switch one on. A sub-agent cannot set
     it; when the AI you talk to does, you are asked or told, as for other settings that let more happen by themselves.
   - It runs in the new worktree as a check does: without the keys that checks do not get, for at most 15 minutes, and `ccx stop`
-    ends it, and `ccx stop --all` names what it left running (not on Windows, where that is ended too;
-    not macOS's own programs such as `/bin/bash`, whose environment it hides). What it prints is kept in the run's folder as `prepare.stdout.log` and `prepare.stderr.log`.
+    ends it, and `ccx stop --all` names what it left running when a stop ended it
+    (not after the 15 minutes; not on Windows, where that is ended too; not macOS's own programs such as `/bin/bash`, nor the
+    others that `ccx stop` cannot find after an agent). What it prints is kept in the run's folder as `prepare.stdout.log` and `prepare.stderr.log`.
   - When it does not end well, no agent starts and nothing is spent; it says what the command printed. A piece of a list
     stays waiting. The new worktree stays there to look at; `ccx project prune` lists it. A yes for this one run is used up by then.
   - The same when it changed files that git does not ignore: they would be taken for the agent's work and committed with it.

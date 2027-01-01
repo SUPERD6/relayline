@@ -1,5 +1,6 @@
 """One command of the person's gets a new worktree ready before its agent starts (#1600): theirs alone, and no agent starts
 in a folder that is half ready."""
+import contextlib
 import errno
 import json
 import os
@@ -117,34 +118,44 @@ class TestPrepare(AcceptEnv):
         while not ((folder / "run.json").exists() and (Path(self.rec(rid)["cwd"]) / "ready.txt").exists()):
             assert time.monotonic() < end, (folder / "bg.log").read_text(encoding="utf-8")
             time.sleep(0.1)
+        assert self.rec(rid)["host"] == socket.gethostname()          # from the start: by that a later stop looks for what it left, however it ended
         self.ccx("stop", "--all", "--wait", "30")
         while self.rec(rid)["state"] == "running":
             assert time.monotonic() < end, self.rec(rid)
             time.sleep(0.1)
         assert self.rec(rid)["kind"] == "user_stopped" and not self.asked(), self.rec(rid)
-        assert self.rec(rid)["host"] == socket.gethostname()          # by that the next stop looks for what it left, also where the check does not say so (macOS)
 
     @pytest.mark.skipif(os.name == "nt", reason="on Windows the Job Object ends it")
     def test_what_it_leaves_at_work_is_named_by_a_stop(self):
-        (self.work / "get.py").write_text("import subprocess, sys, time\nx = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(100)'], "
-                                          "start_new_session=True)\nopen('log.txt', 'w').write(str(x.pid))\nopen('ready.txt', 'w').close()\ntime.sleep(100)\n", encoding="utf-8")
+        (self.work / "get.py").write_text("import os, subprocess, sys, time\nx = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(100)'], "
+                                          "start_new_session=True)\nopen('log.txt', 'w').write(f'{x.pid} {os.getpid()}')\nopen('ready.txt', 'w').close()\ntime.sleep(100)\n", encoding="utf-8")
         git(self.work, "commit", "-qam", "one that starts another")
         self.j("project", "prepare", self.cmd)
-        rid = self.go("--worktree", "--bg")["run_id"]
-        folder, end = Path(self.hub) / "ccx" / "runs" / rid, time.monotonic() + 60
-        while not ((folder / "run.json").exists() and (Path(self.rec(rid)["cwd"]) / "ready.txt").exists()):
-            assert time.monotonic() < end, (folder / "bg.log").read_text(encoding="utf-8")
-            time.sleep(0.1)
-        pid = int((Path(self.rec(rid)["cwd"]) / "log.txt").read_text(encoding="utf-8"))
-        try:
-            self.ccx("stop", rid)
-            while self.rec(rid)["state"] == "running":
-                assert time.monotonic() < end, self.rec(rid)
-                time.sleep(0.1)
-            said = self.ccx("stop", "--all")
-            assert f'"pid": {pid}' in said.stdout, said.stdout + said.stderr
-        finally:
-            os.kill(pid, signal.SIGKILL)
+        for ccx_dies in (False, True):                           # then the command itself is at work, too
+            with self.subTest(ccx_dies=ccx_dies):
+                rid = self.go("--worktree", "--bg")["run_id"]
+                folder, end = Path(self.hub) / "ccx" / "runs" / rid, time.monotonic() + 60
+                while not ((folder / "run.json").exists() and (Path(self.rec(rid)["cwd"]) / "ready.txt").exists()):
+                    assert time.monotonic() < end, (folder / "bg.log").read_text(encoding="utf-8")
+                    time.sleep(0.1)
+                left = [int(x) for x in (Path(self.rec(rid)["cwd"]) / "log.txt").read_text(encoding="utf-8").split()]
+                try:
+                    if ccx_dies:
+                        os.kill(self.rec(rid)["started_by"]["pid"], signal.SIGKILL)
+                        for f in (folder, *folder.rglob("*")):      # ten minutes later: a stop closes it then
+                            os.utime(f, (time.time() - 700,) * 2)
+                    self.ccx("stop", rid)
+                    while self.rec(rid)["state"] == "running":
+                        assert time.monotonic() < end, self.rec(rid)
+                        time.sleep(0.1)
+                    said = self.ccx("stop", "--all")
+                    for pid in left if ccx_dies else left[:1]:
+                        assert f'"pid": {pid}' in said.stdout, (self.rec(rid), said.stdout + said.stderr)
+                finally:
+                    for pid in left:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(pid, signal.SIGKILL)
+                self.ccx("stop", "--lift", "--yes")
 
     def test_going_on_after_it_failed_is_no_way_round(self):
         self.j("project", "prepare", f'"{PY}" -c "open(\'made.txt\', \'w\').write(\'x\')"')
