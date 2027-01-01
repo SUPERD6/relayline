@@ -1966,7 +1966,7 @@ plan `files` stays the routing estimate) run as one run of up to `max_pieces` (5
 That run never escalates and starts no sub-agents of its own. Afterwards each piece is judged on its own: by its
 `check` when it has one (whatever the run's overall status), else by its own `[id] done|partial|failed` line in the
 summary; a piece with neither is `unconfirmed` (not done, not redone: look at the diff). A piece whose check
-passed but ran no test (`--collect-only`, say), or does not show that one ran ([when a check counts](check-counts.md)), is
+passed but ran no test (`--collect-only`, say), does not show that one ran, or reports one that failed ([when a check counts](check-counts.md)), is
 `unverified`: not done unless a review passed the whole diff, and not redone; what
 its own line calls failed or partial stays that and is redone. (A piece that found no other to be merged with runs and is told of like any run.) Pieces not done get one
 follow-up in the same session; a piece whose check still fails, or that still reports failed or partial, becomes a

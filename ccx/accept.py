@@ -28,12 +28,13 @@ from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
                printed, queue as wq, staging, stillthere, testcmd, unfinished, wholejob)
-from .assessment import EACH_OTHER, assess, each_by_another, late_problems, not_seen_to_run, open_issues, review_status, unseen_before
+from .assessment import EACH_OTHER, assess, each_by_another, evidence_source, late_problems, not_seen_to_run, open_issues, review_status, unseen_before
 from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
 from .lang import Keyed
 from .stillthere import came_in, tip_of, few as _few, merge_tree, names as _names, not_all_there, record as _rec
+from .testsran import NOTE_FAILED
 from .verdicts import check_not_counted, evidence
 from .workspace import canonical, contains, full_tree, run_check, worktree_repo
 
@@ -1276,14 +1277,18 @@ def _alone(step: dict, cfg: dict) -> str | None:
 
 
 def _no_answer(p, it: dict, chk: dict | None, named: bool = False) -> str | None:
-    """#2314: why a check that passed cannot let this piece in: it ran no test, or nothing shows that one ran, and
+    """#2314: why a check that passed cannot let this piece in: it ran no test, nothing shows that one ran, or one failed, and
     nobody has said the work is right (no verdict, no independent review; `named`: they do so now, by naming an
-    unverified piece). None when it can, or when it failed."""
+    unverified piece). Of a failure that the report of its run did not show yet, only a verdict speaks. None when it can, or
+    when it failed."""
     if not chk or not chk["passed"] or not (why := not_seen_to_run(chk)):
         return None
     run_id = wq.run_that_counts(it)
     rec = _rec(p, run_id)
-    if named or rec and evidence({**wholejob.whole(p, rec), "check": chk}):
+    job = wholejob.whole(p, rec) if rec else {}
+    source = rec and evidence_source({**job, "check": chk})
+    new = chk.get("note") == NOTE_FAILED != (job.get("check") or {}).get("note")
+    if source == "verdict" or not new and (named or source):
         return None
     again = f", then `ccx q accept {it['id']}` again" if it.get("worktree") else ""
     return (f"the check does not count: {why} (once you have looked at the work and it is right: `ccx verify {run_id} "
