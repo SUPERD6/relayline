@@ -69,11 +69,15 @@ def test_plans_for_the_preregistered_commands():
     assert a2["n"] == 192 and a2["cap_usd"] >= 8
 
 
-@pytest.mark.parametrize("name, here", [("round2-tasks/manifest.json", 4), ("round2-bc/b-manifest.json", 24)])
-def test_the_frozen_files_are_the_ones_of_the_manifest(name, here):
+@pytest.mark.parametrize("name, here, whole", [      # `whole`: as the preregistration states it
+    ("round2-tasks/manifest.json", 4, "c7bc6a6d0977e89798d95c509db5999281c3d348e92591636c5abaf019dee0bb"),
+    ("round2-bc/b-manifest.json", 24, "a522a2cf61c161d19f6afdc5ca0b311045f0d8b3678a7cf1624fd74b03f9a0de")])
+def test_the_frozen_files_are_the_ones_of_the_manifest(name, here, whole):
     """The manifest also names the files that moved to the tag; every other one is here, as it was frozen."""
-    files = json.loads((DATA / name).read_text(encoding="utf-8"))["files"]
-    kept = [f for f in files if not f["path"].startswith(MOVED)]
+    data = json.loads((DATA / name).read_text(encoding="utf-8"))
+    canon = json.dumps(data["files"], sort_keys=True, separators=(",", ":")).encode("utf-8")       # as R.manifest does
+    assert hashlib.sha256(canon).hexdigest() == data["sha256"] == whole
+    kept = [f for f in data["files"] if not f["path"].startswith(MOVED)]
     assert len(kept) == here
     assert [f["path"] for f in kept if R.file_digest(ROOT / f["path"]) != f["sha256"]] == []
 
