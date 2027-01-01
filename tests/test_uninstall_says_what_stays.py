@@ -144,8 +144,8 @@ def test_a_comment_between_ccx_s_hooks_stays_in_the_file(machine):
     assert f.read_text(encoding="utf-8").strip() == "# my own words" and not list(f.parent.glob("*.ccx-backup-*"))
 
 
-@pytest.mark.parametrize("edit", ("none", "comment", "setting", "strange"))
-def test_what_was_added_to_a_server_of_ccx_s_is_in_a_copy(machine, edit, tmp_path):
+@pytest.mark.parametrize("edit", ("none", "comment", "setting", "strange", "env", "args"))
+def test_what_was_added_to_a_server_of_ccx_s_is_in_a_copy(machine, edit, tmp_path, capsys):
     """Its own command takes the whole table away, before anything else is changed."""
     (tmp_path / "code").mkdir()
     f = machine / ".codex" / "config.toml"
@@ -153,15 +153,30 @@ def test_what_was_added_to_a_server_of_ccx_s_is_in_a_copy(machine, edit, tmp_pat
     assert cli.main(["sync", "--apply", "--only", "hooks"]) == 0
     assert cli.main(["mcp", "add", "--project", str(tmp_path / "code"), "--only", "codex", "--apply"]) == 0
     text = f.read_text(encoding="utf-8")
-    more = {"none": "", "comment": " # my own words", "setting": "\nstartup_timeout_sec = 77", "strange": ""}[edit]
+    more = {"comment": " # my own words", "setting": "\nstartup_timeout_sec = 77"}.get(edit, "")
     text = re.sub(r"(\[mcp_servers\.ccx[^\]]*\]\ncommand = .*)", lambda m: m[0] + more, text)
     if edit == "strange":                                                                      # a line end for some, not for others
         text = text.replace("timeout = 15", "timeout = 15 # my own\u2028# words")
+    if edit == "env":
+        text = re.sub(r"(\[mcp_servers\.ccx[^\]]*\]\n(?:.+\n)*)", lambda m: m[0] + 'env = { HTTPS_PROXY = "http://mine" }\n', text)
+    if edit == "args":
+        text = re.sub(r"(\nargs = \[.*)\]", lambda m: m[1] + ', "--rules-ok"]', text)
+    assert (text == f.read_text(encoding="utf-8")) is (edit == "none")
     f.write_text(text, encoding="utf-8", newline="")
+    capsys.readouterr()
     assert cli.main(["uninstall", "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert {"env": "goes with it: HTTPS_PROXY", "args": "goes with it: --rules-ok", "setting": "goes with it: startup_timeout_sec"}.get(edit, "") in out
     assert "mcp_servers" not in f.read_text(encoding="utf-8") and "x = 1" in f.read_text(encoding="utf-8")
     kept = [x.read_text(encoding="utf-8") for x in f.parent.glob("*.ccx-backup-*")]
     assert kept == ([] if edit == "none" else [text])
+
+
+def test_settings_ccx_cannot_read_are_left_with_nothing_beside_them(machine):
+    f = machine / ".claude" / "settings.json"
+    f.write_text('{"language": "en"} // mine', encoding="utf-8")
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert files(machine) == {str(Path(".claude", "settings.json")): b'{"language": "en"} // mine'}
 
 
 def test_a_copy_that_cannot_be_read_stops_nothing(machine, monkeypatch, capsys):

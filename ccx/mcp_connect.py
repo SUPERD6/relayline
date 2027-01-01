@@ -301,6 +301,9 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
             plan.do(f"{label}: {'change' if old else 'add'} the MCP server {name} in {client.file()}, {does} ("
                     + ("only in this folder" if client.per_project else
                        "every conversation there sees it, in any folder; it works on this project only") + ")", write)
+            new = _find(p, agent, room) if apply and not o.tasks and not o.rules_ok else None
+            if new and all(want.get(k) == v for k, v in new.raw.items()):                  # as the tool wrote it down
+                synced.note_parts(p, ["mcp", new.raw])
             plan.levels.add(o.jobs)
             plan.wrote.add(agent)
         except RuntimeError as e:
@@ -357,10 +360,10 @@ def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, app
                                   f"{e.name} of it; the entry stays in {client.file()}. It does nothing while the folder is "
                                   "gone; if it is on a drive that comes back, connect the drive and run this again")
             else:
-                if extra := _extra(e.raw):
+                extra = [*_extra(e.raw), *sorted(set(e.raw.get("env") or {}) - {"CCX_HUB"}), *(["--tasks"] if e.options.tasks else []),
+                         *(["--rules-ok"] if e.options.rules_ok else []), *(["that it is switched off"] if _off(e.raw) else [])]
+                if extra:
                     plan.notes.append(f"{label}: what was added by hand to the MCP server {e.name}{where} goes with it: {', '.join(extra)}")
-                elif apply and not _off(e.raw):
-                    synced.note_parts(p, ["mcp", e.raw])                       # nothing but ccx's: a copy of it need not stay
                 try:
                     plan.do(f"{label}: remove the MCP server {e.name}{where} from {client.file()}",
                             lambda agent=agent, client=client, e=e: _run(agent, client.remove(e.name), e.folder or Path.cwd(), e.name))

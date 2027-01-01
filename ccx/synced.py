@@ -114,7 +114,7 @@ def spare(path: Path, without: Callable[[bytes], bytes], made: dict) -> tuple[li
     for x in there:
         with contextlib.suppress(OSError):                     # one that cannot be read stays
             left[x] = (raw := x.read_bytes()), without(raw)
-    gone = [x for x, (_raw, rest) in left.items() if _holds(path, now, rest, made)]
+    gone = [x for x, (raw, rest) in left.items() if raw == now or _holds(path, now, rest, made)]
     from_before = len(gone) < len(there) or any(_says(path, rest) == _says(path, raw) for raw, rest in left.values())
     return gone, not path.is_symlink() and _says(path, now) in ("", "{}") and not from_before
 
