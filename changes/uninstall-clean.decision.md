@@ -1,0 +1,1 @@
+| 2027-01-01 | `ccx uninstall` removes its own copies of settings when they say no more than the settings do, and prints one command for the records instead of deleting them | `ccx uninstall` 删掉内容不比现在的设置多的那些自己留的备份；记录不替人删，只给一条命令 | Nothing a person could want is lost, and the records cannot be made again / 不丢任何有用的东西；记录删了没法再做出来 | `ccx/synced.py`, `ccx/leftover.py` |

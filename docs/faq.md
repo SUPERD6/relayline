@@ -40,7 +40,9 @@ A project where ccx already did jobs that may change files, before it had this q
 **How do I take ccx out again?** `ccx uninstall` shows what would go, `ccx uninstall --apply` does it: the hooks, the marked
 blocks, and the links and MCP servers a sync made. It deletes no records. The end of what it prints lists what is still
 there, where it is and how to remove it: your hub folder with the record of every job and the shared memory (`~/.ccx-hub`
-unless you chose another), copies of your settings, the `.ccx` folders in projects, and the program itself. Remove the program last, with the
+unless you chose another) with the file that names it (`~/.ccx/config.toml`), copies of your settings that say more than the settings do
+now, the `.ccx` folders in projects, and the program itself. One command in that list deletes the records, if you want none of them
+([step by step](install.md#take-it-out-again)). Remove the program last, with the
 command it names (`pipx uninstall relayline` when pipx installed it). A `ccx` link or small script you put on your PATH
 yourself is named there too where ccx recognises it: delete it as well, it starts nothing once the program is gone.
 

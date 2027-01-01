@@ -317,6 +317,7 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
 
 def cmd_uninstall(a) -> int:
     from ..mcp_connect import remove
+    from ..selfcheck import ended
     from ..sync import uninstall
     p = paths()
     mcp = remove(p, None, apply=a.apply)                 # first: its commands need the tools' settings as they are
@@ -330,8 +331,9 @@ def cmd_uninstall(a) -> int:
     for x in mcp.notes:
         print("note:", x)
     from ..leftover import left
+    checked = not a.apply or ended(p, 60)              # else it writes in the hub the person is told how to delete
     print(f"\nWhat {'is still there' if a.apply else 'would stay, as things are now'}: yours to keep or to delete, ccx deletes none of it.")
-    for x in left(p):
+    for x in left(p, checked):
         print("-", x)
     if not a.apply:
         print("\n(dry run — re-run with --apply to remove; your hub data is kept)")

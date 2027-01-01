@@ -7,7 +7,9 @@ from __future__ import annotations
 import glob
 import hashlib
 import json
+import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from .config import Paths
@@ -61,6 +63,23 @@ def before(path: Path) -> bytes | None:
         if _says(path, was) == _says(path, now):
             return was
     return None
+
+
+def copies(path: Path) -> list[Path]:
+    """The day's copies ccx left beside a file of an AI tool, by exactly the name it gives them."""
+    return [x for x in sorted(path.parent.glob(glob.escape(path.name) + ".ccx-backup-*"))
+            if re.fullmatch(r"[0-9]{8}", x.name[len(path.name) + len(".ccx-backup-"):]) and x.is_file() and not x.is_symlink()]
+
+
+def spare(path: Path, others: Callable[[bytes], bytes | None]) -> tuple[list[Path], bool]:
+    """After ccx's parts were taken out of `path`: (the copies with nothing in them but ccx's own and what the file says now,
+    whether the file is empty, with no copy of one from before ccx). `others(raw)`: what is left of `raw` without ccx's parts, None
+    when something in them may be the person's."""
+    now, there = path.read_bytes(), copies(path)
+    left = {x: (raw, others(raw)) for x in there for raw in [x.read_bytes()]}
+    gone = [x for x, (_raw, rest) in left.items() if rest is not None and _says(path, rest) == _says(path, now)]
+    from_before = any(rest is None or _says(path, rest) == _says(path, raw) for raw, rest in left.values())
+    return gone, not path.is_symlink() and _says(path, now) in ("", "{}") and not from_before
 
 
 def _says(path: Path, raw: bytes):

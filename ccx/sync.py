@@ -1012,6 +1012,52 @@ def tool_files() -> list[Path]:
                                *(f for _agent, f in memory_targets(include_located=True)))))
 
 
+_HOOK_BLOCK = re.compile(r"\n*" + re.escape(TOML_BEGIN) + r".*?" + re.escape(TOML_END) + r"\n?", re.S)
+_MEMORY_BLOCK = re.compile(r"\n*" + re.escape(BEGIN.format(id="memory")) + r".*?" + re.escape(END.format(id="memory")) + r"\n?", re.S)
+
+
+def _without_hook_block(text: str) -> str:
+    return _HOOK_BLOCK.sub(lambda m: "\n" + (f"\n{rest}\n" if (rest := _not_ours(m[0].strip("\n"))) else ""), text)
+
+
+def _others(p: Paths, f: Path, agent: str | None, raw: bytes) -> bytes | None:
+    """`raw`, a copy of `f`, without what ccx put in; None when the person may have written in that part. The memory block
+    counts as ccx's only when it is word for word what ccx writes there now."""
+    try:
+        text = raw.decode("utf-8").replace("\r\n", "\n")
+        if f.suffix == ".json":
+            data = json.loads(text or "{}")
+            drop_claude_hooks(data)
+            data.pop(AGY_GROUP, None)
+            return json.dumps(data).encode("utf-8")
+        if f.suffix == ".toml":
+            return _without_hook_block(text).encode("utf-8")
+        if n := len(_MEMORY_BLOCK.findall(text)):
+            body = claude_memory_block(p) if agent in IMPORTS else lead_memory_block(p, agent)
+            if n > 1 or upsert_block(text, "memory", body) != text:
+                return None
+        return _MEMORY_BLOCK.sub("\n", text).encode("utf-8")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def _tidy(p: Paths, plan: Plan, found: dict[Path, bytes]) -> None:
+    """What ccx leaves beside those files and nobody needs: a copy that says nothing the file does not say, a file that is
+    empty now with no copy of one from before ccx. Any other copy stays (leftover.py names it)."""
+    agents = {f: agent for agent, f in memory_targets(include_located=True)}
+    for f, was in found.items():
+        try:
+            copies, made = synced.spare(f, lambda raw, f=f: _others(p, f, agents.get(f), raw))
+            for x in copies:
+                x.unlink()
+                plan.actions.append(f"remove {x}: a copy ccx made, with nothing in it but what {f.name} says now and ccx's own part")
+            if made and was != _bytes(f):
+                f.unlink()
+                plan.actions.append(f"remove {f}: nothing is in it now, and ccx has no copy of one from before it")
+        except OSError as e:
+            plan.warnings.append(f"what ccx left beside {f} could not all be removed: {e}")
+
+
 def uninstall(p: Paths, apply: bool) -> Plan:
     """Remove everything ccx added to the tools and the hub's skill links (restoring what `skills install
     --replace` backed up). Hub data (memory, ledger, the backups' history) is left alone
@@ -1030,9 +1076,8 @@ def uninstall(p: Paths, apply: bool) -> Plan:
             plan.do(f"remove ccx {' and '.join(changed)} hook(s) from {sj}", lambda: _write(sj, text))
     if ct.exists():
         old = ct.read_text(encoding="utf-8")
-        pat = re.compile(r"\n*" + re.escape(TOML_BEGIN) + r".*?" + re.escape(TOML_END) + r"\n?", re.S)
-        m = pat.search(old)
-        new = pat.sub(lambda m: "\n" + (f"\n{rest}\n" if (rest := _not_ours(m[0].strip("\n"))) else ""), old)
+        m = _HOOK_BLOCK.search(old)
+        new = _without_hook_block(old)
         if new != old:
             tomllib.loads(new)
             after = next((line for line in old[m.end():].splitlines() if line.strip()), "")
@@ -1047,8 +1092,7 @@ def uninstall(p: Paths, apply: bool) -> Plan:
     for _agent, f in memory_targets(include_located=True):
         if f.exists():
             old = f.read_text(encoding="utf-8")
-            b, e = BEGIN.format(id="memory"), END.format(id="memory")
-            new = re.sub(r"\n*" + re.escape(b) + r".*?" + re.escape(e) + r"\n?", "\n", old, flags=re.S)
+            new = _MEMORY_BLOCK.sub("\n", old)
             if new != old:
                 plan.do(f"remove ccx memory block from {f}", lambda f=f, new=new: _write(f, new))
     made, why = synced.record(p)
@@ -1063,6 +1107,11 @@ def uninstall(p: Paths, apply: bool) -> Plan:
                 _write_bytes(f, old)        # nothing in it but what was there before ccx: its own layout again
         except OSError as e:
             plan.warnings.append(f"{f} no longer holds anything of ccx, but its old layout could not be put back: {e}")
+    if apply:
+        _tidy(p, plan, found)
+    elif plan.actions or any(map(synced.copies, found)):
+        plan.do("then remove the copies of settings ccx made (`.ccx-backup-` in the name) that say nothing the settings do not say, "
+                "and a file of these that is empty then, if ccx has no copy of one from before it")
     bashname.remove(p, plan)
     if waitlist.left(p):
         plan.do("remove the Windows alarm for work that goes on by itself", lambda: waitlist.clear(p))

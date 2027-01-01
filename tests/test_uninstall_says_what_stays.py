@@ -5,11 +5,11 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from ccx import cli, firstchange, howinstalled, leftover
+from ccx import cli, firstchange, howinstalled, leftover, selfcheck, sync
 from ccx.config import Paths
 
 
@@ -62,9 +62,97 @@ def test_uninstall_names_the_records_and_leaves_them(machine, capsys):
     out = capsys.readouterr().out
     assert "is still there" in out and f"- {p.hub}: the record of 1 job " in out and "Delete the folder" in out
     assert before <= tree(p.hub)
-    assert f"2 in {machine / '.claude'}" in said(machine, ".ccx-backup-")
-    empty = said(machine, "nothing is in these files")
-    assert str(machine / ".claude" / "CLAUDE.md") in empty and "settings.json" not in empty
+
+
+def files(home: Path) -> dict[str, bytes]:
+    """What is in the homes of the AI tools."""
+    return {str(x.relative_to(home)): x.read_bytes() for d in (".claude", ".codex") for x in (home / d).rglob("*") if x.is_file()}
+
+
+@pytest.mark.parametrize("later", (False, True))
+def test_nothing_ccx_made_stays_beside_the_settings(machine, capsys, later):
+    (machine / ".claude" / "settings.json").write_text('{"language": "en"}', encoding="utf-8")
+    before = files(machine)
+    assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
+    for x in (machine / ".claude").glob("*.ccx-backup-*") if later else ():                    # the uninstall then makes one of its own
+        x.rename(x.with_name(x.name[:-8] + "20260101"))
+    capsys.readouterr()
+    assert cli.main(["uninstall"]) == 0
+    assert "[dry-run] then remove the copies" in capsys.readouterr().out and len(files(machine)) > len(before)
+    assert cli.main(["uninstall", "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert files(machine) == before
+    assert f"remove {machine / '.claude' / 'CLAUDE.md'}: nothing is in it now" in out and ".ccx-backup-" not in out.partition("is still there")[2]
+
+
+def test_a_copy_that_says_more_stays_and_is_named(machine, capsys):
+    """An older one with a setting that is gone since, one with the person's words in ccx's block, one that is not ccx's."""
+    claude = machine / ".claude"
+    (claude / "settings.json").write_text('{"language": "en"}', encoding="utf-8")
+    assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
+    rules = (claude / "CLAUDE.md").read_text(encoding="utf-8")
+    kept = {"settings.json.ccx-backup-20260101": '{"language": "en", "model": "x"}', "settings.json.ccx-backup-mine": '{"language": "en"}',
+            "CLAUDE.md.ccx-backup-20260101": rules.replace("<!-- ccx:end", "my own words\n<!-- ccx:end"), "CLAUDE.md.ccx-backup-20260102": rules * 2}
+    for name, text in kept.items():
+        (claude / name).write_text(text, encoding="utf-8")
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert {n: (claude / n).read_text(encoding="utf-8") for n in kept} == kept
+    assert sorted(x.name for x in claude.glob("*.ccx-backup-*")) == sorted(kept)
+    assert f"4 in {claude}" in said(machine, ".ccx-backup-")
+    assert str(claude / "CLAUDE.md") in said(machine, "nothing is in these files")             # not sure whose it was: left
+
+
+def test_an_empty_file_from_before_ccx_stays(machine):
+    (machine / ".claude" / "CLAUDE.md").write_bytes(b"")
+    assert cli.main(["sync", "--apply", "--only", "memory"]) == 0
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert files(machine) == {str(Path(".claude", "CLAUDE.md")): b""}
+
+
+def test_a_copy_that_cannot_be_deleted_fails_nothing(machine, monkeypatch, capsys):
+    assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
+    real = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: (_ for _ in ()).throw(PermissionError(13, "in use", str(self)))
+                        if ".ccx-backup-" in self.name else real(self, missing_ok=missing_ok))
+    assert cli.main(["uninstall", "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert "WARN what ccx left beside" in out and "copies of your settings" in out and "To put it back" in out
+
+
+def typed(home: Path) -> str:
+    return said(home, "in one command").partition("be brought back): ")[2]
+
+
+def test_the_one_command_takes_the_records_and_nothing_a_link_leads_to(machine, tmp_path):
+    p, mine = hub(machine), tmp_path / "my skill"
+    job(p, machine)
+    f = config(machine, f"hub = {json.dumps(str(p.hub))}\n")
+    mine.mkdir()
+    (mine / "SKILL.md").write_text("mine", encoding="utf-8")
+    p.skills.mkdir(exist_ok=True)
+    sync._link(mine, p.skills / "mine")
+    shell = ["powershell", "-NoProfile", "-Command"] if sys.platform == "win32" else ["sh", "-c"]
+    r = subprocess.run([*shell, typed(machine)], capture_output=True, text=True)
+    assert not p.hub.exists() and not f.exists() and (mine / "SKILL.md").read_text(encoding="utf-8") == "mine", r.stdout + r.stderr
+
+
+def test_no_one_command_where_it_would_take_more(machine, monkeypatch):
+    p = hub(machine)
+    assert ".ccx-hub" in typed(machine) and "config.toml" not in typed(machine)                # no such file here
+    config(machine, f"hub = {json.dumps(str(machine / 'other'))}\n")
+    assert "config.toml" not in typed(machine)                                                 # it names another hub
+    (p.skills / "mine").mkdir(parents=True)
+    assert not [x for x in leftover.left(p) if "in one command" in x]
+    (p.skills / "mine").rmdir()
+    (p.hub / "my-notes").mkdir()
+    assert not [x for x in leftover.left(p) if "in one command" in x]
+    monkeypatch.setattr(sys, "platform", "win32")
+    for name in ("a%PATH%", "a$b", "a;b", "a'b", "a\u2019b", "a&b", "a`b"):
+        assert not list(leftover._in_one_command(PureWindowsPath("C:/Users") / name, None)), name
+    assert 'rmdir /s /q "C:\\Users\\王 a\\.ccx-hub"; del "C:\\x"' in next(
+        leftover._in_one_command(PureWindowsPath("C:/Users/王 a/.ccx-hub"), PureWindowsPath("C:/x")))
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert "'/x/a b'" in next(leftover._in_one_command(Path("/x/a b"), None)).replace("\\", "/")
 
 
 def test_a_hub_with_more_in_it_is_not_to_be_deleted_whole(machine):
@@ -159,7 +247,7 @@ def test_one_hub_by_two_names_is_one(machine, tmp_path):
     except OSError:
         pytest.skip("no links here")
     config(machine, f"hub = {json.dumps(str(tmp_path / 'link'))}\n")
-    assert "says where your hub is" in said(machine, "config.toml")
+    assert said(machine, "says where your hub is").startswith(str(machine / ".ccx" / "config.toml"))
 
 
 def test_projects_that_cannot_be_read_are_said_to_be_missing(machine):
@@ -206,7 +294,7 @@ def test_the_file_that_names_another_hub_says_so(machine):
     config(machine, f"hub = {json.dumps(str(other))}\n")
     assert f"names another hub, {other}" in said(machine, "config.toml")
     config(machine, f"hub = {json.dumps(str(machine / '.ccx-hub'))}\n")
-    assert "says where your hub is" in said(machine, "config.toml")
+    assert said(machine, "says where your hub is").startswith(str(machine / ".ccx" / "config.toml"))
 
 
 def test_what_cannot_be_looked_at_fails_nothing(machine, monkeypatch, capsys):
@@ -326,3 +414,38 @@ def test_the_plugin_brings_a_ccx_of_its_own(machine):
     assert "codex plugin remove relayline@relayline" in said(machine, "the plugin in codex")
     (machine / ".claude" / "settings.json").write_text('{"enabledPlugins": {"relayline@relayline": false}}', encoding="utf-8")
     assert said(machine, "the plugin in claude")                                           # switched off, it is still there
+
+
+def test_what_is_still_at_work_comes_first(machine, capsys, monkeypatch):
+    p = hub(machine)
+    job(p, machine)
+    job(p, machine, "20261227-010101-bbbb")
+    for rid, pid in {"20261227-010101-aaaa": os.getpid(), "20261227-010101-bbbb": None}.items():          # the second one's ccx is gone
+        (p.runs / rid / "run.json").write_text(json.dumps({"run_id": rid, "state": "running", "ccx_pid": pid}), encoding="utf-8")
+    first = leftover.left(p)[0]
+    assert first.startswith("at work now: 20261227-010101-aaaa. ") and "ccx stop" in first
+    monkeypatch.setattr(selfcheck, "ended", lambda p, wait: False)
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert "- ccx still looks whether" in capsys.readouterr().out
+
+
+def test_waits_for_the_look_at_the_tools(machine, monkeypatch):
+    """It writes in the hub and runs this ccx: the command that deletes the records failed half way while it was at work."""
+    p = hub(machine)
+    assert selfcheck.ended(p, 0)                                                               # never ran
+    monkeypatch.setattr(selfcheck, "AT_LOCK_S", 600)                                           # a slow machine
+    lock, stamp, out = (p.state / f"cli-check.{x}" for x in ("lock", "stamp", "json"))
+    stamp.write_text("1", encoding="utf-8")
+    holder = subprocess.Popen([sys.executable, "-c", "import sys, time; from pathlib import Path; from ccx import oslock\n"
+                               "time.sleep(0.5)\nwith oslock.hold(Path(sys.argv[1]), 5, 'x'):\n    print('held', flush=True); sys.stdin.read()\n"
+                               "    Path(sys.argv[2]).write_text('{}')", str(lock), str(out)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, cwd=Path(__file__).parent.parent)
+    try:
+        assert not selfcheck.ended(p, 4)                                                       # also before it is at its lock
+        assert holder.stdout.readline().strip() == "held"
+        holder.stdin.close()
+        assert selfcheck.ended(p, 60) and out.exists()
+    finally:
+        holder.kill()
+        holder.wait()
+        holder.stdout.close()

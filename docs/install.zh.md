@@ -89,8 +89,7 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 本机已经有 hub 时，`ccx init --hub` 换一个文件夹会停下并显示正在用的 hub，确实要换就加 `--force`（旧 hub 里的文件原样留着）。
 `--snapshot` / `--external-sync` 要改掉内容不同的 `layout.toml` 时也一样。
 
-`ccx uninstall` 只预览要移除的内容。`ccx uninstall --apply` 才移除列出的钩子、受管配置段等集成项。
-hub 里的数据和程序本身会保留。后续卸载步骤见[常见问题](faq.zh.md)。
+要把 ccx 拿掉，见[一步步怎么卸](#怎么卸掉)。
 
 没有 pipx？给它单独建一个虚拟环境一样能装：
 
@@ -259,6 +258,33 @@ ccx selftest        # 每个已安装的智能体（按量付费的要用 --agen
 之后在 Codex 里打开 `/hooks`，信任 "ccx: shared memory delta" 这个 hook（只需一次）。
 
 已经有自己的共享配置（比如一个 AGENTS.md 两边都读、自己的同步脚本）？用 `ccx init --hub <路径> --snapshot AGENTS.md --external-sync "<你的同步命令>"` 接进去，ccx 不再改两边的说明文件，技能和 MCP 交给你的脚本。本机已经有另一个 hub，或 `layout.toml` 里是别的值时，它会停下说明，要替换就加 `--force`。
+
+### 怎么卸掉
+
+1. 先等手上的活和单子做完，或把它们停下。`ccx uninstall` 只列出会拿掉什么，什么都还没改。
+2. `ccx uninstall --apply` 拿掉 ccx 放进 Claude Code 和 Codex 的东西：钩子、标记好的那几段、技能链接、MCP 服务。它给这些设置文件留的备份里，
+   内容和现在的文件没有差别的也一起删；ccx 自己建的文件，拿完以后是空的，也删。
+3. 最后它会列出还留着什么，每样都写明在哪、怎么删。下面这些是你的，所以留着：
+
+   | 什么 | 在哪 | 为什么留 |
+   |---|---|---|
+   | hub：每件活的记录、`ccx undo` 要用的东西、共享记忆，还有旁边 ccx 自己用的几个小文件 | `~/.ccx-hub`，除非你另选过 | 删了没法再做出来 |
+   | 写着 hub 在哪的那个文件 | `~/.ccx/config.toml` | 没有它，放在别处的 hub 就找不到了 |
+   | 内容比现在的设置多的那些备份 | 在设置文件旁边，名字里有 `.ccx-backup-` 和日期 | 你可能想从里面找回点什么 |
+   | 用过的话，还有 `.ccx` 文件夹、工作副本和 `ccx/...` 分支 | 在各个项目里面和旁边 | 里面可能有活 |
+
+4. 这些记录都不要了？列表里有一条命令，把 hub 和写着它在哪的文件一起删掉。放在平常位置的，就是：
+
+   ```bash
+   rm -rf ~/.ccx-hub ~/.ccx/config.toml
+   ```
+
+   ```powershell
+   cmd /c rmdir /s /q "$env:USERPROFILE\.ccx-hub"; del "$env:USERPROFILE\.ccx\config.toml"
+   ```
+
+   删了就找不回来。先看一眼列表：hub 里还有你自己的技能或别的东西时，它会说出来，也就不给这条命令。
+5. 程序最后删：`pipx uninstall relayline`；用别的办法装的，照列表里写的做。
 
 ## 常用命令
 

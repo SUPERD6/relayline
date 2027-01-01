@@ -36,6 +36,7 @@ CLOCK_STEP_S = 5           # on Windows a file just written can be a few ms ahea
 RUN_S = 120
 PROGRAMS_KEPT = 3          # of one tool: two installations, one or the other first on the path
 STOP_S = 10
+AT_LOCK_S = 5              # one just started has its lock by then
 MARK = "ccx-self-check-may-read-this"
 TASK = "ccx self-check"
 KEEP = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL",
@@ -71,6 +72,26 @@ def check_later(p, cfg: dict) -> bool:
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, cwd=str(p.state), **BACKGROUND)
     return True
+
+
+def ended(p, wait: float) -> bool:
+    """Whether none of these is at work, after up to `wait` seconds: it writes in the hub and starts this ccx."""
+    lock, stamp, out = (p.state / f"cli-check.{x}" for x in ("lock", "stamp", "json"))
+    end = time.monotonic() + wait
+    while True:
+        if lock.exists():
+            try:
+                with oslock.hold(lock, max(0.0, end - time.monotonic()), "the self-check of the AI tools"):
+                    pass
+            except oslock.Busy:
+                return False
+        try:                                       # one started just now that is not at its lock yet
+            begun = stamp.stat().st_mtime
+            if not 0 <= time.time() - begun < AT_LOCK_S or out.exists() and out.stat().st_mtime > begun:
+                return True
+        except OSError:
+            return True
+        time.sleep(0.2)
 
 
 def to_tell(p, cfg: dict) -> list[str]:
