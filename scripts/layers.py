@@ -79,12 +79,17 @@ def imports(root: Path = ROOT) -> tuple[set[str], dict[tuple[str, str], str]]:
     return {_short(n) for n in files}, found
 
 
+LONG = 300
+LONG_LINES = f"lines past {LONG} in one function"
+
+
 def amounts(table: dict, root: Path = ROOT) -> dict[str, list[str]]:
-    """What may only go down (tests/test_layers.py), one "file what" for each place; for `delegate.run`, for each line.
+    """What may only go down (tests/test_layers.py), one "file what" for each place; for `delegate.run`, for each line; for
+    the other functions, for each line past the first LONG.
     An inner name counts once for each import of it and once for each `module._x`. A lower bound: a name fetched in another
     way (getattr, a text put together) is not seen, nor what takes the path of the queue file from `queue.journal`, its name
     for readers."""
-    out: dict[str, list[str]] = {n: [] for n in ("lines of delegate.run", "inner names of another module",
+    out: dict[str, list[str]] = {n: [] for n in ("lines of delegate.run", LONG_LINES, "inner names of another module",
                                                  "JSON files named in a shell", "queue written from outside", "settings")}
     files = _files(root)
     shells = set(table["layers"].get("shells", ()))
@@ -105,8 +110,9 @@ def amounts(table: dict, root: Path = ROOT) -> dict[str, list[str]]:
                             taken[a.asname or a.name] = a.name
             elif isinstance(n, ast.Import):
                 called.update({a.asname: a.name for a in n.names if a.asname and a.name in files})
-            elif isinstance(n, ast.FunctionDef) and (me, n.name, n.col_offset) == ("delegate", "run", 0):
-                out["lines of delegate.run"] += [f"{at} run"] * (n.end_lineno - n.lineno + 1)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                lines, run = n.end_lineno - n.lineno + 1, (me, n.name, n.col_offset) == ("delegate", "run", 0)
+                out["lines of delegate.run" if run else LONG_LINES] += [f"{at} {n.name}"] * (lines if run else lines - LONG)
             elif isinstance(n, ast.Assign) and me == "settings" and isinstance(n.value, ast.Dict) \
                     and [ast.unparse(t) for t in n.targets] == ["SETTINGS"]:
                 out["settings"] += [f"{at} {ast.unparse(k) if k else '**'}" for k in n.value.keys]
