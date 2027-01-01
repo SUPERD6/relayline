@@ -3108,6 +3108,14 @@ def _no_copy_flag(ap) -> None:
 
 
 def register(sub) -> None:
+    for command in (
+            _roles_args, _run_args, _ask_args, _task_args, _send_args, _verify_args, _plan_args,
+            _resume_args, _namecheck_args, _stop_args, _batch_args, _route_and_propose_args,
+            _bench_args, _quota_args, _ab_args):
+        command(sub)
+
+
+def _roles_args(sub) -> None:
     from ..roles import role_name
     hlp = "experimental: show or change opt-in role assignments (project overrides global)"
     roles = sub.add_parser("roles", help=hlp, description=hlp)
@@ -3125,6 +3133,10 @@ def register(sub) -> None:
         cmd.add_argument("--cwd", default=argparse.SUPPRESS)
     for cmd in (set_, unset):
         cmd.add_argument("--project", action="store_true")
+
+
+def _run_args(sub) -> None:
+    from ..roles import role_name
     r = sub.add_parser("run", help="delegate one task to the other agent")
     # `ccx run -h`: the options most runs use first; the routing rubric and the coordinator / lead-side flags
     # under one "advanced" heading (help layout only: every option parses as before)
@@ -3264,6 +3276,9 @@ def register(sub) -> None:
     r.add_argument("--dry-run", action="store_true", help="show the rungs it would try, the first one and why "
                    "(vendor, model, effort); runs nothing")
     r.set_defaults(fn=cmd_run, job_caps=jobcost.caps_now)
+
+
+def _ask_args(sub) -> None:
     ak = sub.add_parser("ask", help="quick read-only second opinion from the other agent (low effort)")
     ak.add_argument("brief", nargs="*"); ak.add_argument("--brief-file")
     ak.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
@@ -3275,6 +3290,9 @@ def register(sub) -> None:
                     "agent's quota is used up, stop with an error instead of swapping the model or handing the ask "
                     "to the other vendor (default off: ccx may do either)")
     ak.set_defaults(fn=cmd_ask)
+
+
+def _task_args(sub) -> None:
     tk = sub.add_parser("task", help="long tasks: status, or resume an interrupted one (task-checkpoint)")
     tks = tk.add_subparsers(dest="task_cmd", required=True)
     tst = tks.add_parser("status"); tst.add_argument("task", nargs="?")
@@ -3284,6 +3302,9 @@ def register(sub) -> None:
     for x in (tst, trs):
         x.add_argument("--cwd")
     tk.set_defaults(fn=cmd_task)
+
+
+def _send_args(sub) -> None:
     se = sub.add_parser("send", help="send a message into one chosen Codex desktop/interactive session (usually: ccx say --to codex --now)",
                         epilog="See also `ccx say --to codex --now`: it also keeps the message on the project board, "
                         "pushes it wrapped as a board message (data to the receiver), is held to the board's "
@@ -3301,6 +3322,9 @@ def register(sub) -> None:
     se.add_argument("--wait", type=int, default=120, help="seconds to wait for the conversation to go idle (120)")
     se.add_argument("--force", action="store_true", help="send even while you are working in that conversation")
     se.set_defaults(fn=cmd_send)
+
+
+def _verify_args(sub) -> None:
     v = sub.add_parser("verify", help="record your verdict on a run (calibrates routing and splitting)")
     v.add_argument("run_id", nargs="?")
     v.add_argument("--grant", metavar="ID", help="one-use verified grant for verify RUN --ok 0|1")
@@ -3328,12 +3352,18 @@ def register(sub) -> None:
     vadv.add_argument("--b", type=float, help="with --builtin: the difficulty ccx route used")
     vadv.add_argument("--agent-id", help="with --builtin: the sub-agent's id, so its real cost is read and learned")
     v.set_defaults(fn=cmd_verify)
+
+
+def _plan_args(sub) -> None:
     pl = sub.add_parser("plan", help="task-split: size / check / template / record / show",
                         epilog="Everything from the first word on goes to task-split: `ccx plan size -h` (or check / "
                         "record) lists that command's options.")
     pl.add_argument("args", nargs=argparse.REMAINDER,
                     help="size / check / template / record / show, then its options")
     pl.set_defaults(fn=cmd_plan)
+
+
+def _resume_args(sub) -> None:
     rs = sub.add_parser("resume", help="follow up in the same sub-session (it keeps its context)")
     _no_copy_flag(rs)
     rs.add_argument("run_id", help="a run id, or a pipeline id (w-..., from `ccx way --preset`; experimental): go on "
@@ -3396,6 +3426,9 @@ def register(sub) -> None:
                     "stage stopped on a machine problem (kind env), or a snapshot the docs check needs is gone; "
                     "without --yes it lists them and runs nothing")
     rs.set_defaults(fn=cmd_resume, job_caps=jobcost.caps_now)
+
+
+def _namecheck_args(sub) -> None:
     nc = sub.add_parser("namecheck", help="static check for names no scope defines (NameError waiting to happen) "
                         "in changed Python functions; exit 1 on a hit")
     nc.add_argument("files", nargs="*", help="check these whole files instead of changed functions")
@@ -3404,6 +3437,9 @@ def register(sub) -> None:
                     "(default HEAD; untracked .py files count as new)")
     nc.add_argument("--json", action="store_true")
     nc.set_defaults(fn=cmd_namecheck)
+
+
+def _stop_args(sub) -> None:
     sp = sub.add_parser("stop", help="stop one delegation tree or pause all dispatch in this hub")
     target = sp.add_mutually_exclusive_group(required=True)
     target.add_argument("run_id", nargs="?", help="a run id, queue runner id (q-...), or pipeline id (w-..., "
@@ -3415,6 +3451,9 @@ def register(sub) -> None:
     sp.add_argument("--abandon", action="store_true", help="mark a run abandoned. Cancel a pending launch and end "
                     "a child whose PID is not yet recorded. Leave a registered agent running.")
     sp.set_defaults(fn=cmd_stop)
+
+
+def _batch_args(sub) -> None:
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
                        epilog="A write task's from_branch names a local or remote-tracking branch and implies worktree=true. "
                        "See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
@@ -3435,6 +3474,10 @@ def register(sub) -> None:
     b.add_argument("--approved", action="store_true", help="the person said yes to this plan (passes the stop of a folder at "
                    "autonomy level L0)")
     b.set_defaults(fn=cmd_batch)
+
+
+def _route_and_propose_args(sub) -> None:
+    from ..roles import role_name
     ro = sub.add_parser("route", help="which agent/model/effort for a task (rubric -> task-routing)",
                         epilog="See also `ccx propose`: the same estimate, but it needs --lead and the rubric or "
                         "--minutes, records an offer to delegate and prints that offer instead of the full route.")
@@ -3475,14 +3518,23 @@ def register(sub) -> None:
                     help="proposed -> agreed -> delegated -> judged, and the share of real runs with a verdict")
     padv.add_argument("--days", type=float, default=7.0, help="with --stats: the window in days")
     pr.set_defaults(fn=cmd_propose)
+
+
+def _bench_args(sub) -> None:
     bn = sub.add_parser("bench", help="public benchmark data for routing: refresh (weekly by itself) or show sources")
     bn.add_argument("what", choices=["sources", "refresh"], nargs="?", default="sources")
     bn.set_defaults(fn=cmd_bench)
+
+
+def _quota_args(sub) -> None:
     qu = sub.add_parser("quota", help="subscription quota by pace: projected use of each window at its reset")
     qu.add_argument("--probe", action="store_true", help="one tiny Claude request now, to read its windows")
     qu.add_argument("--refresh", action="store_true", help="refresh both subscriptions; probe only when needed")
     qu.add_argument("--backfill", action="store_true", help="read Claude windows from past run logs (once)")
     qu.set_defaults(fn=cmd_quota)
+
+
+def _ab_args(sub) -> None:
     ab = sub.add_parser("ab", help="close an A/B self-run sample")
     abs_ = ab.add_subparsers(dest="ab_cmd", required=True)
     abd = abs_.add_parser("done"); abd.add_argument("ab_id"); abd.add_argument("--ok", type=int, choices=[0, 1],
