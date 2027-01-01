@@ -3400,8 +3400,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 cli, so, session, t0, bool(resume_id), child_env)
         try:                           # how many requests, how big each one's input (ccx/reqstats.py): display only
             from . import reqstats
-            record["attempts"][-1].update(reqstats.fields(reqstats.attempt_inputs(cli, so, oc.session_id or session,
-                                                                                   t0), fresh_session=not resume_id))
+            record["attempts"][-1].update(reqstats.measure(cli, so, oc.session_id or session, t0, not resume_id,
+                                                           inv.cwd or cwd, own_home))
         except Exception:  # noqa: BLE001 — a ruler, never a reason to fail the run
             pass
         if oc.started_at and owed.on(cfg):          # who wrote which part, for a review of the parts (ccx/owed.py)
