@@ -890,11 +890,16 @@ def _final_words(rows_: list[dict]) -> dict[str, bool]:
 
 
 def weak_check(rows_: list[dict], p: Paths, cmd: str, cwd: str | None) -> dict | None:
-    """What `check_trust` has on this one command (and place) when it is weak, else None. A command is weak only after work
-    it passed was judged wrong, so the runs judged wrong are looked at first: a run without a check has its run.json read."""
-    key, final = check_key(cmd, cwd)[0], _final_words(rows_)
-    if not any((c := _run_check(r, p)) and (c.get("key") or check_key(c.get("cmd", ""), r.get("cwd"))[0]) == key
-               for r in rows_ if not r.get("type") and final.get(r.get("run_id")) is False):
+    """What `check_trust` has on this one command (and place) when it is weak, else None. A run whose row does not name its
+    check has its run.json read: those judged right are left out at first, for they can only make the command look better."""
+    key, final, judged, wrong = check_key(cmd, cwd)[0], _final_words(rows_), 0, 0
+    for r in rows_:
+        if r.get("type") or r.get("run_id") not in final or "check" not in r and final[r["run_id"]]:
+            continue
+        c = _run_check(r, p)
+        if c and c.get("passed") and not c.get("unconfirmed") and (c.get("key") or check_key(c.get("cmd", ""), r.get("cwd"))[0]) == key:
+            judged, wrong = judged + 1, wrong + (not final[r["run_id"]])
+    if not wrong or round(wrong / judged, 3) <= CHECK_MAX_WRONG:
         return None
     g = check_trust(rows_, p).get(key)
     return g if g and g["weak"] else None
