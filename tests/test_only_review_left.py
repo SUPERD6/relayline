@@ -1,0 +1,261 @@
+"""ccx was gone after the AI had ended: `ccx q resume` does what was missing, the check or the review, and no AI writes the
+piece a second time (ccx/endkept.py). Fake CLIs only."""
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from unittest import mock
+
+from ccx import delegate, endkept, ledger, owed, snapshots
+from ccx import queue as wq
+from ccx.commands import workqueue
+from test_late_review import ONE, TWO, Late as _Late
+
+CHECK = ("import os, pathlib, time\n"
+         "pathlib.Path('ran.txt').open('a').write('x')\n"
+         "if os.environ.get('HANG') and not pathlib.Path(os.environ['HANG']).exists():\n"
+         "    pathlib.Path(os.environ['HANG']).write_text(str(os.getpid()))\n"
+         "    time.sleep(60)\n"
+         "raise SystemExit(0 if 'def two' in pathlib.Path('two.py').read_text() else 1)\n")
+WRITES = {"files": {"one.py": ONE, "two.py": TWO}}
+
+
+class OnlyReviewLeft(_Late):
+    late = False
+
+    def setUp(self):
+        super().setUp()
+        self.conf()
+        (self.repo / "chk.py").write_text(CHECK, encoding="utf-8")
+        (self.repo / ".gitignore").write_text("ran.txt\n", encoding="utf-8")
+        self.git("add", "chk.py", ".gitignore")
+        self.git("commit", "-q", "-m", "check")
+
+    def conf(self, more="", mode="on"):
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            f'[review]\nlate = {str(self.late).lower()}\nmode = "{mode}"\n{more}', encoding="utf-8")
+
+    def piece(self, *more, check=True):
+        self.id = self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "write one.py and two.py", "--minutes", "5",
+                         "--mode", "write", "--to", "codex", *(["--check", f'"{sys.executable}" chk.py'] if check else []), *more)["id"]
+        return self.id
+
+    def it(self):
+        return wq.load(self.repo)["items"][self.id]
+
+    def runs(self, label=None):
+        out = [r for d in sorted(self.p.runs.iterdir()) if (r := ledger.look_record(d / "run.json")[0])]
+        return [r for r in out if (r.get("label") or "").startswith(label or "q:")]
+
+    def wrote(self):
+        """How often an AI was asked to write."""
+        return len(list(self.plan.glob("*.taken")))
+
+    def killed_when(self, there, verb="run"):
+        """`ccx q run`, killed once `there()` is true."""
+        run = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "q", "--cwd", str(self.repo), verb], env=self.env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=self.repo)
+        try:
+            end = time.monotonic() + 60
+            while not there() and time.monotonic() < end and run.poll() is None:
+                time.sleep(0.05)
+            self.assertTrue(there(), "it never came so far")
+        finally:
+            run.kill()
+            run.wait()
+            for rec in self.runs("review:"):                # the reviewer that hangs, ours: on Windows it would hold the folder
+                if rec["state"] == "running" and rec.get("pid"):
+                    with contextlib.suppress(OSError):
+                        os.kill(rec["pid"], signal.SIGTERM)
+
+    def kept(self):
+        """What the run wrote down for this case, {} while it has not."""
+        got = self.runs()
+        return endkept.read(self.p.runs / got[-1]["run_id"]) if got else {}
+
+    def cut_in_the_review(self, *then, reviews=1):
+        self.says("claude", "hang", *then)
+        self.killed_when(lambda: len(self.reviews()) >= reviews and self.kept().get("checked"))
+
+    def cut_in_the_check(self):
+        self.env["HANG"] = str(self.plan / "hangs")
+        self.killed_when(lambda: (self.plan / "hangs").exists() and (self.plan / "hangs").read_text())
+        os.kill(int((self.plan / "hangs").read_text()), signal.SIGTERM)          # the check it had started, ours
+
+    def resume(self):
+        return json.loads(self.ccx("q", "--cwd", str(self.repo), "resume").stdout)
+
+
+class TestTheReview(OnlyReviewLeft):
+    def test_only_the_review_is_made(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        self.assertEqual((self.it()["status"], self.wrote()), ("doing", 1))
+        out = self.resume()
+        rec = self.runs()[0]
+        self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews())), ("done", 1, 2), out)
+        self.assertEqual((rec["state"], rec["ok"], rec["kind"], rec["review"]["verdict"], rec["check"]["passed"]),
+                         ("finished", True, "ok", "pass", True))
+
+    def test_closed_by_another_command_first_and_under_a_yes(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.j("q", "--cwd", str(self.repo), "nod")
+        self.cut_in_the_review()
+        self.ccx("stats")
+        self.assertEqual(self.runs()[0]["kind"], "interrupted")
+        self.resume()
+        self.assertEqual((self.it()["status"], self.wrote(), self.it().get("failures") or 0), ("done", 1, 0))
+        self.assertFalse(endkept.read(self.p.runs / self.it()["run"]))
+
+    def test_what_the_review_finds_goes_back_once(self):
+        self.steps("codex", WRITES, {"files": {"two.py": TWO + "# better\n"}}, WRITES)
+        self.piece()
+        self.cut_in_the_review("issues", "pass")
+        self.resume()
+        first, fix = self.runs()
+        self.assertEqual((self.it()["status"], self.it()["run"], self.wrote(), len(self.reviews())), ("done", fix["run_id"], 2, 3))
+        self.assertEqual((first["kind"], fix["review_of"], fix["resumed_from"]), ("review_issues", first["run_id"], first["run_id"]))
+        cost = sum(ledger.chain_cost(self.p, [first["run_id"], fix["run_id"]])[k] or 0 for k in ("ae_usd",))
+        self.assertAlmostEqual(self.it()["cost_usd"], cost, 4)           # the review that was cut off and the two after it, each once
+
+    def test_cut_off_in_the_review_of_the_fix(self):
+        self.steps("codex", WRITES, {"files": {"two.py": TWO + "# better\n"}}, WRITES)
+        self.piece()
+        self.says("claude", "issues", "hang")
+        self.killed_when(lambda: len(self.reviews()) == 2 and len(self.runs()) == 2 and self.kept().get("checked"))
+        self.resume()
+        self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews()), self.it()["run"]), ("done", 2, 3, self.runs()[-1]["run_id"]))
+
+    def test_nobody_can_review_it_now(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        self.quota("claude", 1.0)
+        self.resume()
+        rec = self.runs()[0]
+        self.assertEqual((self.it()["status"], self.wrote(), owed.is_owed(rec)), ("unverified", 1, True), rec["review"])
+        self.quota("claude", 0.1)
+        self.assertEqual(self.pay(rec["run_id"]), [{"run_id": rec["run_id"], "review": "pass"}])
+        self.assertEqual(self.it()["status"], "done")
+
+    def test_cut_off_once_more_while_the_review_is_made_up_for(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review("hang", "pass")
+        self.killed_when(lambda: len(self.reviews()) == 2, verb="resume")
+        self.resume()
+        self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews())), ("done", 1, 3))
+
+    def test_the_files_changed_since(self):
+        for name, text in (("two.py", TWO + "# mine\n"), ("mine.txt", "x")):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.steps("codex", WRITES, WRITES)
+                self.piece()
+                self.cut_in_the_review()
+                (self.repo / name).write_text(text, encoding="utf-8")
+                self.resume()
+                self.assertEqual((self.runs()[0]["kind"], self.wrote()), ("interrupted", 2))
+
+    def test_one_that_was_stopped_stays_stopped(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        rid = self.runs()[0]["run_id"]
+        (self.p.runs / rid / "stop.request").write_text("{}", encoding="utf-8")
+        self.resume()
+        self.assertEqual((self.it()["status"], self.it()["why"], self.wrote(), len(self.reviews())), ("blocked", "stopped", 1, 1))
+
+    def test_it_can_be_undone_as_any_other(self):
+        self.steps("codex", WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        self.resume()
+        self.assertTrue((self.repo / "one.py").exists())
+        out = self.ccx("undo", self.it()["run"], "--apply")
+        self.assertFalse((self.repo / "one.py").exists(), out.stdout + out.stderr)
+
+    def test_in_copies_of_their_own(self):
+        self.steps("codex", WRITES, WRITES, WRITES, WRITES)
+        self.piece("--again")
+        other = self.id
+        self.piece("--again")
+        self.says("claude", "hang", "hang")
+        self.killed_when(lambda: len(self.reviews()) == 2 and len(self.runs()) == 2 and all(
+            endkept.read(self.p.runs / r["run_id"]).get("checked") for r in self.runs()))
+        self.resume()
+        for i in (other, self.id):
+            it = wq.load(self.repo)["items"][i]
+            self.assertEqual((it["status"], bool(it["worktree"])), ("done", True), it)
+        self.assertEqual((self.wrote(), len(self.reviews())), (2, 4))
+        self.assertEqual(len(json.loads(self.ccx("q", "--cwd", str(self.repo), "accept", "--all-ready").stdout)["accepted"]), 2)
+
+    def test_a_run_that_ends_by_itself_leaves_nothing(self):
+        self.steps("codex", WRITES)
+        self.piece()
+        self.ccx("q", "--cwd", str(self.repo), "run")
+        rid = self.it()["run"]
+        self.assertEqual((self.it()["status"], (self.p.runs / rid / endkept.NAME).exists(), owed.ids(self.p)), ("done", False, []))
+
+
+    def test_what_cannot_be_done_leaves_it_as_it_was(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "finish_cut_off", side_effect=OSError("no")):
+            snapshots.sweep(self.p)
+            last = self.runs()[0]
+            self.assertTrue(workqueue._what_was_missing(None, self.p, self.repo, self.it(), last, {}))
+        self.assertEqual(self.runs()[0]["kind"], "interrupted")
+
+
+class TestTheCheck(OnlyReviewLeft):
+    def test_the_check_is_run_and_the_review_made(self):
+        for mode, reviews in (("on", 1), ("off", 0)):
+            with self.subTest(mode):
+                self.tearDown()
+                self.setUp()
+                self.conf(mode=mode)
+                self.steps("codex", WRITES, WRITES)
+                self.piece()
+                self.cut_in_the_check()
+                had = len(self.reviews())
+                self.resume()
+                rec = self.runs()[0]
+                self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews()) - had), ("done", 1, reviews), rec)
+                self.assertEqual((rec["check"]["passed"], rec["cut_off_after"], "review" in rec), (True, "work", mode == "on"))
+
+    def test_a_review_that_was_not_due_is_not_made(self):
+        self.env["FAKE_FILES_CHANGED"] = "one.py;two.py"
+        self.conf("weak = false\n", mode="auto")
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_check()
+        self.resume()
+        self.assertEqual((self.it()["status"], self.wrote(), self.reviews(), "review" in self.runs()[0]), ("done", 1, [], False))
+
+    def test_a_check_that_does_not_pass_is_told_to_the_ai(self):
+        self.conf(mode="off")
+        self.steps("codex", {"files": {"one.py": ONE, "two.py": "x = 1\n"}}, WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_check()
+        self.resume()
+        self.assertEqual((self.it()["status"], self.runs()[0]["kind"], self.wrote()), ("done", "interrupted", 2))
+
+
+class TestLate(OnlyReviewLeft):
+    """[review] late is on."""
+    late = True
+
+    def test_only_the_review_is_made(self):
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        self.cut_in_the_review()
+        self.resume()
+        self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews()), owed.ids(self.p)), ("done", 1, 2, []))

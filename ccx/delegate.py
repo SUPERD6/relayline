@@ -33,7 +33,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 from typing import NamedTuple
 
-from . import agents, allowlist, alongside, beside, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
+from . import agents, allowlist, alongside, beside, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, endkept, gitconfig, gitstate, holds, lang, learn
 from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, pictures, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
                recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob, worktree_files)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
@@ -2325,6 +2325,73 @@ def _note_changes(req: Request, p: Paths, cfg: dict, record: dict, prev: dict | 
         owed.keep(p, record, cwd, prev, req)
 
 
+KEPT_KINDS = (None, "ok", "ok_self_checked")
+
+
+def _keep_end(req: Request, record: dict, oc: Outcome, status: str | None, cwd: Path, run_dir: Path, watch, review: bool, *,
+              checked: bool = False, tree: str | None = None, look=lambda: None, **more) -> None:
+    """For a piece of the queue: should ccx be gone from here on, only what follows is left to do (finish_cut_off). `look`: for what
+    the check changed of the settings that start programs."""
+    if not (str(req.label or "").startswith("q:") and req.mode == "write" and oc.ok and status in ("done", "partial")) or look() or any(
+            record.get(k) for k in ("git_held", "repo_settings_not_compared", "disk_full", "also")):
+        endkept.drop(run_dir)
+        return
+    was = dict(record)
+    _keep_result(was, oc)
+    endkept.write(run_dir, was, req, cwd, tree=tree, review=review, checked=checked, kind=(was.get("kind") if checked else None) or oc.kind,
+                  remotes=bool(getattr(watch, "remotes", None)), **more)
+
+
+def finish_cut_off(p: Paths, cfg: dict, rec: dict, kept: dict) -> dict | None:
+    """The run `rec` was cut off once its AI had ended (`kept`: endkept.of): write down that it ended, as it would have itself. Its
+    check has passed. The review it was due is owed: latereview.pay makes it. None: it is not as it was, so it stays cut off."""
+    from types import SimpleNamespace
+
+    from .review import cost_of, due
+    from .review_tests import mode as review_mode
+    run_id, cwd, was = rec["run_id"], Path(rec["cwd"]), kept["record"]
+    run_dir, chk = p.runs / run_id, (was if kept.get("checked") else rec).get("check") or {}
+    if was.get("check_cmd") and not chk.get("passed") or review_mode(cfg.get("review") or {}) == "tests":      # no later review writes tests
+        return None
+    with ledger.verdict_lock(p, run_id):
+        now = ledger.load_run(p, run_id)
+        if not endkept.of(run_dir, now) or _left_unchanged(p, now) is not False:
+            return None
+        rec = {**{k: v for k, v in was.items() if k != "day_part"},      # what closing it settled stays settled
+               **{k: now[k] for k in now if k not in was or k in ("day_part", "agent", "model", "effort")},
+               **({"check": chk} if chk else {}), "ok": True, "error": None, "kind": kept.get("kind"), "state": "finished",
+               "cut_off_after": "check" if kept.get("checked") else "work"}
+        rec.pop("current", None)
+        prev = ledger.look_record(p.runs / rec["resumed_from"] / "run.json")[0] if rec.get("resumed_from") else None
+        both, first = bool((cfg.get("snapshots") or {}).get("end")), snapshots.copies(run_dir)
+        snap = _what_changed(p, rec, prev, cwd)
+        mark_run_end(run_dir, cwd)
+        rec["copies"] = folders.finish(p, run_dir, cwd, both and not first[1], first[0])
+        rec["checked_tree"] = (tree := kept.get("checked_tree")) and (tree if _seen_tree(cwd) == tree else None)
+        if kept.get("remotes"):                # it was not looked at again what is on the remote's main branch
+            rec["remote_main"] = {"moved": [], "not_checked": ["the project's remotes (ccx was gone when the run ended)"]}
+        _tests_touched(rec, cwd, snap)
+        asked = review_runs(p, run_id)
+        if kept.get("review") and (why := "asked" if asked else due(p, cfg, rec, cwd)):
+            rec["review"] = owed.mark(why, "ccx was gone before its review was over", [], **cost_of(asked))
+        settle_plain_reply(rec)
+        if owed.is_owed(rec) or owed.on(cfg):
+            owed.keep(p, rec, cwd, prev, SimpleNamespace(cwd=kept["asked"], **kept["again"]))
+        _write_record(run_dir, rec)
+    endkept.drop(run_dir)
+    return rec
+
+
+def review_runs(p: Paths, run_id: str) -> list[dict]:
+    """The runs of the reviewers ccx asked about this run."""
+    out = []
+    for name in sorted(os.listdir(p.runs)):
+        if name[:15] >= run_id[:15]:
+            rec, _ = ledger.look_record(p.runs / name / "run.json")
+            out += [rec] if rec and rec.get("label") == f"review:{run_id}" else []
+    return out
+
+
 def _fix_round(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, side, walking: _Walking,
                git_config: dict | None, look_at_git_config) -> dict:
     """Hand the problems a review found back to the same sub-session once; its fix is reviewed again, against the same task."""
@@ -3604,6 +3671,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = Outcome(**{**oc.__dict__, "error": why})
                 record["attempts"][-1]["error"] = record["model_refusal"] = oc.error
                 _write_record(run_dir, record)
+        if req.check and not (cheap_dispatch or walking or checks.reach or checks.sensitivity != "off" or req.namecheck == "fail"):
+            _keep_end(req, record, oc, status, cwd, run_dir, main_watch, want_review)          # the check alone would be left to do
         if (req.check and (oc.ok and status in ("done", "partial") or
                           cheap_dispatch and status in ("blocked", "failed"))
                 and i + 1 < len(plan) and not oc.auth_problem and not _for_the_person(req, oc)):
@@ -3844,6 +3913,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         oc, check_passed = _git_stop(oc, record), None
     if req.mode == "write" and owed.on(cfg):
         record["written_end"] = _seen_tree(cwd, timeout=60)      # before the review that follows: somebody may edit during it
+    if want_review and record.get("kind") in KEPT_KINDS and not no_change and not stop_file.exists():
+        _keep_end(req, record, oc, status, cwd, run_dir, main_watch, True, checked=True, tree=record.get("written_end"),
+                  checked_tree=checks.tree, look=look_at_repo_settings)
+    else:
+        endkept.drop(run_dir)
     if (run_dir / "final.lock").exists():
         if bg_review is not None:
             _finish_review(bg_review, record, p, keep=False)
@@ -3896,6 +3970,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     dispatch.receipt(record)
     _write_record(run_dir, record)
     ledger.append(p, {**record, "agent_over": agent_over})  # only the ledger needs this if run.json is later damaged
+    endkept.drop(run_dir)
     beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
     # machine is not taken for a dead closer (recover._holder_gone); a way out before here stops it too (_with_beat)

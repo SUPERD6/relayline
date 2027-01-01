@@ -1538,6 +1538,19 @@ def _hold_to_a_repro(p: Paths, cfg: dict, req: Request, record: dict, rc: dict, 
     return v, reviewed, adopted, repro_note
 
 
+def due(p: Paths, cfg: dict, record: dict, cwd: Path) -> str | None:
+    """Why a run that ended without one would have been reviewed, None when it would not: as `review_run` decides it."""
+    from .review_tests import trigger
+    from .workspace import run_snapshot
+    rv, rc, snap = sys.modules[__name__], cfg.get("review") or {}, run_snapshot(p, record)
+    asked = "on" if record.get("review_round") else record.get("review_mode") or "auto"
+    mode = trigger(rc) if asked == "auto" else asked
+    actual, diff = rv.changes(cwd, snap)
+    res = record.get("result") or {}
+    why = rv.reason(mode, record.get("risk"), res, res.get("files_changed") or [], actual, rv.code_lines(diff), int(rc.get("min_lines", 50)))
+    return _due(p, cfg, record, rc, mode, _Change(cwd, snap, actual, diff, [], record.get("edited_tests") or [], edited_before(record)), why)[0]
+
+
 def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None, *,
                run_agent: Callable[[Request, Paths], dict], saved: Saved | None = None) -> None:
     """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the

@@ -1,0 +1,6 @@
+- **A piece whose AI had ended when ccx was killed is not written a second time.** When the computer went off or ccx was
+  closed while the check or the review of a piece was running, `ccx q resume` had an AI do the whole piece again, although
+  only the review was missing. It now runs the check if that was not over, and makes the review; problems it finds go back to
+  the AI once, as always. Where the files were changed since, where the run was stopped, in a folder without git or with a
+  second repository, for `[review] mode = "tests"`, and where only the check was missing and `[check] sensitivity` is on, the
+  piece goes on as before. Line of #2354.
