@@ -37,6 +37,7 @@ from . import agents, allowlist, alongside, beside, check_programs, check_shell,
 from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, pictures, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
                recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob, worktree_files)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
+from .assessment import review_gap, reviews_off, unverified_write
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, MODULES, LimitWrong, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
@@ -61,7 +62,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       is_policy_line, review_permission, still_asked)
 from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
-from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_gap, review_status, reviews_off, unverified_write
+from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
