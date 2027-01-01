@@ -69,7 +69,7 @@ def commit_block(rec: dict) -> str | None:
     like keys stay out of it: rec["left_out"] then says which (staging.said). rec["not_committed"]: why there is no
     commit though there was something to commit."""
     cwd = rec.get("cwd") or ""
-    if rec.get("mode") != "write" or worktree_repo(cwd) is None or holds.held(cwd, "git"):      # held: #1656
+    if rec.get("mode") != "write" or rec.get("goes_on_here") or worktree_repo(cwd) is None or holds.held(cwd, "git"):      # held: #1656
         return None
     wt = Path(cwd)
     _, dirty = _git(wt, "status", "--porcelain")
@@ -84,7 +84,7 @@ def commit_block(rec: dict) -> str | None:
     if _git(wt, "diff", "--cached", "--quiet", "HEAD")[0] == 0:
         return None                                  # nothing besides those files, or only line ends git evens out
     state = "ok" if rec.get("ok") and (rec.get("kind") or "ok") == "ok" else (rec.get("kind") or "failed")
-    rc, why = _git(wt, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit", "-qm",
+    rc, why = _git(wt, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit", "--author=ccx <ccx@localhost>", "-qm",
                    f"{staging.title(wt, rec['run_id'])} ({state})")
     if rc != 0:
         rec["not_committed"] = f"git commit failed: {why[-300:] or f'exit {rc}, no output'}"

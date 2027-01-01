@@ -110,8 +110,15 @@ def test_a_project_that_is_a_copy_itself_is_no_copy_of_the_piece(tmp_path, monke
         d.mkdir(parents=True)
     monkeypatch.setattr("ccx.lanes.commit_block", lambda rec: "abc")
     monkeypatch.setattr("ccx.workspace._git", lambda cwd, *args: (0, "ccx/piece"))
-    assert workqueue._tree_fields({"cwd": str(project), "mode": "write"}, project) == ({"worktree": None, "branch": None, "verdict": None}, None)
-    assert workqueue._tree_fields({"cwd": str(other), "mode": "write"}, project)[1] == "abc"
+    def noted(cwd):
+        rec = {"cwd": str(cwd), "mode": "write"}
+        return (fields := workqueue._tree_fields(rec, project)), workqueue._commit(rec, fields)
+    assert noted(project) == ({"worktree": None, "branch": None, "verdict": None}, None)
+    assert noted(other) == ({"worktree": str(other), "branch": "ccx/piece", "verdict": None}, "abc")
+    for status, resume, sha in (("todo", "limit", None), ("todo", "answer", None), ("todo", None, "abc"), ("todo", False, "abc"), ("done", "limit", "abc")):
+        rec = {"cwd": str(other), "mode": "write"}       # it is not committed before it goes on there, by this command or by a lane
+        assert workqueue._commit(rec, {"status": status, "resume": resume, "worktree": str(other)}) == sha
+        assert bool(rec.get("goes_on_here")) is (sha is None)
 
 
 def test_ccx_own_folder_lies_in_any_folder():

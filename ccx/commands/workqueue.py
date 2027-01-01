@@ -485,7 +485,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     the full JSON."""
     if not q["order"]:
         return "(queue empty)"
-    from ..accept import accepted_unmerged, already_in, by_each_other, not_reviewed
+    from ..accept import accepted_unmerged, already_in, how_reviewed
     p, now, lines = paths(), time.time(), []
     loose = set(accepted_unmerged(root, q))
     waits = wq.waiting(q, gate)
@@ -525,7 +525,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
                 row += f"; {there}"
         elif st == "unverified":
             lacks = check_not_counted(rec)
-            row += "".join(f" {x};" for x in (lacks, not_reviewed(p, it) or by_each_other(p, it)) if x) + f" next: ccx q accept {i}"
+            row += "".join(f" {x};" for x in (lacks, how_reviewed(p, it)) if x) + f" next: ccx q accept {i}"
         elif st == "todo" and i in on_rejected:
             row += f" blocked: {','.join(on_rejected[i])} judged wrong (see its line)"
         elif it.get("newer_run") and (it.get("verdict") is True or gate):
@@ -538,7 +538,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif unm and it.get("verdict") is None and i not in loose:
             # one order, the same as ccx ui: your verdict on the run first, then the merge (#1219)
             counts = wq.run_that_counts(it)
-            row += f" {unseen};" if (unseen := not_reviewed(p, it) or by_each_other(p, it)) else ""
+            row += f" {unseen};" if (unseen := how_reviewed(p, it)) else ""
             if counts and assess(rec if counts == it["run"] else _run_record(p, counts))["decision"] != "accepted":
                 row += f" next: read its changes, ccx verify {counts} --ok 1, then ccx q accept {i}"
             else:
@@ -549,7 +549,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" its worktree is gone: ccx q accept {i} says how to go on"
         elif unm:
             row += f" next: ccx q accept {i}"
-        elif st == "done" and it.get("verdict") is None and (unseen := not_reviewed(p, it) or by_each_other(p, it)):       # it worked in the project folder
+        elif st == "done" and it.get("verdict") is None and (unseen := how_reviewed(p, it)):       # it worked in the project folder
             row += f" {unseen}"
         elif st == "needs_write" and it.get("run"):
             if on := rec and that_wrote(it, {rid: _run_record(p, rid) or r for rid, r in jobcost.runs(p, rec)[0].items()}):
@@ -876,20 +876,43 @@ def _until_in_reach(step):
         time.sleep(2)
 
 
-def _tree_fields(rec: dict, root: Path) -> tuple[dict, str | None]:
+def _tree_fields(rec: dict, root: Path) -> dict:
     """Fields for a finished run's item: where its work sits. In a ccx worktree its work is not in the project
-    folder: one commit there, and whatever waits on it waits for the lead to merge that branch and accept the item
+    folder: one commit there (_commit), and whatever waits on it waits for the lead to merge that branch and accept the item
     (`ccx q done <id> --ok 1`; queue.accepted). In the project folder the fields are cleared, so a worktree or a
     verdict left from an earlier run of the item does not stick."""
     if not (cwd := _copy_of(rec, root).get("worktree")):
-        return {"worktree": None, "branch": None, "verdict": None}, None
-    from ..lanes import commit_block
+        return {"worktree": None, "branch": None, "verdict": None}
     from ..workspace import _git
     if holds.held(cwd, "git"):                            # #1656: no git there now; the work is not accepted either
-        return {"worktree": cwd, "branch": None, "verdict": None}, None
-    sha = commit_block(rec)
+        return {"worktree": cwd, "branch": None, "verdict": None}
     _, branch = _git(Path(cwd), "rev-parse", "--abbrev-ref", "HEAD")
-    return {"worktree": cwd, "branch": branch or None, "verdict": None}, sha
+    return {"worktree": cwd, "branch": branch or None, "verdict": None}
+
+
+def _commit(rec: dict, fields: dict) -> str | None:
+    """The one commit of a piece in its copy. Not yet when ccx goes on with it there, in the same session, by what `fields` say
+    (after a limit, an answer, or with the rest of it): the review and the undo of the whole piece begin where it began, which a
+    commit in between would end (workspace.chain_snapshot)."""
+    if fields.get("status") == "todo" and fields.get("resume"):
+        rec["goes_on_here"] = True                        # for a lane, which commits after each piece (lanes.commit_block)
+        return None
+    return lanes.commit_block(rec) if fields.get("worktree") else None
+
+
+def _commit_left(p, it: dict) -> None:
+    """The commit that _commit put off, of a piece that does not go on in its copy after all: it begins anew elsewhere, or is
+    given up. What it had done is on its branch then, where `ccx q ls` says it is. Only while the copy is as that run left it
+    and nobody works there: what somebody else has there is theirs."""
+    from .. import folderhold
+    from ..workspace import chain_snapshot
+    wt, rec = it.get("worktree"), _run_record(p, it.get("run"))
+    try:
+        if wt and rec and os.path.isdir(wt) and not it.get("merged") and not folderhold.at_work(p, Path(wt), doubts=False) \
+                and (chain_snapshot(p, rec, Path(wt), rec["run_id"]) or {}).get("chain_from"):
+            lanes.commit_block({**rec, "cwd": wt})
+    except Exception:  # noqa: BLE001 — it stays there uncommitted: no reason to start nothing
+        pass
 
 
 def restored(old_run: str, rec: dict) -> str:
@@ -1309,7 +1332,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if note and it.get("failures", 0) >= wq.failure_limit(cfg):          # one more try, also when a limit or a question ends it
             earlier["failures"], note["failures"] = it["failures"], wq.failure_limit(cfg) - 1
         if not resume:                                             # else it goes on there
-            note.update(wq.preserve_branch(it))
+            if left := wq.preserve_branch(it):
+                _commit_left(p, it)
+            note.update(left)
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if again:
@@ -1437,12 +1462,12 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         unknown = _cost_unknown(p, rec)
         if unknown:                                      # the figure above is a floor: say so (#1061)
             fields["cost_unknown"] = True
-        where, sha = _tree_fields(rec, root)
-        fields.update(where)
+        fields.update(_tree_fields(rec, root))
         stopped = _stopped(p, rec)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" and not stopped else None
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
             whole = {**it, "cost_usd": fields["cost_usd"]}
+            _commit(rec, {**fields, "resume": False})
             kids = _until_in_reach(lambda: wq.add_split(
                 root, whole, pieces, still=lambda now: _still_live(p, now, live), **fields))
             if kids is None:
@@ -1463,6 +1488,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         fixed = _fixed(p, rec)
         fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec), fixed=fixed)
         incomplete = _settle_tries(it, rec, fields)
+        sha = _commit(rec, fields)
         again = nod.goes_on(standing, fields, limited)
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
@@ -1626,6 +1652,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if not _write_back(p, root, it["id"], live if published else None,
                                **{**ran, **fields}, live=None):
                 return stale()
+            if not fields.get("resume") and fields["status"] != "todo":
+                _commit_left(p, it)
             again = nod.goes_on(standing, fields)
             row.update(_retry_hint(it["id"], fields, cfg, again, rec=tried))
             if got is not None:
@@ -2616,7 +2644,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                             to_be_seen(last) or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
-                    where, sha = _tree_fields(last, root)
+                    where = _tree_fields(last, root)
                     status, why = _settle(whole := wholejob.Earlier(p)(last), stopped)
                     if status == "unverified" and nod.each_other(q, it, whole):              # reviewed while nobody had written it down
                         status = "done"
@@ -2626,6 +2654,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                           pressure=_held_up(last), fixed=fixed)}
                     fields.setdefault("summary", str((last.get("result") or {}).get("summary") or last.get("error") or "")[:300])
                     incomplete = _settle_tries(it, last, fields)
+                    sha = _commit(last, {**fields, **where})
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],
                                        agent=last.get("to"), cost_usd=cost, live=None,
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):

@@ -38,7 +38,7 @@ review_status(record) -> str         the independent review
                     the whole by somebody who had no hand in it, so never the review an automatic merge needs. Under the
                     person's yes to a list it counts for its piece (nod.each_other), when each_by_another
     "part"          it passed, but it saw only what this run changed: files that earlier runs of the same work left changed
-                    (`files_before`, as somebody edited or committed in between) were not in it. Counts as a missing one
+                    (`files_before`, as somebody edited or committed in between, or ccx did) were not in it. Counts as a missing one
     "unknown"       unclear, downgraded, partial, or fields of the wrong type
     "issues" also when an earlier run of the same work was found to have problems and no review has seen it since
     (open_issues): this run may well have passed its own
@@ -96,6 +96,8 @@ exit_ok(record) -> bool              does `ccx run` / `resume` exit with 0? The 
 from __future__ import annotations
 
 import re
+
+from .gitpaths import worktree_repo
 
 # ccx/review.py and ccx/review_tests.py write this when no usable reviewer from another vendor exists (only one
 # vendor's CLI installed, or the others have no usable rung configured): no review was possible, which is the
@@ -259,6 +261,18 @@ def files_before(record: dict) -> dict | None:
         for key in ("carried_on", "before"):
             on = on.get(key) if isinstance(on, dict) else None
     return on if isinstance(on, dict) and isinstance(on.get("files"), list) and on["files"] else None
+
+
+def unseen_before(record: dict) -> dict | None:
+    """files_before of a run in a copy of its own whose review passed, or was made by the companies that wrote it for each other,
+    without what runs before it had left there that their own reviews did not see either ("files" is empty when that could not be told). Its piece waits for the person:
+    accepting takes the whole copy, and they would take all of it for reviewed."""
+    if review_status(record) not in ("part", "mutual") or worktree_repo(record.get("cwd")) is None:
+        return None
+    left = files_before(record)
+    if left is None or record.get("files_before_error"):
+        return left or ({"run": None, "files": []} if record.get("files_before_error") else None)
+    return left if left.get("unseen") is None else left["unseen"] or None
 
 
 def review_status(record: object) -> str:
