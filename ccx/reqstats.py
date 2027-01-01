@@ -24,6 +24,9 @@ Which number to compare (review of 2026-10-30): the per-request inputs grow thro
 one before), so their median moves with the number of rounds, the very confounder m1h2 hit. The ruler is therefore
 `first_input` (the first request of a fresh session: system prompt + tools + instructions + the task, what a leaner
 start has to lower), `requests`, and the mean input per request; the median is kept per attempt for the record.
+
+What the cache did (#1592): `repaid_tokens`, what had been sent before and was not read back from the cache (see
+`repaid`), and `first_cached`, how much of `first_input` the cache already held. Records only, like the rest.
 """
 from __future__ import annotations
 
@@ -32,6 +35,10 @@ import os
 import statistics
 from pathlib import Path
 
+# A request re-sends the whole conversation; what the last one sent should come back from the cache at about a tenth of
+# the price. When this much of it did not, it was paid for in full again: over 5,000 tokens and over a tenth of the last
+# request's input (the test of arXiv 2612.11850 for "the history was rewritten").
+REPAID_MIN, REPAID_SHARE = 5_000, 0.1
 KEEP = 200       # per-request inputs kept in run.json per attempt (a long session has fewer than this)
 
 
@@ -120,8 +127,19 @@ def activity_event(event: dict, tools: dict | None = None) -> list[dict]:
 
 def claude_inputs(lines) -> list[int]:
     """One entry per request of the main conversation, in order: the request's whole input (prefix)."""
-    return [u["input_tokens"] + u["cache_write_tokens"] + u["cached_input_tokens"]
-            for u in claude_request_usages(lines)]
+    return [n for n, _ in _claude_pairs(lines)]
+
+
+def _claude_pairs(lines) -> list[tuple[int, int | None]]:
+    """`claude_inputs` with the part of each that came from the cache: (input, cached). None where the line does not say
+    (a service behind Claude Code that reports no cache): unknown, not 0."""
+    from .agents.claude import said_usage
+    out = []
+    for u in _own_usages(lines).values():
+        fresh, write, _, cached, _ = said_usage(u)[0]
+        out.append((int(fresh + write + cached), int(cached)
+                    if isinstance(u, dict) and u.get("cache_read_input_tokens") is not None else None))
+    return out
 
 
 def claude_request_usages(lines) -> list[dict]:
@@ -135,6 +153,11 @@ def _usages_by_id(lines) -> dict:
     """`claude_request_usages` keyed by message id (a message without an id gets its position), in order."""
     from .agents.claude import said_usage
     from .cliparts import usage_dict
+    return {k: usage_dict(*said_usage(u)[0]) for k, u in _own_usages(lines).items()}
+
+
+def _own_usages(lines) -> dict:
+    """The `usage` of each request of the main conversation as Claude Code wrote it, keyed as `_usages_by_id` says."""
     by_id: dict = {}
     order: list = []
     for line in lines:
@@ -153,7 +176,7 @@ def _usages_by_id(lines) -> dict:
         key = str(m.get("id")) if m.get("id") is not None else len(order)
         if key not in by_id:
             order.append(key)
-        by_id[key] = usage_dict(*said_usage(u)[0])
+        by_id[key] = u
     return {k: by_id[k] for k in order}
 
 
@@ -178,32 +201,32 @@ def attempt_lines(stdout: str, sid: str | None, cwd: Path | str | None, since: f
     if not (sid and cwd):
         return fallback
     try:
-        from .config import claude_home
-        from .transcript import claude_project_dirs
-        from .usage import _scan_path, _ts
-        root = Path(cwd)
-        # `_scan_path`: a Windows path near the 260-character limit is opened with the long-path prefix (#820 review)
-        f = next((d / f"{sid}.jsonl" for d in claude_project_dirs(root, home or claude_home())
-                  if os.path.exists(_scan_path(d / f"{sid}.jsonl"))), root / f"{sid}.jsonl")
-        with open(_scan_path(f), "r", encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
-        kept = []
-        for line in text.splitlines():
-            if '"assistant"' not in line or '"usage"' not in line:
-                continue
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(e, dict) or e.get("type") != "assistant":
-                continue
-            stamp = e.get("timestamp")
-            t = _ts(stamp) if since and isinstance(stamp, str) else None
-            if t is None or t >= since:
-                kept.append(line)
-        return kept or fallback
+        return [line for t, line in _transcript(sid, cwd, home) if not since or t is None or t >= since] or fallback
     except Exception:  # noqa: BLE001 — a missing or odd transcript means "no transcript", never an error
         return fallback
+
+
+def _transcript(sid: str, cwd: Path | str, home: Path | None):
+    """Each assistant row with a `usage` of a Claude session's transcript: (its time or None, the line)."""
+    from .config import claude_home
+    from .transcript import claude_project_dirs
+    from .usage import _scan_path, _ts
+    root = Path(cwd)
+    # `_scan_path`: a Windows path near the 260-character limit is opened with the long-path prefix (#820 review)
+    f = next((d / f"{sid}.jsonl" for d in claude_project_dirs(root, home or claude_home())
+              if os.path.exists(_scan_path(d / f"{sid}.jsonl"))), root / f"{sid}.jsonl")
+    with open(_scan_path(f), "r", encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    for line in text.splitlines():
+        if '"assistant"' not in line or '"usage"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("type") == "assistant":
+            stamp = e.get("timestamp")
+            yield _ts(stamp) if isinstance(stamp, str) else None, line
 
 
 _SUM_KEYS = ("input_tokens", "cache_write_tokens", "cache_write_1h_tokens", "cached_input_tokens", "output_tokens")
@@ -246,12 +269,19 @@ def priced_requests(stdout: str, sid: str | None, cwd: Path | str | None, since:
 def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> list[int]:
     """One entry per request the Codex session made since `since` (the attempt's start), from its rollout file; [] =
     unknown, also when one of them cannot be read (#1564)."""
+    return [n for n, _ in _codex_pairs(sid, since, home)[1]]
+
+
+def _codex_pairs(sid: str | None, since: float, home: Path | None) -> tuple[int | None, list[tuple[int, int]]]:
+    """The input of the session's last request before `since` (None: there is none, or it cannot be read), and
+    `codex_inputs` with the part of each that came from the cache: (input, cached)."""
     if not sid:
-        return []
+        return None, []
     from .agents import codex_log
     from .config import codex_home
     from .usage import _ts, codex_rollouts
-    out: list[tuple[float, int]] = []
+    out: list[tuple[float, int, int]] = []
+    last: tuple[float, int | None] = (0.0, None)
     for f in codex_rollouts(home or codex_home(), f"rollout-*{sid}.jsonl"):
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -265,21 +295,66 @@ def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> lis
             except ValueError:
                 continue
             used, t = codex_log.request(e), _ts(e.get("timestamp"))
-            if used is None or t is None or t < since:
+            if used is None or t is None:
+                continue
+            if t < since:
+                last = max(last, (t, used.get("input")), key=lambda x: x[0])
                 continue
             if not used:
-                return []
-            out.append((t, used["input"]))
-    return [n for _, n in sorted(out, key=lambda x: x[0])]
+                return None, []
+            out.append((t, used["input"], used["cached"]))
+    return last[1], [(n, c) for _, n, c in sorted(out, key=lambda x: x[0])]
 
 
-def attempt_inputs(cli: str, stdout: str, sid: str | None, since: float, home: Path | None = None) -> list[int]:
-    """The per-request inputs of one attempt on `cli` (claude: its stream; codex: its rollout); [] when unknown."""
+def _sent_before(sid: str | None, cwd: Path | str | None, since: float, home: Path | None) -> int | None:
+    """The input of a Claude session's last request before `since`, from its transcript; None when it cannot be told."""
+    if not (sid and cwd and since):
+        return None
+    try:
+        rows = [(t, line) for t, line in _transcript(sid, cwd, home) if t is not None and t < since]
+    except (OSError, ValueError):
+        return None
+    for _, line in sorted(rows, key=lambda x: x[0], reverse=True):
+        if got := claude_inputs([line]):            # a helper's row is no request of this conversation
+            return got[0]
+    return None
+
+
+def repaid(pairs: list[tuple[int, int]], before: int | None = None) -> int:
+    """Tokens an attempt paid for in full although its conversation had already sent them: for each request, what the one
+    before it had sent and this one did not read back from the cache (see REPAID_MIN). `before`: the input of the last
+    request before this attempt, when it went on in a session; the cache is often gone by then. A request smaller than
+    the one before is a shortened history (compaction), other text, and not counted.
+
+    An estimate, usually low: small losses are left out. Too high when old text was dropped and more new text added in
+    one step."""
+    total = 0
+    for now, cached in pairs:
+        lost = (before or 0) - cached
+        if before is not None and now >= before and lost > max(REPAID_MIN, REPAID_SHARE * before):
+            total += lost
+        before = now
+    return total
+
+
+def measure(cli: str, stdout: str, sid: str | None, since: float, fresh_session: bool = True,
+            cwd: Path | str | None = None, home: Path | None = None) -> dict:
+    """`fields` of one attempt, and what the cache did: `repaid_tokens`, and for an attempt that started its session
+    `first_cached`, the part of `first_input` that was already in the cache. {} when the requests cannot be read, and
+    without those two when one of them does not say what it read from the cache."""
+    before, pairs = None, []
     if cli == "claude":
-        return claude_inputs(stdout.splitlines())
-    if cli == "codex":
-        return codex_inputs(sid, since, home)
-    return []
+        pairs = _claude_pairs(stdout.splitlines())
+        if pairs and not fresh_session:
+            before = _sent_before(sid, cwd, since, home)
+    elif cli == "codex":
+        before, pairs = _codex_pairs(sid, since, home)
+    out = fields([n for n, _ in pairs], fresh_session)
+    if pairs and all(cached is not None for _, cached in pairs):
+        out["repaid_tokens"] = repaid(pairs, before)
+        if fresh_session:
+            out["first_cached"] = pairs[0][1]
+    return out
 
 
 def fields(inputs: list[int], fresh_session: bool = True) -> dict:
@@ -297,9 +372,11 @@ def fields(inputs: list[int], fresh_session: bool = True) -> dict:
 
 def run_fields(attempts: list[dict]) -> dict:
     """The ledger row's numbers: requests (all attempts), prefix_tokens (mean input per request over every request,
-    weighted by each attempt's count), first_input (the first attempt that started a session). {} when no attempt
-    recorded them; a malformed attempt is skipped, never an error (ledger.append must not fail a run)."""
+    weighted by each attempt's count), first_input (the first attempt that started a session), and where recorded its
+    first_cached and the sum of the attempts' repaid_tokens. {} when no attempt recorded requests; a malformed attempt is
+    skipped, never an error (ledger.append must not fail a run)."""
     reqs, total, first = 0, 0, None
+    cache: dict = {}
     for a in attempts:
         try:
             n = int(a.get("requests") or 0)
@@ -313,11 +390,15 @@ def run_fields(attempts: list[dict]) -> dict:
             total += n * int(per or 0)
             if first is None and a.get("first_input") is not None:
                 first = int(a["first_input"])
+                if a.get("first_cached") is not None:
+                    cache["first_cached"] = int(a["first_cached"])
+            if a.get("repaid_tokens") is not None:
+                cache["repaid_tokens"] = cache.get("repaid_tokens", 0) + int(a["repaid_tokens"])
         except (TypeError, ValueError):
             continue
     if not reqs:
         return {}
-    return {"requests": reqs, "prefix_tokens": int(total / reqs) if total else None, "first_input": first}
+    return {"requests": reqs, "prefix_tokens": int(total / reqs) if total else None, "first_input": first, **cache}
 
 
 _COST_STATE_SCAN = 16 * 1024 * 1024      # how far back from the end of a session file to look for its last cost-state
