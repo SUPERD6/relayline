@@ -82,35 +82,27 @@ def pruned(res: dict) -> dict:
     return out
 
 
-COUNTED = ("n", "unverified", "failed", "preference")        # what this machine knows of a model, or the person said of it
-POLICY = ("tier", "band", "why", "uncertain", "hard")
-INSIDE = ("rubric", "difficulty", "score")                    # typed a moment ago, or a step on the way to `b`
-COMPARED = ("value_of_time_per_min", "failure_cost", "lead_ctx_tokens", "ctx_tokens", "ctx_source")
-
-
-def _told(value):
-    """_filled, and no null or zero either: for a row of counts."""
-    return {k: x for k, v in value.items() if (x := _told(v)) not in (None, 0, "", [], {})} if isinstance(value, dict) else value
+MODEL = ("vendor", "model", "task", "insufficient_data", "seed")       # of a row of `ability`: whom it is about, not what is known here
 
 
 def route(out: dict) -> dict:
-    """What `ccx route` prints: who, why and for about how much. What it leaves out is empty, as usual, or how the answer
-    was worked out; `ccx route --full` has it. A field that stays has its name and its kind of value."""
-    kept = {k: x for k, v in out.items() if k not in INSIDE and (x := _filled(v)) not in ("", [], {}, None)}
+    """What `ccx route` prints. Left out is what is empty, the models with no record here, and what says again that nobody was
+    held back; `ccx route --full` has it. What stays has its name and its kind of value."""
+    kept = {k: x for k, v in out.items() if k != "score" and (x := _filled(v)) not in ("", [], {})}
     if isinstance(policy := kept.get("policy"), dict):
-        kept["policy"] = {k: policy[k] for k in POLICY if policy.get(k)}
-    ranked = kept.get("quota_routing")
+        kept["policy"] = {k: v for k, v in policy.items() if v is not False and k not in ("signals", "mode", "explicit", "provisional")
+                          and (k != "rung_tradeoff" or v != policy.get("tier"))}
+    ranked = out.get("quota_routing")
     if isinstance(ranked, dict) and not any(ranked.get(k) for k in ("tight", "unready", "all_tight", "all_unready")) \
             and ranked.get("eligible") == ranked.get("candidates"):
-        kept["quota_routing"] = {"why": ranked["why"]} if ranked.get("why") else {}       # nobody was held back
-    for k in ("self_vs_delegate", "choice"):
-        if isinstance(kept.get(k), dict):
-            kept[k] = {name: v for name, v in kept[k].items() if name not in COMPARED}
+        kept["quota_routing"] = {k: v for k, v in ranked.items() if k not in ("readiness", "unknown", "unready", "all_unready")}     # `why` has it
     if isinstance(able := kept.get("ability"), dict):
-        rows = [{**_told(r), "n": r.get("n")} for r in able.get("rows") or [] if any(r.get(k) for k in COUNTED)]
-        kept["ability"] = {**{k: able[k] for k in ("task", "min_n") if rows and k in able}, **({"rows": rows} if rows else {}),
-                           **({"error": able["error"]} if able.get("error") else {})}
-    return {**{k: v for k, v in kept.items() if v != {}}, "more": "`ccx route --full`: every field, and the models with no record here"}
+        rows = [{k: v for k, v in r.items() if v is not None} for r in able.get("rows") or [] if any(v for k, v in r.items() if k not in MODEL)]
+        said = {k: v for k, v in able.items() if k in ("error", "unreadable")}
+        kept["ability"] = {**{k: able[k] for k in ("task", "min_n") if rows and k in able}, **({"rows": rows} if rows else {}), **said}
+        if not kept["ability"]:
+            del kept["ability"]
+    return {**kept, "more": "`ccx route --full`: every field, and the models with no record here"}
 
 
 def mode(cfg: dict) -> str:

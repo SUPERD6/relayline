@@ -535,7 +535,7 @@ auto = false
 
 [output]
 # 主导拿到的结果（ccx/leadview.py）：check 和审查都过、没有要主导看的东西时，只给一行 JSON（做了什么、改了哪些文件、recap 里的
-# 花费和 `ccx show <id>`）；line = 默认，full = 每次都给完整结果（以前的样子）。`ccx show <id>` 永远是完整结果。
+# 花费和 `ccx show <id>`）；line = 默认，full = 每次都给完整结果（以前的样子），`ccx route` 和 `ccx batch` 也印全部字段。`ccx show <id>` 永远是完整结果。
 lead = "line"
 
 [shared_context]

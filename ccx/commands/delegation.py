@@ -2600,9 +2600,15 @@ def _why(e: Exception) -> str:
 
 
 def _for_lead(results: list[dict], cfg: dict) -> list[dict]:
-    """Each piece's receipt without its empty fields, as the whole one of `ccx run` is printed."""
+    """Each piece's receipt without its empty fields, as the whole one of `ccx run` is printed. That one has its `route`, where an
+    agent without a price is named; here `rung_why` is the only place."""
     from ..leadview import whole
-    return [whole(r, cfg) for r in results]
+    out = []
+    for r in results:
+        unpriced = {k: v for k, v in (r.get("rung_why") or {}).items() if "no price rows" in str(v)}
+        shown = whole(r, cfg)
+        out.append({**shown, "rung_why": {**unpriced, **shown.get("rung_why", {})}} if unpriced else shown)
+    return out
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,

@@ -413,21 +413,30 @@ def test_route_prints_the_answer_and_full_every_field(tmp_path, p):
     ask = ("--coupling", "one", "--clarity", "goal", "--risk", "low", "--novelty", "pattern", "--files", "2", "--lead", "claude:opus:high", "Fix a parser")
     short, full = process(tmp_path, "route", *ask).stdout, process(tmp_path, "route", "--full", *ask).stdout
     out, every = json.loads(short), json.loads(full)
-    assert len(short) * 4 < len(full) and "null" not in short and "more" not in every
-    for k in ("rung", "ladder", "p", "expected_usd", "b", "mode", "stale"):
+    assert len(short) * 3 < len(full) and "more" not in every
+    assert not [k for r in out["ability"]["rows"] for k, v in r.items() if v is None]
+    for k in ("rung", "ladder", "p", "expected_usd", "b", "rubric", "mode", "stale", "self_vs_delegate"):
         assert out.get(k) == every.get(k), k
     assert {r["model"] for r in out["ability"]["rows"]} == {"gpt-6-luna", "haiku"} < {r["model"] for r in every["ability"]["rows"]}
-    assert out["choice"]["options"] == every["choice"]["options"] and out["choice"]["how"] == every["choice"]["how"]
+    assert out["choice"] == {k: v for k, v in every["choice"].items() if v != {}} and out["self_vs_delegate"]["ctx_source"] == "none"
 
 
 @pytest.mark.parametrize("ranked, left", [
-    ({"candidates": ["a", "b"], "eligible": ["a", "b"], "tight": {}, "all_tight": False, "unknown": {"a": "?"}, "why": "a: ?"}, {"why": "a: ?"}),
-    ({"candidates": ["a"], "eligible": ["a"], "tight": {}, "all_tight": False}, None),
+    ({"candidates": ["a", "b"], "eligible": ["a", "b"], "tight": {}, "all_tight": False, "unknown": {"a": "?"}, "readiness": {"a": {}}, "why": "a: ?"},
+     {"candidates": ["a", "b"], "eligible": ["a", "b"], "tight": {}, "all_tight": False, "why": "a: ?"}),
     ({"candidates": ["a", "b"], "eligible": ["b"], "tight": {}, "unready": {"a": "not logged in"}},
      {"candidates": ["a", "b"], "eligible": ["b"], "unready": {"a": "not logged in"}}),
     ({"candidates": ["a"], "eligible": ["a"], "tight": {"a": 0.9}, "all_tight": True}, {"candidates": ["a"], "eligible": ["a"], "tight": {"a": 0.9}, "all_tight": True})])
 def test_route_says_it_when_somebody_was_held_back(ranked, left):
     assert leadview.route({"rung": "x", "quota_routing": ranked}).get("quota_routing") == left
+
+
+def test_route_keeps_what_is_wrong_and_what_little_is_known():
+    wrong = {"tier": "balanced", "error": "no such way", "may_be_wrong": True}
+    assert leadview.route({"policy": {**wrong, "explicit": True, "uncertain": False, "signals": {"files": 2}}})["policy"] == wrong
+    row = {"vendor": "a", "model": "m", "n": 0, "ok": 0, "ok_self_checked": 1, "success_rate": None, "insufficient_data": True}
+    out = leadview.route({"ability": {"rows": [row, {**row, "ok_self_checked": 0, "seed": [1]}], "unreadable": ["r1"]}, "expected_usd": None})
+    assert out["ability"] == {"rows": [{k: v for k, v in row.items() if v is not None}], "unreadable": ["r1"]} and out["expected_usd"] is None
 
 
 @pytest.mark.parametrize("said", [{"advice": "not allowed", "refused": "security.allowed_models"}, {"self_first": {"applied": True}},

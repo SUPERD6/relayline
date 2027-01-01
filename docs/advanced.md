@@ -309,7 +309,7 @@ say why.
 | `wake.enabled` (`true`), `wake.trust_socket` (`true`) | a `--bg` run tells the lead one line when it ends | Shipped; the Codex desktop wake hook Experimental (not run live) |
 | `handoff.auto_wake` (`false`) | opt-in directed next-turn hook notice on `ccx handoff` (off by default; refuses `--to any`, self-wake, and receipts; #1499) | Experimental (automated tests only; live two-client verification pending) |
 | `tidy.auto` (`false`) | once a day, in the background after a session start, old handoffs, reports and printed output go into packs that can be opened again ([tidying up](tidy.md)); env `CCX_NO_START_ARCHIVE=1` stops it too | Experimental (tests only, not run on a real machine) |
-| `output.lead` (`line`) | what the lead gets back: one JSON line or the full result | Shipped |
+| `output.lead` (`line`) | what the lead gets back: one JSON line or the full result; `full` also prints every field of `ccx route` and `ccx batch` | Shipped |
 | `backup.before_upgrade` (`true`) | the first command after ccx changed its version packs ccx's own data before it writes anything; packs are never deleted by ccx ([backup.md](backup.md)) | Experimental (tried from one real older version on Linux with a stand-in Claude; not on a real computer) |
 | `hooks.timeout_s` (2.0) | seconds a session hook may run | Experimental (the live hook timeout is not verified) |
 | `hooks.antigravity_start` (`false`) | `ccx sync` puts ccx's SessionStart group into Antigravity's `~/.gemini/config/hooks.json`, so a new Antigravity conversation is told where work stopped mid-task (`false` plus a sync, or `ccx uninstall`, takes it out; #610) | Experimental (not run by a real Antigravity) |

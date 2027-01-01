@@ -433,7 +433,8 @@ SETTINGS = {
                          "printed output of the project into packs (default false; nothing is deleted, docs/tidy.md)"),
     "output.lead": Setting(str, "line | full: what `ccx run` / `resume` / `show --wait` hand the lead when the check "
                                 "passed, the review passed or none ran, and nothing needs a look: one JSON line (default) "
-                                "or the whole result as before (`ccx show <id>` always gives the whole one)",
+                                "or the whole result as before (`ccx show <id>` always gives the whole one); full also gives every "
+                                "field of `ccx route` and `ccx batch`",
                            choices=("line", "full")),
     "lead.model_by_task": (_bool, "true | false: when ccx starts or recommends a NEW lead conversation (ccx fresh, "
                                   "ccx handoff, route/propose `new_lead`), pick its model from the task's difficulty: "
