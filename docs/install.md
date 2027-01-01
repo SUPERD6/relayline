@@ -491,7 +491,9 @@ ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # land worktree pie
                                       # never pushes, never into main without --into-protected (the person's yes);
                                       # refuses a run you rejected (verify --ok 0); stops the batch when a rollback
                                       # fails or the check leaves edits in tracked files; merges the branch the
-                                      # worktree has checked out, refuses a detached / moved one (features.md, Safety)
+                                      # worktree has checked out, refuses a detached / moved one (features.md, Safety);
+                                      # several at once: each check runs again on the final code when something landed
+                                      # after it; `broken_together` (exit 2) names the pieces that do not go together
 ccx route --files 3 --coupling cross ... [--lead claude:opus:high --ctx-files log.txt]  # recommendation; + self vs delegate
 ccx plan size --minutes 240 --rung codex:gpt-6.1-sol:medium # how many pieces for a big task (task-split)
 ccx show <run_id> [--full]            # compact result by default

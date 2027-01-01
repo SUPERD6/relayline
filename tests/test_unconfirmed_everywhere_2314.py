@@ -12,6 +12,7 @@ from ccx import daily, happened, ledger, nod, receipt, relay, relaypack, review,
 from ccx.assessment import assess, check_status, not_seen_to_run, why_stop  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.commands import relay as relay_command  # noqa: E402
+from ccx.workspace import run_check  # noqa: E402
 from test_autonomy import _git_identity, refused, repo_with_run  # noqa: E402,F401
 from test_mcp_jobs import PATIENT, JobsEnv  # noqa: E402
 
@@ -94,6 +95,18 @@ def test_it_is_not_merged_by_itself(tmp_path, check):
     path = paths().runs / run_id / "run.json"
     path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "check": check}), encoding="utf-8")
     refused(repo, run_id, WHY)
+
+
+def test_work_whose_check_reports_a_failed_test_is_not_merged_by_itself(tmp_path):
+    """An independent review passed it, and the command ended with exit code 0."""
+    repo, run_id = repo_with_run(tmp_path)
+    path = paths().runs / run_id / "run.json"
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    (tmp_path / "test_bad.py").write_text("def test_bad():\n    assert False\n", encoding="utf-8")
+    check = run_check(f'"{sys.executable}" -B -m pytest -q -p no:cacheprovider test_bad.py || echo done', tmp_path)
+    assert (check["exit"], check["passed"]) == (0, True)
+    path.write_text(json.dumps({**rec, "check": check}), encoding="utf-8")
+    refused(repo, run_id, "its report says that a test failed (1 failed in ")
 
 
 @pytest.mark.parametrize("name, text, verdict, code", [

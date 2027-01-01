@@ -71,6 +71,52 @@ def test_what_a_skipped_test_prints_is_not_the_report(tmp_path, stream):
     assert ran(tmp_path, f"{PYTEST} -s -q test_loud.py") == "no"
 
 
+# ---- a test failed, and the command ended with exit code 0 all the same -------------------------------------------------
+FAILS = "def test_bad():\n    assert 1 + 1 == 3\n"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"{PYTEST} -q || echo done", f"{PYTEST} -qq || echo done", f"{PYTEST} || echo done", f"{PYTEST} -q test_bad.py || {PYTEST} -q test_real.py",
+    f"{UNITTEST} case_bad || echo done",
+    *([] if sys.platform == "win32" else [f"{PYTEST} -q | tail -5", f"{PYTEST} -qq 2>&1 | tail -3", f"{PYTEST} -q; echo done", f"{PYTEST} -q || true",
+                                          f"{PYTEST} -q | tee out.txt"])])
+def test_a_failed_test_is_no_pass_whatever_the_exit_code(tmp_path, monkeypatch, cmd):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    for name, text in (("test_real.py", REAL), ("test_bad.py", FAILS), ("case_bad.py", CASE.replace("pass", "self.fail()")), ("pytest.ini", "[pytest]\n")):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert ran(tmp_path, cmd) == "unknown"
+    check = run_check(cmd, tmp_path)
+    assert check["unconfirmed"].startswith("its report says that a test failed (") and check["note"] == testsran.NOTE_FAILED
+
+
+@pytest.mark.parametrize("cmd, out, said", [
+    ("go test ./... | tail -5", "--- FAIL: TestX (0.00s)\nFAIL\n", "(--- FAIL: TestX (0.00s))"), ("pytest -qq | tail -1", "FAILED test_a.py::test_bad - assert 0\n", "(FAILED test_a.py::test_bad - assert 0)"),
+    ("npm test; echo", "not ok 1 - adds two\n", "(not ok 1 - adds two)"), ("make test || true", "==== 1 failed, 2 passed in 0.1s ====\n", "(1 failed, 2 passed in 0.1s)")])
+def test_the_line_of_the_report_is_quoted(cmd, out, said):
+    assert said in testsran.looked_at(cmd, out, "")["weak"]
+
+
+def test_what_looks_like_a_key_is_not_quoted():
+    key = "ghp_" + "a1B2" * 9
+    assert key not in str(testsran.looked_at("npm test | tail", f"not ok 1 - logs in with {key}\n", ""))
+
+
+def test_a_failure_that_is_expected_or_only_talked_about_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_x.py").write_text(
+        "import pytest\n\n\n@pytest.mark.xfail\ndef test_known():\n    assert False\n\n\ndef test_talks():\n"
+        "    print('\\n1 failed in 0.01s\\nFAILED a.py::b - no\\n  1 failing')\n", encoding="utf-8")
+    assert ran(tmp_path, f"{PYTEST} -q") == ran(tmp_path, f"{PYTEST} -s -q") == ran(tmp_path, f"{PYTEST} -qq") == "yes"
+    for cmd, said in (("! pytest -q", "1 failed in 0.1s\n"), ("! pytest -q | tail -5", "1 failed in 0.1s\n"), ("(! pytest -q bad.py)", "1 failed in 0.1s\n"),
+                      ("cargo test", "ERROR my_crate::db: connection lost\ntest result: ok. 1 passed; 0 failed; 0 ignored\n"),
+                      ("python manage.py test", "ERROR views.py - boom\nRan 3 tests in 0.1s\n\nOK\n"), ("python check.py", "1 failed login, 2 failed jobs\n"),
+                      ("npm test", "retry: 1 failed request\n  3 passing (2ms)\n"), ("pytest -q", "ERROR app.py: 3 lost\n3 passed in 0.1s\n"),
+                      ("make test", "ERROR app.py: 3 lost\n3 passed in 0.1s\n")):
+        assert not testsran.looked_at(cmd, said, ""), cmd
+    assert testsran.looked_at("! pytest -q bad.py; pytest -q | tail -5", "1 failed in 0.1s\n1 failed in 0.2s\n", "")      # the second should have passed
+
+
 # ---- which commands say that they run tests --------------------------------------------------------------------------
 @pytest.mark.parametrize("cmd", [
     "pytest", "uv run pytest", "timeout 60 pytest", "coverage run -m pytest", "py -3.12 -m unittest", "bash -lc 'cd x && pytest -q'",
@@ -111,11 +157,12 @@ def test_a_line_that_only_looks_like_a_report_is_none():
     assert testsran.answer("python -m unittest", "1 passed in 0.1s\n", "Ran 0 tests in 0.0s\n\nOK\n").ran == "no"
 
 
-@pytest.mark.parametrize("line", ["." * 100_000, "." * 900, "a:" * 450, "a > " * 220, "x::" + "a PASSED " * 100, "3 passed, " * 90, '{"Action":"pass"' * 50])
+@pytest.mark.parametrize("line", ["." * 100_000, "." * 900, "a:" * 450, "xX" * 450, "1 failed, " * 90, "FAILED " * 140, "Executed 1 of 1 " * 60, "a > " * 220, "x::" + "a PASSED " * 100, "3 passed, " * 90, '{"Action":"pass"' * 50])
 def test_a_long_output_is_read_in_no_time(line):
     text = (line + "\n") * (1_000_000 // len(line))
     began = time.monotonic()
     assert testsran.answer("make test", text, text).ran == "unknown"
+    assert not testsran.one_failed(text)
     assert time.monotonic() - began < 20                                    # a second here; hours if it went by the square
 
 
@@ -194,6 +241,54 @@ REPORTS = [
 def test_the_report_of_another_runner(cmd, said, passed):
     assert testsran.answer(cmd, said).ran == ("yes" if passed else "unknown")
     assert testsran.answer(cmd, "", said).ran == ("yes" if passed else "unknown")
+    assert not testsran.one_failed(said)
+
+
+# the same runners when a test failed; the ones with a file or a package that could not even be loaded too
+FAILURES = [
+    ("pytest -q", "1 failed, 2 passed in 0.12s\n"), ("pytest -qq", ".F.x                       [100%]\n"), ("pytest -qq", "FAILED t/test_a.py::test_b - assert 0\n"),
+    ("pytest -v", "test_a.py::test_b FAILED                [ 50%]\n"), ("pytest -qq", "!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n"),
+    ("python -m unittest", "Ran 2 tests in 0.1s\n\nFAILED (failures=1)\n"), ("python -m unittest", "Ran 2 tests in 0.1s\n\nFAILED (skipped=1, unexpected successes=1)\n"),
+    ("npx jest", "Tests:       1 failed, 2 passed, 3 total\n"), ("npx jest", "Test Suites: 1 failed, 1 passed, 2 total\nTests:       3 passed, 3 total\n"),
+    ("npx vitest run", "      Tests  1 failed | 3 passed (4)\n"), ("npx vitest run", " Test Files  1 failed | 1 passed (2)\n      Tests  3 passed (3)\n"),
+    ("npx turbo run test", "web:test:       Tests  1 failed (1)\n"), ("pnpm -r test", "packages/a test: Ran 3 tests in 0.1s\npackages/a test: \npackages/a test: FAILED (errors=1)\n"),
+    ("npx mocha", "  1 passing (2ms)\n  1 failing\n"), ("npx jasmine", "2 specs, 1 failure\n"), ("npx ava", "  1 test failed\n"),
+    ("npx playwright test", "  1 failed\n    [chromium] \u203a a.spec.ts:3:1\n  2 passed (1.2s)\n"),
+    ("node --test", "# pass 1\n# fail 1\n"), ("node --test", "\u2139 pass 1\n\u2139 fail 0\n\u2139 cancelled 1\n"), ("node a.test.js", "ok 1 - x\nnot ok 2 - y\n"), ("bun test", "\n 1 pass\n 1 fail\n"),
+    ("cargo test", "test result: FAILED. 1 passed; 1 failed; 0 ignored\n"), ("go test ./...", "--- FAIL: TestX (0.00s)\nFAIL\tex/a\t0.002s\nok  \tex/b\t0.1s\n"),
+    ("go test ./...", "FAIL\tex/a [build failed]\nok  \tex/b\t0.1s\n"), ("go test -json ./a", '{"Time":"x","Action":"fail","Package":"ex/a","Test":"TestA","Elapsed":0}\n'),
+    ("mvn test", "[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0\n"), ("gradle test", "ATest > a() FAILED\n"), ("gradle test", "12 tests completed, 1 failed\n"),
+    ("ruby test_a.rb", "3 runs, 4 assertions, 1 failures, 0 errors, 0 skips\n"), ("ruby test_a.rb", "3 tests, 4 assertions, 0 failures, 1 errors, 0 pendings\n"),
+    ("prove a.t", "Files=1, Tests=1,  0 wallclock secs\nResult: FAIL\n"), ("ctest", "50% tests passed, 1 tests failed out of 2\n"),
+    ("rspec", "3 examples, 1 failure\n"), ("rspec", "3 examples, 0 failures, 1 error occurred outside of examples\n"), ("phpunit", "Tests: 3, Assertions: 3, Failures: 1.\n"),
+    ("dotnet test", "Failed!  - Failed:     1, Passed:     2, Skipped:     0\n"), ("dotnet test", "Total tests: 3\n     Passed: 2\n     Failed: 1\n"),
+    ("swift test", "\t Executed 2 tests, with 1 failure (0 unexpected) in 0.002 seconds\n"), ("swift test", "\u2718 Test run with 3 tests failed after 0.001 seconds with 1 issue.\n"),
+    ("mix test", "3 tests, 1 failure\n"), ("mix test", "1 doctest, 3 tests, 1 failure\n"), ("mix test", "3 doctests, 1 failure\n"),
+    ("lein test", "Ran 3 tests containing 5 assertions.\n1 failures, 0 errors.\n"), ("cabal test", "1 of 2 test suites (1 of 2 test cases) passed.\n"),
+    ("gotestsum", "DONE 3 tests, 1 failure in 0.5s\n"), ("cargo nextest run", "     Summary [   0.01s] 3 tests run: 2 passed, 1 failed, 0 skipped\n"),
+    ("./build/tests", "test cases: 3 | 2 passed | 1 failed\n"), ("./build/tests", "[doctest] test cases: 3 | 2 passed | 1 failed | 0 skipped\n"),
+    ("./build/tests", "[  PASSED  ] 2 tests.\n[  FAILED  ] 1 test, listed below:\n"), ("zig build test", "2 passed; 1 skipped; 1 failed.\n"),
+    ("npx ng test", "Chrome 120.0 (Linux): Executed 3 of 3 (1 FAILED) (0.01 secs / 0 secs)\n"), ("deno test", "FAILED | 2 passed | 1 failed (5ms)\n"),
+    ("flutter test", "00:01 +2 -1: Some tests failed.\n"), ("sbt test", "[info] Tests: succeeded 2, failed 1, canceled 0\n"), ("sbt test", "[error] Failed: Total 3, Failed 1, Errors 0, Passed 2\n"),
+    ("bazel test //...", "//a:b_test                    FAILED in 0.3s\n"), ("bazel test //...", "//a:x_test   FAILED TO BUILD\n//c:y_test   PASSED in 0.3s\n"),
+    ("bazel test //...", "//a:x_test   TIMEOUT in 60.0s\n//c:y_test   PASSED in 0.3s\n"), ("go test ./...", "ok  \tex/b\t0.1s\nok  \tex/c\t0.1s\nFAIL\n"),
+    ("bazel test //...", "Executed 2 out of 2 tests: 1 test passes and 1 fails locally.\n"), ("gradle test", "ATest > Nested > a() FAILED\nATest > b() PASSED\n"), ("gotestsum", "DONE 3 tests, 1 error in 0.5s\n"),
+    ("cargo nextest run", "     Summary [   0.01s] 3 tests run: 2 passed, 1 timed out, 0 skipped\n"),
+    ("cargo nextest run", "     Summary [   0.01s] 3 tests run: 2 passed, 1 exec failed, 0 skipped\n"),
+    ("sbt test", "[info] Tests: succeeded 2, failed 0, canceled 0\n[info] *** 1 SUITE ABORTED ***\n"),
+    ("sbt test", "[error] Error: Total 3, Failed 0, Errors 1, Passed 2\n"),
+    ("npx playwright test", "  1 passed (1.2s)\n  1 error was not a part of any test, see above for details\n"),
+    ("make test", "== 1 failed, 4 passed in 0.10s ==\n")]
+
+
+@pytest.mark.parametrize("cmd, said", FAILURES)
+def test_the_report_of_another_runner_with_a_failed_test(cmd, said):
+    for got in (testsran.looked_at(f"{cmd} | tail -5", said, ""), testsran.looked_at(f"{cmd} || true", "", said)):
+        assert "its report says that a test failed" in got.get("unconfirmed", ""), got
+
+
+def test_each_runner_that_is_known_to_pass_is_known_to_fail():
+    assert {cmd for cmd, _, _ in REPORTS} <= {cmd for cmd, _ in FAILURES} | {"go test ./b", "go test ./a", "go test -v ./c"}
 
 
 @pytest.mark.parametrize("text", [
@@ -208,6 +303,8 @@ def test_a_report_says_that_a_test_failed(text):
 
 @pytest.mark.parametrize("text", [
     None, "", "Error: Cannot find module '../client'", "3 passed in 0.1s", "# fail 0", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0", "0 failing",
-    "python: can't open file 'verify.py'", "1 failed login", "3 examples, 0 failures", "Failed: 0, Passed: 3,", "not ok 1 - x # TODO later"])
+    "python: can't open file 'verify.py'", "1 failed login", "3 examples, 0 failures", "Failed: 0, Passed: 3,", "not ok 1 - x # TODO later",
+    "test cases: 2 | 1 passed | 1 failed as expected", "DONE 3 tests in 0.5s", "//a:b_test   FLAKY, failed in 1 out of 2 in 0.3s",
+    "[info] *** 1 test pending ***", "# cancelled 0", "Executed 2 out of 2 tests: 2 tests pass.", "status: FAIL"])
 def test_no_report_says_that_one_failed(text):
     assert not testsran.one_failed(text)
