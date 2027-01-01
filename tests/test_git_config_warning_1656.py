@@ -298,7 +298,7 @@ class TestState(unittest.TestCase):
         before = gitconfig.state(self.repo)
         config.unlink()
         try:
-            config.symlink_to("../other")
+            config.symlink_to(Path("..", "other"))       # Windows does not follow a link that says ../other
         except OSError:
             self.skipTest("no right to make links")
         self.assertEqual(gitconfig.changed(before, self.repo), [])
