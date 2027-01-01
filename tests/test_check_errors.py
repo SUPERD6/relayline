@@ -232,7 +232,19 @@ def test_the_check_records_its_errors_and_keeps_its_tail(tmp_path):
     failed = run_check(f'"{sys.executable}" c.py 1', tmp_path)
     assert "assert 0 == 1" in failed["errors"][0]["said"] and "assert 0 == 1" not in failed["tail"]
     assert "30 failed, 200 passed" in failed["tail"] and len(failed["tail"]) <= 800
+    (tmp_path / "log.txt").write_text("E   ValueError: what a good run prints\n" + "ok\n" * 300 + "5 passed in 0.1s\n", encoding="utf-8")
     assert "errors" not in run_check(f'"{sys.executable}" c.py 0', tmp_path)
+
+
+def test_one_that_hides_its_exit_code_is_shown_with_its_errors(tmp_path):
+    (tmp_path / "log.txt").write_text(pytest_log(1, same=30), encoding="utf-8")
+    (tmp_path / "c.py").write_text("print(open('log.txt', encoding='utf-8').read())\n", encoding="utf-8")       # as `; echo done`
+    check = run_check(f'"{sys.executable}" c.py', tmp_path)
+    assert check["passed"] and check["unconfirmed"] and "assert 0 == 1" in check["errors"][0]["said"]
+    from ccx.commands.records import _more
+    assert "assert 0 == 1" in _more({}, {"run_id": "r1", "check": check})["check"]["errors"]
+    assert "assert 0 == 1" in review.brief("r1", "task", "done", "+x", 9000, check, None)
+    assert "assert 0 == 1" in relaypack.render(relaypack.build(None, {"check": check, "attempts": []}, tmp_path))
 
 
 def test_what_looks_like_a_key_is_taken_out_before_a_line_is_cut(tmp_path):

@@ -49,4 +49,4 @@ seeing those ten logs, so **455 of 455 is not an out-of-sample result; 445 of 45
   examples in `tests/test_check_errors.py` only. A script that reports failures in words of its own is not
   recognised, and then only the end is shown, as before.
 - CI logs mix standard output and error as they come; `--check` puts the error output after the rest.
-- A failed check adds up to about 400 characters to the prompt. A check that passed adds nothing.
+- A failed check adds up to about 400 characters to the prompt. A check that passed adds nothing, unless its report says that a test failed.

@@ -217,7 +217,7 @@ def _more(res: dict, rec: dict) -> dict:
     if full := (rec.get("review") or {}).get("issues_full"):
         res["review"] = {**(res.get("review") or {}), "issues": full}
     check = rec.get("check") or {}
-    if check.get("tail") and check.get("passed") is not True:
+    if check.get("tail") and (check.get("passed") is not True or check.get("errors")):
         from ..transcript import check_tail, masked
         tail = check_tail(check)
         errors = masked(checkerrors.front(check, tail))

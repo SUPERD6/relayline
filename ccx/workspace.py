@@ -1045,8 +1045,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
     `broken` (status check_broken) = the command could not test anything or its result does not count, which is not a verdict on the work. Nor is a
     result when ccx's own settings or approvals changed meanwhile (`own_files_changed`, own_files.py).
-    `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000). A failed check
-    also gets `errors` (checkerrors.py).
+    `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000). A failed check, or
+    one whose report says that a test failed, also gets `errors` (checkerrors.py).
     `stop_file` (#828): once it is there the command is ended with its process tree, or not started; the result then
     has no verdict (`passed` None, `stopped` True).
     `watch_git` (#1656): a check that changed the repository's git config says so (`git_config_changed`), and does not
@@ -1224,8 +1224,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out.update(status="check_broken", broken=PYTEST_BROKEN[code] + "; fix the check (ccx resume <run_id> "
                    "--check \"...\"), not the code")
     if out["passed"]:
-        from .testsran import looked_at
+        from .testsran import NOTE_FAILED, looked_at
         out.update(looked_at(cmd, stdout, stderr) or _check_doubt(cmd, cwd))
+        if out.get("note") == NOTE_FAILED and (errors := _error_lines(stdout + "\n" + stderr, tail)):
+            out["errors"] = errors                         # it ended well, and its report says that a test failed
     return out
 
 

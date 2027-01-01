@@ -217,7 +217,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
         pack["left"] = [f"{_line(name, 40) or 'process'} ({n})" for n, name, _ in left[:FILES]]
     if check.get("cmd"):
         pack["check"] = {"cmd": _line(check["cmd"], 300), "passed": check.get("passed")}
-        if check.get("passed") is False and check.get("tail"):
+        if check.get("tail") and (check.get("passed") is False or check.get("errors")):
             pack["check"]["tail"] = _block(check["tail"], SIZES["tail"], tail=True)
             if picked := checkerrors.front(check, checkerrors.plain(pack["check"]["tail"])):
                 pack["check"]["errors"] = _block(picked, SIZES["errors"])
