@@ -114,6 +114,10 @@ def one_line(text, size: int) -> str:
     return s if len(s) <= size else s[:size - 1] + "…"
 
 
+# what colours a terminal's text, and the other codes it takes: as they are, and a colour as JSON or a repr writes it
+CODES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Z]|\\(?:u001b|x1b|033|e)\[[0-9;:]*m", re.I)
+
+
 def spaced(s: str) -> str:
     """`s` with line breaks and other control characters as spaces."""
     return "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in s)
