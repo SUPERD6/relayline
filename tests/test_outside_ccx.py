@@ -120,7 +120,8 @@ class TestAfterTheJob(Project):
     def test_a_copy_that_is_gone_again(self):
         git(self.repo, "switch", "-qc", "mine")
         copy = Path(self.tmp.name) / "copy"
-        out, rec = self.ends(f"git|worktree|add|-q|{copy}|main\ngit|-C|{copy}|commit|-q|--allow-empty|-m|x\ngit|worktree|remove|{copy}\n")
+        out, rec = self.ends(f"git|worktree|add|-q|{copy}|main\ngit|-C|{copy}|commit|-q|--allow-empty|-m|x\ngit|worktree|remove|{copy}\n"
+                             "git|switch|-q|main\n")
         self.assertEqual([x["by"] for x in rec["outside"]["changed"]], ["run"])
 
     def test_somebody_else_while_it_commits_in_a_repository_of_a_moment(self):
@@ -129,6 +130,20 @@ class TestAfterTheJob(Project):
         own = f"git|init|-q|{t}\n" + f"git|-C|{t}|-c|user.name=a|-c|user.email=a@example.invalid|commit|-q|--allow-empty|-m|x\n" * 3
         out, rec = self.quiet(own + f"other:{COMMIT}" + own[own.index("\n") + 1:] + py(f"import shutil;shutil.rmtree({str(t)!r})"))
         self.assertEqual([x["name"] for x in rec["outside"]["moved"]], ["main"])
+
+    def test_a_repository_without_a_folder_of_its_own(self):
+        bare, copy = Path(self.tmp.name) / "b.git", Path(self.tmp.name) / "w"
+        git(self.repo, "init", "-q", "--bare", "-b", "main", str(bare))
+        git(bare, "config", "core.logAllRefUpdates", "true")
+        git(bare, "fetch", "-q", str(self.repo), "main:main")
+        git(bare, "worktree", "add", "-q", "-b", "mine", str(copy))
+        b, trace = outside._Branches(copy, holds.repo_dirs(copy)[1], ["main"]), Path(self.tmp.name) / "trace"
+        git(copy, "-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "-q", "--allow-empty", "-m", "x")
+        with mock.patch.dict(os.environ, GIT_TRACE2_EVENT=str(trace)):
+            git(copy, "-C", str(bare), "branch", "--list")
+            self.assertEqual(outside._Gits(trace).ran, [])
+            git(bare, "fetch", "-q", ".", "mine:main")
+        self.assertEqual([x["by"] for x in b.moved(lambda: outside._Gits(trace))[0]], ["run"])
 
     def test_a_git_that_writes_nothing_down(self):
         said = outside.git

@@ -29,6 +29,7 @@ CHANGED = "changed_outside"     # how such a run ends
 USUAL = re.compile(r"(commit|merge|pull|rebase|cherry-pick|revert|reset|am|fetch|ccx q accept)\b")
 HERE = {"commit", "merge", "pull", "rebase", "cherry-pick", "revert", "reset", "am", "checkout", "switch"}     # move what is checked out where they run
 ANY = {"branch", "update-ref", "fetch", "fast-import", "filter-branch"}                                        # may move any branch of the repository
+WORD = re.compile(r"[\w-]*")
 NOTED = 1000                    # of what git noted about one branch, the newest
 RECORDS = 1000                  # of earlier runs, the newest: compared one by one; of older ones only whether they are there
 TIMEOUT = 10.0                  # for one git command here
@@ -52,8 +53,8 @@ def _noted(cwd: Path, ref: str) -> list[tuple[str, int, str]]:
 
 def _places(repo: Path) -> list[Path]:
     """The folders in which a branch of it is checked out, its own one and its worktrees."""
-    said = git(repo, "worktree", "list", "--porcelain").splitlines()
-    return [at for x in said if x.startswith("worktree ") and (at := Path(x.removeprefix("worktree "))).is_dir()]
+    said = (x.splitlines() for x in git(repo, "worktree", "list", "--porcelain").split("\n\n"))
+    return [at for x in said if x and "bare" not in x and (at := Path(x[0].removeprefix("worktree "))).is_dir()]
 
 
 class _Gits:
@@ -89,7 +90,8 @@ class _Gits:
             said = x.get("said") or []
             if "worktree" in x["names"]:
                 self.copies |= {os.path.basename(a.rstrip("/\\")) for a in said}
-            if x["names"] & (HERE | ANY) and ("branch" not in x["names"] or any(re.match(r"-[a-zA-Z]*[fmMcCdD]|--(force|move|copy|delete)", a) for a in said)):
+            how = said[said.index("branch") + 1:] if "branch" in said else []           # `git branch` alone only shows them
+            if x["names"] & (HERE | ANY) and ("branch" not in x["names"] or any(re.match(r"-[a-zA-Z]*[fmMcCdD]|--(force|move|copy|delete)", a) for a in how)):
                 self.ran.append((x["names"], x["in"], x["from"], x["to"]))
 
     def did(self, commit: str, when: int, noted: str, repo: Path) -> bool:
@@ -105,9 +107,11 @@ class _Gits:
             if at := self.heads[folder]:
                 if at[0] == repo and (names & ANY or any(x[:2] == (commit, when) for x in at[1])):
                     return True
-            elif folder:                     # a folder that is gone: a worktree of this run's, or some other repository
-                gone = gone or os.path.basename(folder) in self.copies
-        return gone and not any(x[:2] == (commit, when) for at in _places(repo) for x in _noted(at, "HEAD"))
+            elif os.path.basename(folder) in self.copies if folder else names & ANY:
+                # a folder that is gone: a worktree of this run's, or some other repository; "": a repository without one
+                gone = gone or bool(usual or names & ANY)
+        return gone and not any(x[:2] == (commit, when) and WORD.match(x[2])[0] == WORD.match(noted)[0]
+                                for at in _places(repo) for x in _noted(at, "HEAD"))
 
 
 class _Branches:

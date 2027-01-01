@@ -62,6 +62,7 @@ def test_everything_else_goes_through(place, command):
 def test_from_a_copy_of_its_own(place):
     assert refused(place, "git commit -m x", "copy") is None
     assert refused(place, "git update-ref refs/heads/main x", "copy")
+    assert refused(place, "git branch -M main", "copy")
     assert refused(place, "cd {top}/repo && git merge mine", "copy")
 
 

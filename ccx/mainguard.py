@@ -84,7 +84,7 @@ def _named(sub: str, args: list[str]) -> list[str]:
     short = "".join(x[1:] for x in args if re.fullmatch(r"-[A-Za-z]+", x))
     if sub == "branch":
         if set(short) & set("dDmM") or {"--delete", "--move"} & set(args):
-            return plain if len(plain) != 1 or set(short) & set("dD") or "--delete" in args else ["HEAD"]       # one name: for this branch
+            return plain if len(plain) != 1 or set(short) & set("dD") or "--delete" in args else [*plain, "HEAD"]       # one name: for this branch
         return plain[:1] if "f" in short or "--force" in args else plain[-1:] if "C" in short else []
     if sub == "update-ref":
         return [plain[0]] if plain else []
