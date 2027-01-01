@@ -363,7 +363,9 @@ ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # 把 worktree 里�
                                     # 检查没测到改动的块要点名才收，--all-ready 不收、只列出来；
                                     # 冲突的块停下；从不 push，没有 --into-protected（用户同意）不合进 main；
                                     # 你否决过的 run（verify --ok 0）拒绝；撤回失败或验收改动了已跟踪文件时整批停下；
-                                    # 合 worktree 当前检出的分支，detached / 被切走时拒绝（见 features.zh.md「安全边界」）
+                                    # 合 worktree 当前检出的分支，detached / 被切走时拒绝（见 features.zh.md「安全边界」）；
+                                    # 一次收几块时，某块检查过之后又收进了别的，就在最终代码上把它的检查再跑一遍；
+                                    # `broken_together`（退出码 2）点名是哪几块合在一起坏了
 ccx route --files 3 --coupling cross ... [--lead claude:opus:high --ctx-files 日志.txt]  # 只看推荐；加 --lead 还会比较自己做 vs 派出去
 ccx plan size --minutes 240 --rung codex:gpt-6.1-sol:medium   # 大任务拆几块（task-split）
 ccx show <run_id> [--full]          # 默认只显示压缩结果

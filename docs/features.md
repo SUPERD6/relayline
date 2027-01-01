@@ -2640,6 +2640,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Something in the project folder that is not in git, ignored or not, is never written over: when the piece brings a file of that name, the
   accept is refused, names it and touches nothing; move yours away and ask again. Do not make one
   while the merge runs: between that look and git's writing there is a moment.
+  A check speaks for the code as it was when its piece landed. When `ccx q accept` takes several pieces and something landed
+  after a piece's check, that check runs once more at the end, on the final code: each command once, and none when the last
+  piece's check was the same one and still showed its tests (so `--check CMD` costs nothing more). `checked_together` names the pieces that still pass.
+  `broken_together` (exit 2) names the ones that do not any more (`ids`) and what landed after them (`landed_after`).
+  Nothing is taken back then, as each of them passed what it was asked for: `next` gives the `ccx undo` of the later ones, or
+  put it right on top. A piece that replaces an earlier one's work on purpose is named here too. `not_checked_together` (exit 2) says why a check gave no answer there (the batch had stopped, somebody
+  moved the project). A plan's `changed_only` is judged only when its piece lands.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
