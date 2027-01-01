@@ -148,10 +148,12 @@ class TestFixNotStarted(unittest.TestCase):
     def test_the_build_and_what_the_planner_found_stay(self):
         import tempfile
         from ccx import diskroom, ways
+        from ccx.config import LimitWrong
         from ccx.delegate import SessionBusy
         from ccx.plan import DayUsedUp, NoRungLeft
         for why in (diskroom.DiskFull("not started: 60 MB more"), DayUsedUp("not started: nothing left today"),
-                    NoRungLeft("not started: its plan goes on for money"), SessionBusy("run bld is over, but its agent itself still runs")):
+                    NoRungLeft("not started: its plan goes on for money"), SessionBusy("run bld is over, but its agent itself still runs"),
+                    LimitWrong("[run] max_usd must be 0")):
             with self.subTest(why=type(why).__name__), tempfile.TemporaryDirectory() as t:
                 def runner(**kw):
                     if kw.get("resume_run"):
@@ -168,7 +170,7 @@ class TestFixNotStarted(unittest.TestCase):
 
 class TestLaterStepNotStarted(unittest.TestCase):
     """No space, or no budget or quota left, after a step that worked: what it did is told."""
-    def go(self, way, at, **roles):
+    def go(self, way, at, error=None, **roles):
         import tempfile
         from ccx import ways
         from ccx.plan import NoRungLeft
@@ -177,7 +179,7 @@ class TestLaterStepNotStarted(unittest.TestCase):
             def runner(**kw):
                 ran.append(kw["to"])
                 if len(ran) == at:
-                    raise NoRungLeft("not started: no money")
+                    raise (error or NoRungLeft)("not started: no money")
                 return {"run_id": f"r{len(ran)}", "to": kw["to"], "cwd": t, "ok": True, "attempts": [], "kind": "ok",
                         "result": {"status": "done", "summary": "REVIEW: pass", "open_questions": []}}
             return ways.run(Paths(Path(t) / "hub"), "task", {"way": way, "roles": roles}, cwd=Path(t), runner=runner, yes=True)
@@ -188,6 +190,10 @@ class TestLaterStepNotStarted(unittest.TestCase):
         self.assertEqual((out["state"], [x["run_id"] for x in out["steps"]]), ("failed", ["r1", None]))
         self.assertIn("the build step (codex): not started: no money", out["error"])
         self.assertIn("plan", out)
+        from ccx.config import LimitWrong                     # a cap in the settings made wrong meanwhile
+        self.assertEqual(self.go("plan_build", 2, LimitWrong, **roles)["error"], out["error"])
+        with self.assertRaises(LimitWrong):                   # nothing was done yet: the setting is the answer
+            self.go("plan_build", 1, LimitWrong, **roles)
         out = self.go("plan_build", 3, **roles)
         self.assertEqual((out["state"], out["run_id"], out["acceptance"]["verdict"], out["acceptance"]["error"]),
                          ("done", "r2", "not-run", "not started: no money"))

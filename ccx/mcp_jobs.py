@@ -448,6 +448,8 @@ class Jobs:
                        and jobcost.of_connection(job, legacy) else f"`ccx resume {last['run_id']} {exc.flag} N` in a terminal")
                 raise Rejected(f"{exc.used} Only the person can raise it ({how}): tell them what is done and what is "
                                "left") from None
+            except config.LimitWrong as exc:
+                raise Rejected(str(exc)) from None
         refusal = self._consent(mode, last)
         if a.get("plan_only"):                             # also when the person has to agree: this is what to tell them
             plan = self._plan(a, mode, why, last)
