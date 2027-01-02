@@ -118,8 +118,10 @@ class TestStoppedPiece(QEnv):
         self.assertEqual(named["restored"], {one: "resumed"})
         self.assertIn("resume", self.calls()[-1]["argv"])                # the sub-agent's own session, not a new one
         self.assertIsNone(it.get("why"))
-        self.assertGreater(it["cost_usd"], cost)                         # what it cost before the stop still counts
         self.assertEqual([r["id"] for r in self.q("run", "--from", "claude")["results"]], [two])
+        # what it cost before the stop still counts, and going on costs as much as the piece that was never stopped
+        self.assertAlmostEqual(it["cost_usd"] - cost, self.item(two)["cost_usd"], places=9)
+        self.assertGreater(min(cost, self.item(two)["cost_usd"]), 0)
 
     def test_a_stopped_writer_goes_on_in_its_own_worktree(self):
         self.git_init()

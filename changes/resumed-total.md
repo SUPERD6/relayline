@@ -1,0 +1,1 @@
+- Tests: the fake Codex now goes on from the total it had written before it was stopped, as the real one does. A stopped piece that went on could look as if its second half cost nothing, when the computer was slow.

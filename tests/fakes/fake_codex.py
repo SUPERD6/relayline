@@ -208,6 +208,23 @@ if os.environ.get("FAKE_GRANDCHILD"):
     gc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
     with open(os.environ["FAKE_GRANDCHILD"], "w", encoding="utf-8") as fh:
         fh.write(str(gc.pid))
+total_file = os.path.join(os.path.dirname(log), f"codex-total-{tid}.json") if log else ""
+spent = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+if os.path.exists(total_file):
+    with open(total_file, encoding="utf-8") as fh:
+        spent = json.load(fh)
+
+
+def session_total(**more):
+    """Like codex-cli 0.164: what a session used is one running total, which goes on when it is resumed."""
+    spent.update({k: spent[k] + v for k, v in more.items()})
+    if total_file:                      # in one step: it can be ended at any moment
+        with open(f"{total_file}.{os.getpid()}", "w", encoding="utf-8") as fh:
+            json.dump(spent, fh)
+        os.replace(f"{total_file}.{os.getpid()}", total_file)
+    return dict(spent)
+
+
 if mode == "hang":
     from datetime import datetime, timezone
     if os.environ.get("FAKE_WRITE_FIRST"):         # "path=content": what it changed before it hangs
@@ -235,10 +252,10 @@ if mode == "hang":
                                              "input_tokens": 19245, "cached_input_tokens": 0,
                                              "output_tokens": 207}}}) + "\n")
                 else:
-                    fh.write(json.dumps({"timestamp": stamp,
-                                         "type": "event_msg", "payload": {"type": "token_count", "info": {
-                                             "total_token_usage": {"input_tokens": 3000 * n, "cached_input_tokens": 1000 * n,
-                                                                   LIVE_OUTPUT: 120 * n}}}}) + "\n")
+                    so_far = session_total(input_tokens=3000, cached_input_tokens=1000, output_tokens=120)
+                    so_far[LIVE_OUTPUT] = so_far.pop("output_tokens")
+                    fh.write(json.dumps({"timestamp": stamp, "type": "event_msg", "payload": {
+                        "type": "token_count", "info": {"total_token_usage": so_far}}}) + "\n")
         time.sleep(min(2.0, max(0.0, end - time.time())))
 if mode == "blocked_then_auth":     # a blocked result is out, then the login fails (FAKE_QUESTION asks)
     print(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": json.dumps({
@@ -336,15 +353,7 @@ res = _test_review(prompt) or res
 from fake_receipt import receipt  # noqa: E402
 res.update(receipt(prompt))
 print(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": json.dumps(res)}}))
-usage = {"input_tokens": 1200, "cached_input_tokens": 800, "output_tokens": 150}
-if log:   # like codex-cli 0.164: turn.completed after `exec resume` carries the session's running total
-    tf = os.path.join(os.path.dirname(log), f"codex-total-{tid}.json")
-    if os.path.exists(tf):
-        with open(tf, encoding="utf-8") as fh:
-            before = json.load(fh)
-        usage = {k: before[k] + v for k, v in usage.items()}
-    with open(tf, "w", encoding="utf-8") as fh:
-        json.dump(usage, fh)
+usage = session_total(input_tokens=1200, cached_input_tokens=800, output_tokens=150)
 if os.environ.get("FAKE_CHILD") and os.environ.get("CODEX_HOME"):
     # like codex-cli 0.164 multi_agent: the child is its own session (source.subagent.thread_spawn.parent_thread_id)
     # and its tokens are NOT in the parent's turn.completed. Each call adds 500 in / 100 cached / 20 out to it.

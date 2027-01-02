@@ -150,7 +150,9 @@ class TestARunThroughCcx(Env):
         assert err.count("no spending cap counts them") == 1 and "[subagents] max_usd" in err
         assert a["subagents_unread"]["n"] == 1 and "no spending cap counts them" in a["subagents_unread"]["note"]
         # its own usage is known: a lower bound for the caps, not a price
-        assert a["usage"]["output_tokens"] == 150 and a["ae_usd"] > 0 and a["usage_partial"] and learn.cost_unknown(a)
+        # (120 at each look while it was at work, and 150 at its end)
+        own = a["usage"]["output_tokens"] - 150
+        assert own > 0 and own % 120 == 0 and a["ae_usd"] > 0 and a["usage_partial"] and learn.cost_unknown(a)
 
     def test_a_stopped_run_with_such_a_sub_agent_is_of_unknown_cost_too(self):
         _, a = self.cap(timeout=4, FAKE_HANG_S="30")
