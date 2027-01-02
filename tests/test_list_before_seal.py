@@ -141,6 +141,48 @@ def test_a_part_that_was_given_more_by_hand_takes_nothing_from_the_others(tmp_pa
     assert wq.may_cost(wq.load(tmp_path), wq.load(tmp_path)["items"][two], None) == 1
 
 
+def test_a_part_that_was_given_less_by_hand_is_paid_from_what_they_share(tmp_path):
+    whole, (one, two) = split(tmp_path, deps=True, max_usd=10)
+    may = lambda i: wq.may_cost(wq.load(tmp_path), wq.load(tmp_path)["items"][i], None)   # noqa: E731
+    wq.update(tmp_path, one, status="done", cost_usd=8, cap_own=True, cap_within=True, max_usd=9)
+    assert (may(one), may(two)) == (9, 2)
+    wq.update(tmp_path, two, status="done", cost_usd=1.5)
+    assert may(one) == 8.5                                                 # nor more than is left, when it goes on once more
+    wq.update(tmp_path, two, cost_usd=2)
+    assert may(one) == 8
+    wq.add_split(tmp_path, wq.load(tmp_path)["items"][one], [{"title": "a", "brief": "a", "deps": []}])     # and so do parts of it
+    part = next(i for i, it in wq.load(tmp_path)["items"].items() if it.get("parent") == one)
+    wq.update(tmp_path, two, cost_usd=1)
+    assert may(part) == 1
+    wq.update(tmp_path, part, status="done", cost_usd=0.5)
+    assert may(two) == 1.5
+
+
+def test_nor_do_the_parts_of_one_that_was_given_less(tmp_path):
+    whole, (one, two) = split(tmp_path, max_usd=10)
+    may = lambda i: wq.may_cost(wq.load(tmp_path), wq.load(tmp_path)["items"][i], None)   # noqa: E731
+    wq.update(tmp_path, one, status="doing", cap_own=True, cap_within=True, max_usd=4)
+    wq.add_split(tmp_path, wq.load(tmp_path)["items"][one], [{"title": x, "brief": x, "deps": []} for x in "ab"])
+    a, b = (k["id"] for k in wq.children(wq.load(tmp_path), one))
+    assert (may(a), may(b)) == (2, 2)
+    for i in (a, b):
+        wq.update(tmp_path, i, status="doing", cap_now=2)
+    assert may(two) == 6                                                   # they hold what they may still spend
+    wq.update(tmp_path, a, cap_now=4)
+    wq.update(tmp_path, b, status="todo")
+    wq.update(tmp_path, two, status="done", cost_usd=10)
+    q = wq.load(tmp_path)
+    assert wq.used_up(q, q["items"][b], None)["id"] == whole               # the other is only held by the part at work
+    wq.update(tmp_path, two, status="todo", cost_usd=0)
+    wq.update(tmp_path, a, status="done", cost_usd=12, cap_own=True, cap_within=False, max_usd=12)       # a person gave this one more
+    assert may(two) > 3
+    q = wq.load(tmp_path)
+    assert wq.used_up(q, q["items"][b], None)["id"] == one
+    wq.update(tmp_path, two, status="done", cost_usd=10)
+    q = wq.load(tmp_path)
+    assert may(b) == wq.LEAST_CAP and wq.used_up(q, q["items"][b], None)["id"] == whole      # what it is told to raise
+
+
 def test_a_part_whose_cost_is_not_known_has_used_its_share(tmp_path):
     _, (one, two) = split(tmp_path, max_usd=4)
     wq.update(tmp_path, one, status="done", cost_usd=0.1, cost_unknown=True, cap_now=2)
@@ -241,6 +283,12 @@ def test_a_part_that_gets_a_cap_of_its_own_from_outside_is_told(tmp_path):
     assert not workqueue._more(was, workqueue._money(tmp_path))
     wq.update(tmp_path, one, cap_own=True, max_usd=2)
     assert workqueue._more(was, workqueue._money(tmp_path))
+    wq.update(tmp_path, one, cap_within=True)                              # paid from what they share
+    within = workqueue._money(tmp_path)
+    assert not workqueue._more(was, within)
+    wq.update(tmp_path, one, cap_within=False)
+    more = workqueue._money(tmp_path)
+    assert workqueue._more(within, more) and workqueue._more(more, within)       # the others' shares are divided in another way then
 
 
 def test_the_usual_cap_is_one_for_parts_of_parts_too(tmp_path):
