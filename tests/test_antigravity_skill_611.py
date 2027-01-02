@@ -76,9 +76,27 @@ class TestSkill(Env):
         self.assertIn("judged right by an AI (antigravity)", said)
         for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"):
             del self.env[k]
-        self.run_ok("uninstall", "--apply")
+        self.assertIn(f"the folder {self.skills.parent}", self.run_ok("uninstall"))
+        self.assertIn(f"`{sync.AGY_SKILL_ON}`, then `ccx doctor`", self.run_ok("uninstall", "--apply"))
         self.assertGone()
-        self.assertFalse(self.skills.exists())                              # made for the link, and empty
+        self.assertFalse(self.skills.parent.exists())                       # both made for the link, and empty
+        self.assertNotIn(sync.AGY_SKILL_ON, self.run_ok("uninstall", "--apply"))
+
+    def test_off_takes_the_folders_made_for_it_along(self):
+        self.run_ok(*ON, "--apply")
+        self.run_ok(*OFF, "--apply")
+        self.assertFalse(self.skills.parent.exists())
+        self.assertEqual(json.loads(self.record.read_text(encoding="utf-8")).get("folders"), {})
+        self.run_ok(*ON, "--apply")
+        (self.skills.parent / "hooks.json").write_text("{}", encoding="utf-8")
+        self.run_ok(*OFF, "--apply")
+        self.assertEqual([x.name for x in self.skills.parent.iterdir()], ["hooks.json"])
+
+    def test_ccx_moved_and_no_sync_since(self):
+        for what in (OFF, ("uninstall",)):
+            self.moved()
+            self.run_ok(*what, "--apply")
+            self.assertGone()
 
     def test_a_folder_of_the_persons_own_is_left(self):
         self.link.mkdir(parents=True)
@@ -95,7 +113,9 @@ class TestSkill(Env):
         sync._unlink(self.link)
         sync._link(mine, self.link)
         self.run_ok("sync", "--only", "skills", "--apply")
-        self.assertIn("left as it is", self.run_ok(*OFF, "--apply"))
+        said = self.run_ok(*OFF, "--apply")
+        self.assertIn("left as it is", said)
+        self.assertIn("leads elsewhere than where ccx made it lead", said)
         self.run_ok("uninstall", "--apply")
         self.assertEqual(self.link.resolve(), mine.resolve())
 

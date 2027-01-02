@@ -328,7 +328,7 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
 def cmd_uninstall(a) -> int:
     from ..mcp_connect import remove
     from ..selfcheck import ended
-    from ..sync import as_they_are, uninstall
+    from ..sync import AGY_SKILL_ON, agy_skill_link, as_they_are, uninstall
     p = paths()
     before = as_they_are(a.apply)
     mcp = remove(p, None, apply=a.apply)                 # first: its commands need the tools' settings as they are
@@ -352,7 +352,8 @@ def cmd_uninstall(a) -> int:
     else:
         print("\nTo put it back: `ccx sync --apply` (hooks, memory, MCP), `ccx mcp add --apply` in each project you had "
               "connected, then `ccx skills install --replace --apply` "
-              "(the ccx skills; your own copies restored above are backed up again), then `ccx doctor`.")
+              "(the ccx skills; your own copies restored above are backed up again), "
+              + (f"`{AGY_SKILL_ON}`, " if any(str(agy_skill_link()) in x for x in plan.actions) else "") + "then `ccx doctor`.")
     return 1 if a.apply and mcp.warnings else 0
 
 

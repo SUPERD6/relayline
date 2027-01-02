@@ -1,4 +1,4 @@
-"""What `ccx sync --apply` and `ccx skills install` put into the tools and the hub, so that `ccx uninstall` takes back that and nothing else (#2109).
+"""What `ccx sync --apply`, `ccx skills install` and `ccx skills antigravity` put into the tools and the hub, so that `ccx uninstall` takes back that and nothing else (#2109).
 
 <hub>/ccx/sync-made.json: {"links": {link: what it pointed at}, "folders": {a folder made for such a link: "1"},
 "mcp": {"claude"|"codex": {name: fingerprint}}, "parts": {fingerprint of a block, a hook or a server of `ccx mcp add`

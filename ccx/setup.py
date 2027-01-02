@@ -108,9 +108,9 @@ class Wizard:
         print(text, flush=True)
 
     def say_optional(self) -> None:
-        from .sync import agy_skill_state
+        from .sync import _is_link, agy_skill_link, agy_skill_state
         state, offer = agy_skill_state(paths())
-        if state == "info":
+        if state == "info" and not _is_link(agy_skill_link()):
             self.say("  Optional, " + offer)
 
     def step(self, n: int, title: str) -> None:
