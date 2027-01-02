@@ -447,10 +447,14 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     runs = Path(getattr(p, "runs", "."))
     asked_of: dict = {}                                 # the piece whose check runs
 
+    def from_here(changed: list[str]) -> dict[str, str]:
+        """{the name as seen from the run's folder, as a piece's own paths are: the one git gives}"""
+        top, folder = Path(run_snapshot(p, rec)["repo"]).resolve(), cwd.resolve()
+        return {os.path.relpath(top / f, folder): f for f in changed}
+
     def its_own(changed: list[str]) -> list[str]:
         """Of the changed files, those of that piece: what its check is asked to test. None when it named no files."""
-        top, folder, others = Path(run_snapshot(p, rec)["repo"]).resolve(), cwd.resolve(), [f for n, t in enumerate(tasks) if n != asked_of["n"] for f in _files(t)]
-        here = {os.path.relpath(top / f, folder): f for f in changed}
+        here, others = from_here(changed), [f for n, t in enumerate(tasks) if n != asked_of["n"] for f in _files(t)]
         return [here[f] for f in restrict(list(here), sorted(_files(tasks[asked_of["n"]])), others)]
 
     def check_of(n: int, before: list[dict]) -> dict:
@@ -572,10 +576,13 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             x["state"] = "not_run"
     changed = list(base.get("files_changed") or [])
     declared = set().union(*[_files(t) for t in tasks]) if tasks else set()
-    unattributed = [f for f in changed if declared and not _under(_norm(f), declared)]
+    unsaid = from_here(base["changed_not_said"]) if base.get("changed_not_said") else {}
+    unattributed = [f for f, name in [*((f, f) for f in changed), *((f, here) for here, f in unsaid.items())]
+                    if declared and not _under(_norm(name), declared)]
     merged = {"pieces": ids, "first_run": first, "fix_run": fix_id, "fix_runs": fix_runs,
               "spun_off": {pieces[n]["id"]: v["run_id"] for n, v in spun.items()},
               **({"unattributed": unattributed} if unattributed else {}),
+              **({"changed_not_said_more": base["changed_not_said_more"]} if unsaid and base.get("changed_not_said_more") else {}),
               **({"stopped": stop_kind, "stopped_run": stop_run} if stop_kind else {}),
               **({"held": held} if held else {})}
     baseline_held = (not (stop_kind or held) and any(x["state"] == BASELINE_FAILED for x in pieces)
@@ -593,6 +600,11 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         files = _piece_files(t, changed, [x for x in tasks if x is not t])
         out.update(label=x["id"], ok=x["ok"], piece_state=x["state"], merged_run=rec["run_id"], merged_with=ids,
                    files_changed=files if files is not None else changed, status=x["state"])
+        if files is not None and unsaid:         # each piece names its own
+            out["changed_not_said"] = [unsaid[x] for x in _piece_files(t, list(unsaid), [x for x in tasks if x is not t])]
+            out.pop("changed_not_said_more", None)         # not known whose those are: `merged` has the number
+            if not out["changed_not_said"]:
+                del out["changed_not_said"]
         if files is None:
             out["files_note"] = "this piece declared no paths: these are the whole merged run's files"
         out.pop("check", None)

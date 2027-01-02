@@ -1228,7 +1228,8 @@ def _say_what_came(p, a, cfg, rec: dict, *, role, route: dict, prev, before, pro
             else:
                 from .. import automerge
                 res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg, apply=auto["auto_merge"])
-    if route.get("b") is None:
+    from ..leadview import mode
+    if route.get("b") is None and mode(cfg) == "full":     # says nothing of this run: only where every field is wanted
         # an explicit pick with no size: its verdict reaches the ledger but not routing (seven-cores A/B, PR #30)
         res["route"]["learns"] = "no: give --minutes (or the rubric flags) so this run's verdict can teach routing"
     res["recap"] = recap(told, res)             # last key: survives `| tail`

@@ -20,12 +20,14 @@ import json
 import os
 
 from .assessment import assess, check_status, files_before, missed, open_issues, review_gap, review_shown, task_program
+from .printed import file_name
 from .safely import as_dict
 from .testrules import edited_before
 
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
 WHO_CHARS = 300      # the line on who did it instead of whom
+NAMED = 5            # files that changed and are not in the agent's list, named in the recap
 NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the worktree path and stays whole
 # any of these in a result means the lead has something to look at: the whole result goes out
 ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_blocked", "cost_chain_error",
@@ -207,6 +209,10 @@ def receipt_notes(res: dict) -> list[str]:
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))
+    if unsaid := res.get("changed_not_said"):
+        more = len(unsaid) - NAMED + (res.get("changed_not_said_more") or 0)
+        notes.append("also changed, not in the agent's list: " + ", ".join(file_name(f) for f in unsaid[:NAMED])
+                     + (f" and {more} more" if more > 0 else ""))
     if (pending.get("auto_stage") or {}).get("staged"):
         notes.append("Git: staged resolved conflicts; no commit")
     if moved := move_note(res):
@@ -434,7 +440,7 @@ def line(res: dict) -> dict:
         said = said[: SUMMARY_CHARS - 3] + "..."
     out = {"run_id": res["run_id"], "agent": res.get("agent"), "model": res.get("model"), "ok": bool(res.get("ok")),
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
-    for k in ("who_changed", "files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "folders", "worktree",
+    for k in ("who_changed", "files_changed_more", "changed_not_said", "changed_not_said_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "folders", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
@@ -517,7 +523,9 @@ def render(res: dict, cfg: dict) -> tuple[dict, bool]:
         if not recap.endswith(note):
             res = {**res, "recap": (recap + "; " if recap else "") + note}
     if mode(cfg) == "line" and clean(res):
-        return line(res), True
+        out, kept = line(res), pruned(res)
+        said_twice = [k for k in ("requested_agent", "requested_model", "git_pending") if k not in kept]
+        return {k: v for k, v in out.items() if k not in said_twice}, True
     return whole(res, cfg), False
 
 
