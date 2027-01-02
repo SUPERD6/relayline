@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from pathlib import Path
 
-from . import printed
+from . import ownwrites, printed
 from .config import hub_dir
 from .jsonfile import atomic_json
 
@@ -350,6 +350,7 @@ def let_go(h: dict, shown: str | None = None) -> bool:
 
 def drop(h: dict) -> None:
     """It waits for nobody any more."""
+    ownwrites.about(h["file"], None)
     for i in range(60):
         try:
             h["file"].unlink(missing_ok=True)

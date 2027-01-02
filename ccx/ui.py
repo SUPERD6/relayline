@@ -478,7 +478,7 @@ def hist_of_run(rec: dict, title: str) -> list[dict]:
         k = "over_budget" if rec.get("kind") == "max_usd" else rec.get("kind")
         st = (rec.get("result") or {}).get("status")
         key = ("h_" + k) if k in ("needs_write", "check_failed", "check_broken", "review_failed", "quota", "capacity", "timeout",
-                                  "over_budget", "no_changes", "env", "ok_self_checked", "main_moved") \
+                                  "over_budget", "no_changes", "env", "ok_self_checked", "main_moved", "changed_outside") \
             else "h_done" if rec.get("ok") and st in ("done", "partial") else "h_failed"
         if key == "h_check_broken" and (rec.get("check") or {}).get("own_files_changed"):
             key = "h_own_files"

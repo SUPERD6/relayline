@@ -17,7 +17,7 @@ import os
 import re
 from pathlib import Path
 
-from . import autonomy, beside, changed, check_reach, diskroom, firstchange, folderhold, gitconfig, holds, nested, remotemain, repofiles, review_seen, snapshots, timeouts, worktree_files
+from . import autonomy, beside, changed, check_reach, diskroom, firstchange, folderhold, gitconfig, holds, nested, outside, remotemain, repofiles, review_seen, snapshots, timeouts, worktree_files
 from .assessment import not_seen_to_run
 from .config import Paths
 from .gitpaths import worktree_repo
@@ -252,7 +252,8 @@ class Second:
 
     def watch(self, cwd: Path, cfg: dict):
         first = remotemain.begin(cwd, cfg)
-        return _Watch(first, remotemain.Watch(self.at, cfg), self.at) if self.at else first
+        both = _Watch(first, remotemain.Watch(self.at, cfg), self.at) if self.at else first
+        return outside.Both(both, outside.Watch(self.p, [x for x in (cwd, self.at) if x], cfg))
 
     def let_in(self, cli: str, perm: list[str], kw: dict, record: dict) -> None:
         """Claude Code: this folder counts as inside, whether its file tools are kept to the folder or not (ccx/stayin.py)."""
