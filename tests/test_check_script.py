@@ -1,5 +1,6 @@
 """The run changed what its own check runs (ccx/check_script.py): the check runs again with the old script, and the work is done only
 when that passes too. Real Git and commands in disposable folders, fake agent CLIs."""
+import contextlib
 import json
 import os
 import shutil
@@ -262,11 +263,9 @@ class TestARun(Env):
             assert "check.py" in check_script._asked("cat ~/x; python check.py", top, top)[0] and not names_folder("cat ~/x", str(top))
 
     def test_a_word_with_a_backslash_is_no_path(self):
-        here = os.getcwd()
-        self.addCleanup(os.chdir, here)
-        os.chdir(self.work)
-        for word in (r"grep -qE '\bdef add' calc.py", r"find . -name x -exec cat {} \;", "docker run -v a:/b image"):
-            assert not names_folder(word, str(self.work)), word
+        with contextlib.chdir(self.work):                         # and out again before the folder is removed: Windows keeps one in use
+            for word in (r"grep -qE '\bdef add' calc.py", r"find . -name x -exec cat {} \;", "docker run -v a:/b image"):
+                assert not names_folder(word, str(self.work)), word
 
     def test_a_fixture_for_new_tests_is_no_change_of_the_old_ones(self):
         more = "conftest.py=" + CALC["conftest.py"] + "@pytest.fixture\ndef three():\n    return 3\n"
