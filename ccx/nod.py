@@ -205,7 +205,7 @@ def stopped(root: Path) -> None:
     def make(q):
         rec = _record(q)
         return {**rec, "pieces": {}, "stopped": True} if rec and not rec.get("stopped") else None
-    # with a yes or without: a fix after a late review does not begin either (queuerules.why_no_more)
+    # with a yes or without: a fix after a late review does not begin either (piececost.why_no_more)
     for key, new in (("stopped", lambda q: None if q["meta"].get("stopped") else True), ("nod", make)):
         if new(wq.load(root)):                              # nothing to write: no lock to wait for
             wq.set_meta(root, key, new)
