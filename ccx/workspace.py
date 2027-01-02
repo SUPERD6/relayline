@@ -1217,7 +1217,7 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
     try:
         from .config import hub_dir
         p = Paths(hub_dir())
-        g = ledger.weak_check(ledger.rows(p), p, cmd, str(cwd))
+        g = ledger.weak_check(ledger.written(p), p, cmd, str(cwd))
     except Exception:  # noqa: BLE001 — a note, never a reason for the run to fail
         return {}
     if not g:

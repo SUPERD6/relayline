@@ -812,11 +812,15 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
     # Keep the original path for restore even when a retry skips a successful move.
     handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items() if key not in retry}
     patience = ledger.Patience()          # one for all: the archive lock is held meanwhile, and a resume waits for it
-    busy, unread, quiet = running_sessions(p, patience)
+    known = {}                            # one run's own end: only who else works in its sessions counts
+    if why == "after_run":
+        with suppress(FileNotFoundError, Unreadable):
+            known = {rid: _sessions(p, rid, patience) for rid in run_ids}
+    busy, unread, quiet = running_sessions(p, patience, {sid for used in known.values() for _, sid in used})
     stopped = ""
     for run_id in dict.fromkeys(run_ids):
         try:
-            sessions = _sessions(p, run_id, patience)
+            sessions = known[run_id] if run_id in known else _sessions(p, run_id, patience)
         except FileNotFoundError:
             continue
         except Unreadable as e:

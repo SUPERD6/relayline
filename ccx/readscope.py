@@ -1,8 +1,32 @@
 """Ledger snapshots live for one report call, never across calls or processes."""
+import gc
+import threading
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 
 _rows = ContextVar("ccx_report_rows", default=None)
+_at_it, _was_on, _counted = 0, False, threading.Lock()       # how many are gathering, and whether to switch it on after the last
+
+
+@contextmanager
+def gathering():
+    """While thousands of records are read and all of them kept: Python goes through what it has again and again, to find
+    rings of things that nobody holds any more. There are none among records, and it takes about an eighth of the time.
+    Afterwards it does so as before; with several at once (ccx mcp answers in threads), after the last of them."""
+    global _at_it, _was_on
+    with _counted:
+        if not _at_it:
+            _was_on = gc.isenabled()
+            gc.disable()
+        _at_it += 1
+    try:
+        yield
+    finally:
+        with _counted:
+            _at_it -= 1
+            if not _at_it and _was_on:
+                gc.enable()
 
 
 def read(path, loader):
