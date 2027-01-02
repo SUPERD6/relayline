@@ -1,8 +1,13 @@
 """sessions.archive = after_run (the user's request, 2026-10-25): a sub-agent session is archived as soon as its run's
 result is final, kept while it may still be continued, and put back by itself when it is continued. Fake CLIs only."""
 import json
+import os
+from unittest import mock
 
 from test_ccx import Env
+
+from ccx import archive, ledger
+from ccx.config import Paths
 
 ON = {"CCX_NO_AUTO_ARCHIVE": "0"}
 LUNA = ["--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low"]
@@ -56,6 +61,32 @@ class TestAfterRun(ArchiveEnv):
         self.assertEqual(self.archived(), [])
         self.go("verify", out["run_id"], "--ok", "1")
         self.assertEqual([e["run_id"] for e in self.archived()], [out["run_id"]])
+
+    def test_a_session_another_job_works_in_is_kept(self):
+        """At a job's own end only the records that name its sessions are taken apart: those of the others must be found."""
+        p, sid, other = Paths(self.hub), "11111111-aaaa", "22222222-bbbb"
+        ended, beside = p.runs / "20260101-000000-aaaa", p.runs / "20260101-000001-bbbb"
+        for d in (ended, beside, p.runs / "20260101-000002-cccc"):
+            d.mkdir(parents=True)
+        done = {"state": "finished", "status": "done", "to": "codex", "session_id": sid,
+                "attempts": [{"agent": "codex", "session_id": sid, "status": "done"}]}
+        ledger.write_record(ended, done)
+        ledger.write_record(p.runs / "20260101-000002-cccc", {**done, "session_id": other, "attempts": []})
+        text = json.dumps({"state": "running", "session_id": other, "attempts": [{"agent": "codex", "session_id": sid}]})
+
+        def what(record, old=False):
+            (beside / "run.json").write_text(record, encoding="utf-8")
+            (beside / "beat").touch()
+            if old:
+                os.utime(beside / "beat", (1e9, 1e9))
+            return [r["action"] for r in archive.archive(p, [ended.name], why="after_run")["sessions"]]
+        with mock.patch.dict(os.environ, self.env):
+            self.assertEqual(what(text), ["session is running: left alone"])
+            self.assertEqual(what(text, old=True), ["session is running: left alone"])       # the computer slept
+            self.assertIn("whether this session is in use is not known", what(text[:30])[0])       # damaged, at work
+            for free in (what(text[:30], old=True), what(text.replace(sid, other))):
+                self.assertEqual(len(free), 1)
+                self.assertNotIn("left alone", free[0])
 
     def test_resume_brings_the_session_back_first(self):
         out = self.go("run", *LUNA, "x", code=0)

@@ -41,14 +41,35 @@ def guarded(fn):
     return call
 
 
-def running_sessions(p, patience=None):
+def _has_none_of(folder: str, sessions: list[bytes]) -> bool:
+    """Surely no running run of one of these sessions, without taking its record apart: it names none of them, and there
+    is no sign that its run is at work (the rule of _look_for_undo: then it does not matter whether it can be read)."""
+    from .recover import STALE_SEC
+    try:
+        with open(folder + "/run.json", "rb", buffering=0) as f:
+            text = f.readall()
+        if any(s in text for s in sessions):
+            return False
+        return abs(time.time() - os.stat(folder + "/beat").st_mtime) > STALE_SEC
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def running_sessions(p, patience=None, of=None):
     """(the sessions running runs work in, the runs that may be at work and whose record cannot be read: which session
     is theirs is not known, the other runs whose record cannot be read). #1634. Whether such a run may be at work is
-    judged as `ccx undo` does (_look_for_undo)."""
+    judged as `ccx undo` does (_look_for_undo). `of`: only these sessions are asked about; others, and runs of the third
+    kind, may then be left out."""
     from . import ledger
     from .recover import _look_for_undo
     sessions, unsure, quiet, patience = set(), [], [], patience or ledger.Patience()
-    for f in ledger.record_files(p):
+    of = [s.encode() for s in of] if of and all(re.fullmatch(r"[\w-]{8,}", s, re.A) for s in of) else None
+    files = ledger.record_files(p) if not of else []
+    if of and (runs := p.runs).exists():
+        files = [runs / d / "run.json" for d in sorted(os.listdir(runs)) if not _has_none_of(f"{runs}{os.sep}{d}", of)]
+    for f in files:
         record, may_run = _look_for_undo(f.parent, patience)
         if may_run:
             unsure.append(f.parent.name)

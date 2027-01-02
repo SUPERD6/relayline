@@ -1,19 +1,25 @@
 """What ccx keeps in mind to be quicker changes no answer: the settings it parsed, what git said of a config file, whether an
 acceptance command is weak, the short lines of the page. And `scripts/perf.py`, which measures it, makes up a past that
 ccx reads as its own."""
+import gc
 import itertools
 import json
+import os
 import random
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from ccx import apijobs, config, gitconfig, ledger  # noqa: E402
+from ccx import apijobs, config, context_share, gitconfig, ledger, nested, readscope, sessionguard  # noqa: E402
+from ccx.jsonfile import atomic_json  # noqa: E402
 
 
 def test_the_same_toml_is_parsed_once_and_each_reader_gets_its_own(monkeypatch):
@@ -165,3 +171,144 @@ def test_the_past_that_the_measurement_makes_up_is_read_by_ccx(tmp_path, monkeyp
         assert json.loads((p.hub / "ccx" / "runs" / r["run_id"] / "run.json").read_text(encoding="utf-8"))["run_id"] == r["run_id"]
     shown = json.loads(p.ccx("show", wrote[0]["run_id"]).out)
     assert shown["assessment"]["decision"] == "accepted" and shown["assessment"]["review"] == "passed"
+
+
+@pytest.fixture
+def hub(tmp_path):
+    p = config.Paths(tmp_path)
+    p.runs.mkdir(parents=True)
+    p.ledger.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def test_sessions_asked_for_by_name_are_as_when_all_are_read(hub):
+    """What is left out may only be other sessions, and damaged records of runs that gave no sign of life."""
+    rng, sids = random.Random(11), [f"0000000{n}-aaaa" for n in range(6)]
+    for n in range(160):
+        d = hub.runs / f"r{n:03}"
+        d.mkdir()
+        text = json.dumps({"state": rng.choice(["running", "finished"]), "session_id": rng.choice([*sids, None]),
+                           "attempts": [{"session_id": rng.choice(sids)}]})
+        if (how := rng.randrange(8)) < 7:
+            (d / "run.json").write_text(text[:-9] if how == 0 else text, encoding="utf-8")
+        if rng.random() < .7:
+            (d / "beat").touch()
+            if rng.random() < .8:
+                os.utime(d / "beat", (1e9, 1e9))
+    busy, unsure, quiet = sessionguard.running_sessions(hub)
+    assert busy and unsure and quiet
+    for few in (sids[:1], sids[2:4], ["none-of-them"]):
+        some, doubt, rest = sessionguard.running_sessions(hub, of=set(few))
+        assert some & set(few) == busy & set(few) and doubt == unsure and set(rest) <= set(quiet)
+    assert sessionguard.running_sessions(hub, of={"a b"}) == (busy, unsure, quiet)      # no plain name: all are read
+
+
+def test_rows_read_again_are_those_in_the_ledger(hub, monkeypatch):
+    asked, real = [], ledger.read_row
+    monkeypatch.setattr(ledger, "read_row", lambda line: asked.append(line) or real(line))
+
+    def rows():
+        asked.clear()
+        got = ledger.written(hub)
+        assert got == [r for line in ledger._all_lines(hub) if (r := real(line)) is not None]
+        return len(asked)
+    assert rows() == 0
+    line = '{"run_id": "%s"}\n'
+    hub.ledger.write_text(line % "a" + "damaged\n" + line % "b", encoding="utf-8")
+    assert (rows(), rows()) == (3, 0)
+    with open(hub.ledger, "a", encoding="utf-8") as f:
+        f.write((line % "c")[:-3])                      # still being written
+    assert rows() == 1
+    with open(hub.ledger, "a", encoding="utf-8") as f:
+        f.write((line % "c")[-3:])
+    assert rows() == 4
+    hub.ledger.write_text(line % "x" + line % "b", encoding="utf-8")                  # put in order by somebody
+    assert rows() == 2
+
+
+def test_rows_handed_out_twice_are_as_written_after_their_use(hub):
+    rows = _made_up(random.Random(5), hub)
+    hub.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    for cmd in {r["check"]["cmd"] for r in rows if (r.get("check") or {}).get("cmd")}:
+        ledger.weak_check(ledger.written(hub), hub, cmd, None)
+    context_share._sub_sessions(hub)
+    assert ledger.written(hub) is ledger.written(hub)
+    assert ledger.written(hub) == [json.loads(json.dumps(r)) for r in rows]
+
+
+def test_a_job_that_runs_again_is_seen(hub, monkeypatch):
+    name, read = time.strftime("%Y%m%d-%H%M%S-abcd"), []
+    (hub.runs / name).mkdir()
+    real = ledger.read_record
+    monkeypatch.setattr(ledger, "read_record", lambda f: read.append(f) or real(f))
+    for state in ("finished", "running", "stopped", "running", "stopped"):           # the last ones are of one length
+        atomic_json(hub.runs / name / "run.json", {"run_id": name, "state": state})
+        read.clear()
+        for _ in range(2):
+            assert [r["run_id"] for r in nested.look(hub)[0]] == [name] * (state == "running")
+        assert len(read) == 1 + (state == "running")    # one that is over: not again
+    (hub.runs / name / "run.json").write_text("{", encoding="utf-8")
+    assert nested.look(hub) == ([], [f"the record of job {name}"])
+    atomic_json(hub.runs / name / "run.json", {"run_id": name, "state": "finished"})
+    assert nested.look(hub) == ([], []) and list(nested._over) == [name]
+    (hub.runs / name / "run.json").unlink()
+    assert nested.look(hub) == ([], []) and not nested._over            # gone: not kept in mind either
+
+
+def test_a_record_that_is_being_replaced_is_waited_for(hub, monkeypatch):
+    """Windows refuses to say anything of a file while another takes its place; read_record then tries again."""
+    name, real, no = time.strftime("%Y%m%d-%H%M%S-abcd"), os.stat, []
+    (hub.runs / name).mkdir()
+    atomic_json(hub.runs / name / "run.json", {"run_id": name, "state": "running"})
+
+    def stat(f, *a, **k):
+        if str(f).endswith("run.json") and not no:
+            no.append(f)
+            raise PermissionError(13, "in use")
+        return real(f, *a, **k)
+    monkeypatch.setattr(nested.os, "stat", stat)
+    assert [r["run_id"] for r in nested.look(hub)[0]] == [name] and no
+
+
+def test_python_looks_for_rubbish_again_after_the_records_are_read():
+    assert gc.isenabled()
+    with pytest.raises(KeyError), readscope.gathering():
+        with readscope.gathering():
+            assert not gc.isenabled()
+        assert not gc.isenabled()
+        raise KeyError
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        with readscope.gathering():
+            pass
+        assert not gc.isenabled()                       # off before: it stays so
+    finally:
+        gc.enable()
+
+
+def test_it_does_so_too_when_two_read_at_once(monkeypatch):
+    """The second asked whether it was on while the first was at it, and switched it off after the first had switched
+    it on again: it stayed off for good."""
+    asked, left = threading.Event(), threading.Event()
+
+    def disable():
+        if threading.current_thread() is second:
+            asked.set()
+            left.wait(5)
+        gc.disable()
+
+    def read():
+        with readscope.gathering():
+            pass
+    second = threading.Thread(target=read)
+    monkeypatch.setattr(readscope, "gc", SimpleNamespace(isenabled=gc.isenabled, enable=gc.enable, disable=disable))
+    with readscope.gathering():
+        second.start()
+        asked.wait(.3)
+    left.set()
+    second.join()
+    try:
+        assert gc.isenabled()
+    finally:
+        gc.enable()
