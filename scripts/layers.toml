@@ -197,6 +197,7 @@ work = [
     "coverage",
     "daymoney",
     "delegate",
+    "endkept",
     "dispatch",
     "envfail",
     "filemoves",

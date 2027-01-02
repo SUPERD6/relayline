@@ -146,6 +146,18 @@ class TestBatchMerge(AdapterEnv):
         from ccx.config import Paths
         return ledger.rows(Paths(self.hub))
 
+    def test_a_piece_s_receipt_has_no_empty_field(self):
+        """As the whole receipt of `ccx run`; `output.lead full` has them all."""
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True, capture_output=True)
+        empty = {"git_pending", "rung_why", "open_questions", "next_step", "requested_agent"}
+        for flags in ((), ("--lanes", "1"), ("--merge",)):
+            out, _ = self.batch(self.pieces(2, again=True, worktree=False), *flags)
+            for r in out["results"]:
+                self.assertFalse(empty & r.keys(), flags)
+                self.assertEqual(r["agent"], "codex")
+        every, _ = self.batch(self.pieces(1, again=True, worktree=False), env={"CCX_LEAD_VIEW": "full"})
+        self.assertLessEqual(empty, every["results"][0].keys())
+
     def test_off_by_default_is_as_before(self):
         out, _ = self.batch(self.pieces(3), code=0)
         self.assertNotIn("merged", out)

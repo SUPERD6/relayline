@@ -75,6 +75,8 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 
 上面的 `ccx run` 示例是只读任务。请在带 `README.md` 的项目文件夹里运行（用 README 里带 `--check` 的版本时还要是 git 仓库）。
 
+<a id="first-edit-in-a-new-project"></a>
+
 **新项目第一次改文件。** 第一次派可能改文件的任务时，`ccx run` 会先问你本人，同意一次对整个项目有效。
 在自己的终端里运行时，即使用了 `--bg`，也会在启动前询问 `[y/N]`。若启用了 Windows Hello，则改用窗口确认。
 如果 AI 或后台脚本代为派活，无法向你确认，任务就不会启动。先核对项目目录，同意后在自己的终端运行提示给出的命令，
@@ -239,6 +241,31 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
   这个检查只比版本号，看不到默认分支上版本号没变的未发布提交；固定到 tag 的插件没有这个缺口（[#686](https://github.com/SUPERD6/relayline/issues/686)，是 [#661](https://github.com/SUPERD6/relayline/issues/661) 的剩余部分）。
 - **不会接两遍：** 插件启用的工具里，`ccx sync` 把 Claude 的 hook 和这五个技能交给插件，并删掉它以前写的那份
   （`settings.json` 里 ccx 的 hook、各工具 `skills/` 里的链接）；Codex 的 hook 块不动。hook 仍有两份时 `ccx doctor` 会警告。
+
+<a id="give-work-out-from-antigravity"></a>
+
+**在 Antigravity 里派活**（实验性，你要才装）：打开以后，在 Antigravity 里说一句「让 Claude 做」，它就经 ccx 派出去，和在
+Claude Code、Codex 里一样。
+
+```bash
+ccx skills antigravity on             # 先看会改什么
+ccx skills antigravity on --apply     # 把 agent-delegate 技能链接进 ~/.gemini/config/skills，桌面应用、agy 和 IDE 都从这里读
+```
+
+然后在 Antigravity 里新开一个对话。在 `agy` 里打 `/skills` 能看到 `agent-delegate`（已经开着的对话打 `/skills reload` 重读）。Windows 上要 `agy` 1.6.2 或更新：
+更早的版本认不出 ccx 在那里建的那种链接（[它的更新记录](https://antigravity.google/changelog)）。
+
+- **问不问你**：Antigravity 跑命令前问不问你、让命令出沙箱前问不问你（ccx 必须出去跑，在沙箱里它写不了记录，也连不到另一家），看你在
+  Antigravity 里选的权限模式，有的模式不问就放行。想每件派出去之前都看一眼，就选会问的模式，并且只准这一次，不选总是允许。
+- ccx 自己要问你的事，比如[某个项目第一次让 AI 改文件](#first-edit-in-a-new-project)、给正在做的活调高上限，还是要在你自己的终端里打；
+  全部列在[只有你能定的事](threat-model.zh.md#只有你能定的事)。
+- 技能的介绍在 Antigravity 里每轮约占 100 token。
+- 关掉：`ccx skills antigravity off --apply`；`ccx uninstall --apply` 也会拿掉链接。同名的文件夹或链接不是 ccx 建的、或者 ccx 没有记录的，
+  只点名，不动。
+- ccx 换了位置或重新安装升级以后，用你终端里那份 ccx 跑一次 `ccx sync --apply`，链接就指到那一份。链接指空了 `ccx doctor` 会说。
+
+在 Linux 上用真的 `agy` 1.6.7 试过，模型和 Claude 都是假的；没在 Windows、桌面应用和 IDE 里跑过。技能放哪以
+[Antigravity 官方页](https://antigravity.google/docs/skills)为准（2027-01-01 读的）。
 
 **从克隆的仓库装**（要改代码，或者想让 `git pull` 直接升级接进 hub 的技能）：
 
@@ -436,6 +463,7 @@ ccx peek codex|claude|deepseek        # 共享工作上下文：看另一家在�
 ccx run --context auto|on|off ...     # 派活时附上主导最近的工作（auto：只给可写任务）
 ccx config set board.github owner/repo   # 可选：对话板同步到你自己的私人仓库（ccx board --sync）
 ccx skills find pdf 表格             # 先在共享技能库里找，别重复写
+ccx skills antigravity on|off [--apply]    # 实验性：给 Antigravity 装 agent-delegate 技能（见上文）
 ccx skills install [--replace] [--apply]   # 把仓库里的技能链接进 hub（默认先预演），以后 git pull 就是升级
 ccx improve add <技能> "遇到的具体问题" --fix "怎么改"   # 不推荐：改进项走 GitHub issue
 ccx mem add "一句话" --by claude     # 写入共享记忆

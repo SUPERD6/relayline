@@ -233,8 +233,13 @@ def _in_check(p, ups: dict, mine: str | None, here: str) -> bool:
     return False
 
 
+_over: dict[str, tuple] = {}        # a job that did not run at the last look -> its record, and that file as it was then
+
+
 def look(p) -> tuple[list[dict], list[str]]:
-    """(the records of the running jobs, what could not be read and may be a running job too)"""
+    """(the records of the running jobs, what could not be read and may be a running job too). A job looks some times
+    within its run: a record of one that is over is not read again while its file is the same."""
+    global _over
     since, out, unread = time.strftime("%Y%m%d", time.localtime(time.time() - DAYS * 86400)), [], []
     try:
         names = os.listdir(p.runs)
@@ -242,11 +247,18 @@ def look(p) -> tuple[list[dict], list[str]]:
         return [], []
     except OSError:
         return [], ["the list of jobs"]
+    runs, over = p.runs, {}
     for name in names:
         if not name[:8].isdigit() or name[:8] < since:
             continue
+        file, now = f"{runs}{os.sep}{name}{os.sep}run.json", None
         try:
-            rec = ledger.read_record(p.runs / name / "run.json")
+            with contextlib.suppress(PermissionError):                # Windows, while it is replaced: read_record waits for that
+                now = (s := os.stat(file)).st_mtime_ns, s.st_size, s.st_ino
+            if now and _over.get(name) == (file, now):
+                over[name] = file, now
+                continue
+            rec = ledger.read_record(Path(file))
             if not isinstance(rec, dict):
                 raise ValueError("no record")
         except (FileNotFoundError, NotADirectoryError):    # nothing runs yet: a job has its record before its AI starts
@@ -257,6 +269,9 @@ def look(p) -> tuple[list[dict], list[str]]:
             continue
         if rec.get("state") == "running":
             out.append({**rec, "run_id": name})             # the folder's name, whatever a damaged record says
+        elif now:
+            over[name] = file, now                          # taken before it was read: one replaced meanwhile is read again
+    _over = over
     return out, unread
 
 

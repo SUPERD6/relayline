@@ -1019,6 +1019,27 @@ def _read_rows(p: Paths) -> list[dict]:
     return finish_rows([row for line in _all_lines(p) if (row := read_row(line)) is not None])
 
 
+_written: tuple = (None, 0, b"", [])      # the last ledger asked about, how many lines it had, their digest, and their rows
+
+
+def written(p: Paths) -> list[dict]:
+    """The rows as they are in the ledger, without what `rows` adds. To look at, never to change: whoever asks again in
+    this process gets the same ones. A job asks three times within its run, and only what was added is parsed again."""
+    global _written
+    lines = _all_lines(p)
+    ledger, n, digest, rows_ = _written
+    if ledger != p.ledger or _digest(lines[:n]) != digest:
+        n, rows_ = 0, []
+    if n < len(lines):
+        rows_ = rows_ + [row for line in lines[n:] if (row := read_row(line)) is not None]
+    _written = p.ledger, len(lines), _digest(lines), rows_
+    return rows_
+
+
+def _digest(lines: list[str]) -> bytes:
+    return hashlib.blake2b("\n".join(lines).encode("utf-8", "surrogatepass")).digest()
+
+
 def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
     """Back up the ledger and put the re-counted rows in. Call with `ledger.lock` held."""
     lines = log_lines(read_log_text(p.ledger))

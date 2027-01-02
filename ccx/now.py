@@ -9,6 +9,7 @@ from pathlib import Path
 from . import ledger, printed, runroot, viewdata, viewreader, workbench
 from .agents import now_github, now_sessions
 from .config import data_dir
+from .readscope import gathering
 from .safely import as_dict
 from .transcript import redact_words
 
@@ -225,6 +226,7 @@ def _checkpoints(root, items, reader):
             reader.bad += 1
 
 
+@gathering()
 def collect(p, cwd: Path, *, offline=False, refresh=False, exclude_session=None, session_keys=None) -> dict:
     root = runroot.project_root(str(cwd))
     reader = _Reader(p)

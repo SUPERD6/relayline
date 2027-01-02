@@ -40,8 +40,9 @@ not name `hello_verifier`. When the per-user file that says where your hub is ca
 put it right or set `CCX_HUB`. Everyday settings and landing work in an ordinary branch do not ask.
 A look at a backup (`ccx setup --restore PACK` without `--yes`) asks as well, though the next start does not tell of it.
 A higher cap for a job that goes on, or for a new one above your `[run]` caps (`ccx run`, `ccx resume`, `ccx way`), asks before the job starts,
-and so does the [first change of a project](threat-model.md#what-only-you-decide). `ccx q confirm` does not ask: when more could
-be spent after it, an AI cannot do it at all, you type it. Whose queue a folder that was moved has is no higher cap: that answer an AI
+and so does the [first change of a project](threat-model.md#what-only-you-decide). `ccx q confirm` asks in one case, whoever
+types it: when more could be spent after it (a higher limit of the queue or of a piece, less noted as spent, or a
+change to what says how the cost of a piece counts). The window says which amount becomes which, or for which piece the count changes. A look, setting lines aside and lines that raise nothing do not ask. Whose queue a folder that was moved has is no higher cap: that answer an AI
 can give, and the next session's start tells you.
 **With the person check off** an AI cannot give work that goes on a higher cap either: it waits for you to type the line
 ([what only you decide](threat-model.md#what-only-you-decide)).

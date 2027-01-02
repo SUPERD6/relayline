@@ -130,9 +130,11 @@ def _why(e: Exception, named: bool = True) -> str:
     return cut(f"{type(e).__name__}: {e}" if named else str(e), 300)
 
 
-def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, then=lambda run_id: None) -> list[dict]:
+def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, then=lambda run_id: None,
+            queue_run: str | None = None) -> list[dict]:
     """Make what can be made now, one after the other: [{run_id, review, why}]. One process at a time (oslock.Busy).
-    `due`: leave out those that were refused moments ago or failed too often. `then` is called for each that is owed no longer."""
+    `due`: leave out those that were refused moments ago or failed too often. `then` is called for each that is owed no longer.
+    `queue_run`: the `ccx q run` that has this made, so that a stop of the list reaches it."""
     require_hub(p)                           # once for all: it is no failed attempt of theirs
     owed.restore(p)
     out = []
@@ -145,7 +147,7 @@ def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, the
             rec = ledger.look_record(p.runs / rec["run_id"] / "run.json")[0]      # the ones before it took their time
             if rec and owed.waits(p, rec):
                 try:
-                    out.append(pay(p, cfg, rec, note))
+                    out.append(pay(p, cfg, {**rec, "queue_run": queue_run}, note))
                 except Exception as e:  # noqa: BLE001 — a full disk, a file in use: the others still get their turn
                     out.append({"run_id": rec["run_id"], "review": review_word(rec["review"]),
                                 "why": _why(e)})
@@ -198,10 +200,10 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
     except Stopped as e:
         owed.change(p, rid, note, tries=MAX_TRIES)
         _still_owed(p, rid, str(e), [], _together(cost))
-        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
+        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e), "stopped": True}
     except DispatchStopped as e:                          # `ccx stop --all`, until it is lifted: no failure of the review
         _still_owed(p, rid, str(e), [], _together(cost))
-        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
+        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e), "held": True}
     except Exception as e:  # noqa: BLE001 — one that cannot be made leaves the debt, and the others their turn
         here = isinstance(e, NotHere)                     # a disk that only the copy of this work fills is its own trouble
         why = _why(e, named=not here)
@@ -222,7 +224,7 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         raise
     out = {"run_id": rid, "review": review_word(review)}
     if done and done.get("kind") in ("review_issues", "review_failed"):
-        out["fix"] = _fix(p, cfg, done, note)
+        out["fix"] = _fix(p, cfg, done, note, rec.get("queue_run"))
     return out
 
 
@@ -290,7 +292,13 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
         raise NotNow(why, by_hand=f"{why}: raise it or look at the change yourself; `ccx owed --run {rec['run_id']}` has it reviewed then"
                      if "budget" in why else f"{why}: look at the change yourself")
     cfg = joblimits.within(cfg, rec.get("job_limits"))
-    parts, waiting, nobody = _plan(p, cfg, rec)
+    at_once = False
+    try:
+        parts, waiting, nobody = _plan(p, cfg, rec)
+    except NotNow as e:                   # ccx was gone when it ended (delegate.finish_cut_off): reviewed by whom it would have been then
+        if not rec.get("cut_off_after") or owed.on(cfg) and (e.waiting or len({w.vendor for w in implementation_writers(None, dict(rec), cfg)}) > 1):
+            raise
+        parts, waiting, nobody, at_once = None, [], "", True
     snap = run_snapshot(p, rec)
     if not snap or not note.get("tree"):
         raise NotNow("the change was not kept (no git snapshot of it), so it cannot be reviewed later: look at it yourself",
@@ -301,7 +309,7 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
         raise NotHere(str(e)) from None
     with _copy(note, snap) as at:
         if parts is None:
-            whole = _shown(p, rec, note, snap, at, None, note["tree"])
+            whole = {**_shown(p, rec, note, snap, at, None, note["tree"]), "at_once": at_once}
             half = list((note.get("parts_done") or {}).values())      # paid for before a third company was back
             review, kind = _ask(p, cfg, rec, at, whole, cost, half)
             return review if review.get("owed") else {**review, **_together([review, *half])}, kind
@@ -427,7 +435,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict, cost: list[dict]
     def reviewer(asked: Request, hub: Paths) -> dict:
         if owed.asked_to_stop(p, rec["run_id"]):
             raise Stopped
-        today, out = ledger.midnight(), run(asked, hub)
+        today, out = ledger.midnight(), run(replace(asked, queue_run=rec.get("queue_run")), hub)
         cost.append({"usd": sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(out)), "usd_unknown": _unknown(out),
                      "used_unknown": sum(map(ledger.usage_unread, ledger.attempts_of(out))), "used": _tokens(out) if capped else {}})
         day = (out.get("max_usd") or {}).get("day")
@@ -446,7 +454,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict, cost: list[dict]
         names = ", ".join(f"`{file_name(n)}`" for n in hidden[:20]) + (f" and {len(hidden) - 20} more" if len(hidden) > 20 else "")
         said += HIDDEN_NOTE.format(names=names)
     review_run(req, p, cfg, shadow, at.cwd, p.runs / rec["run_id"], run_agent=reviewer,
-               saved=Saved(at.snap, part["change"], said))
+               saved=Saved(at.snap, part["change"], said, bool(part.get("at_once"))))
     review = shadow["review"] if "verdict" in shadow["review"] else {"verdict": "not-run", "error": "no review was made"}
     if review["verdict"] == "not-run" and not review.get("owed"):
         raise RuntimeError("the cost cap of the run is reached" if shadow.get("max_usd") else
@@ -828,15 +836,16 @@ def _asks_first(p: Paths, *folders: str | None) -> str:
             if level.get("problem") else f"ccx only proposes in its folder now (autonomy level L0, {level['source']})")
 
 
-def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
+def _fix(p: Paths, cfg: dict, rec: dict, note: dict, queue_run: str | None = None) -> str:
     """Hand the problems back to the agent that wrote the change, once, as after any review. What came of it."""
     from . import delegate, folderhold
     from .livecap import flag
     from .piececost import why_no_more
     from .request import Request
     from .review import fix_rereview
+    from .stop import DispatchStopped, HubUnknown
     from .workspace import run_snapshot, write_end_tree
-    rid, release = rec["run_id"], None
+    rid, release, halted = rec["run_id"], None, False
 
     def last_look(*_) -> None:
         if why := _asks_first(p, rec["cwd"], rec.get("asked_in"), beside.second(rec)):
@@ -865,17 +874,18 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
             if fix_rereview(cfg.get("review") or {}) == "focus":
                 write_end_tree(p.runs / rid, Path(note["cwd"]))
             try:
-                asked = replace(delegate.fix_request(req, rec), before_start=last_look)
+                asked = replace(delegate.fix_request(req, rec), before_start=last_look, queue_run=queue_run)
                 fix = delegate.link_fix(p, rec, delegate.run(asked, p))
                 _take_over(p, rec, fix)
                 owed.drop(p, rid)
                 return f"fixed in run {fix['run_id']}" if _ended(fix) else f"run {fix['run_id']} did not fix it"
             except Exception as e:  # noqa: BLE001 — nothing started, or it broke off: the problems go to the person
-                why = _why(e, named=False) or type(e).__name__
+                why, halted = _why(e, named=False) or type(e).__name__, isinstance(e, DispatchStopped) and not isinstance(e, HubUnknown)
     finally:
         if release:
             release()
-    _change(p, rid, fix_round_not_started=why, max_usd=rec.get("max_usd"))
+    halted = owed.asked_to_stop(p, rid) or halted
+    _change(p, rid, fix_round_not_started=why, max_usd=rec.get("max_usd"), **({"stop_requested": True} if halted else {}))
     owed.drop(p, rid)
     return f"not started: {why}"
 
@@ -885,6 +895,22 @@ def _change(p: Paths, rid: str, **fields) -> None:
     with ledger.verdict_lock(p, rid):
         rec = {**ledger.load_run(p, rid), **fields}
         ledger.write_record(p.runs / rid, {k: v for k, v in rec.items() if v is not None or k not in fields})
+
+
+def leave(p: Paths, rid: str, why: str | None = None, *, stopped: bool = False) -> None:
+    """The review of a run that was cut off could not be made (`why`, else what it says already), and without `[review] late` none is
+    made later: it says so, as it would have when the run ended. `stopped`: `ccx stop` came, which ends such a run as stopped."""
+    with ledger.verdict_lock(p, rid):
+        rec = ledger.load_run(p, rid)
+        if owed.is_owed(rec):
+            rec["review"] = {k: v for k, v in rec["review"].items() if k not in ("owed", "since", "until", "waiting_for", "quota", "by_hand", "not_kept")}
+            rec["review"]["error"] = why or str(rec["review"].get("error") or "").removeprefix("not reviewed yet: ")
+            if stopped:
+                rec.update(ok=False, kind="user_stopped", state="stopped", error="stopped by `ccx stop`", stop_requested=True)
+            ledger.write_record(p.runs / rid, rec)
+            owed.drop(p, rid)
+        elif stopped and rec.get("fix_round_not_started"):      # it came between the review and the fix
+            ledger.write_record(p.runs / rid, {**rec, "stop_requested": True})
 
 
 def _count(rec: dict, cost: dict) -> None:

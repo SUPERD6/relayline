@@ -12,12 +12,12 @@ import time
 import zipfile
 from pathlib import Path
 from . import own_files, testcmd, worktree_files
+from .printed import CODES
 from .runners import git_exe, real_objects
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
 KEY_ROOM = 12_000                       # read past what is kept, for a key that the cut would go through
 BASELINE_FAILED = "check_baseline_failed"
-_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def failed_cases(output: str, code: int) -> list[str] | None:
@@ -31,7 +31,7 @@ def failed_cases(output: str, code: int) -> list[str] | None:
         return []
     if code != 1:
         return None
-    output = _ANSI.sub("", output)
+    output = CODES.sub("", output)
     cases = []
     counts = None
     for line in output.splitlines():
