@@ -191,6 +191,7 @@ A higher `--max-usd` in the entry counts only for jobs that such a connection be
 went on from the page, the API, a queue or a pipeline. For any other, more than it may cost now takes `ccx resume ID --max-usd N` in
 your terminal. Until then a connection whose entry says more goes on with it only under a lower cap that somebody named for the job;
 where the cap is the default, it does not start.
+A part of a split piece of a list goes on under what it may cost by then, or the cap of the entry (without one: the usual cap) when that is lower.
 `left_running` (Linux, macOS) names programs that the AI had started and that still ran when it was stopped, or when another AI went on after a limit (that also on Windows); ccx does not end them.
 `before_it` names files the earlier parts left changed that this part's review did not see, because something was
 committed or edited in the folder in between. A pass of that review then reads `pass (only what this run changed: …)` and

@@ -8,19 +8,19 @@
 解到一半的目录。在盘符下选一个**新建、空白、路径短**的目录，重新解压原包。ZIP 里的顶层文件夹名也占长度。
 不用改系统设置。
 
-在解压后能看到 `ccx.py` 的那一层打开 PowerShell。下面只读检查入口、程序包和
-[#1444](https://github.com/SUPERD6/relayline/issues/1444) 中没能解出的深层文件。
+在解压后能看到 `ccx.py` 的那一层打开 PowerShell。下面只读检查入口、程序包和路径最长的那个文件
+（[#1444](https://github.com/SUPERD6/relayline/issues/1444) 就是路径太长没能解出来）。
 
 ```powershell
 $files = @(
     'ccx.py'
     'ccx/__init__.py'
-    'scripts/eval/round2_bc/cronlite/tasks/r2b-cronlite-4/hidden/tests/test_flapping_and_calendars.py'
+    'docs/research/data/round2-bc/selection-env/top-pypi-packages-30-days.min.json'
 )
 Get-Item -LiteralPath $files -ErrorAction Stop | Select-Object -ExpandProperty Name
 ```
 
-应该依次看到三个文件名，最后一个是 `test_flapping_and_calendars.py`。这只抽查当前版本的三个文件。
+应该依次看到三个文件名，最后一个是 `top-pypi-packages-30-days.min.json`。这只抽查当前版本的三个文件。
 如果报缺文件，先核对所处目录和 ZIP 版本。只要解压工具还在报错，即使三个文件都在，也要等到解压完整
 再运行安装向导。用 wheel 安装时不用做这项检查。
 
