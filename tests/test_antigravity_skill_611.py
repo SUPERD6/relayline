@@ -76,7 +76,7 @@ class TestSkill(Env):
         self.assertIn("judged right by an AI (antigravity)", said)
         for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"):
             del self.env[k]
-        self.assertIn(f"the folder {self.skills.parent}", self.run_ok("uninstall"))
+        self.assertIn(f"the folder {self.skills.parent}: ", self.run_ok("uninstall"))
         self.assertIn(f"`{sync.AGY_SKILL_ON}`, then `ccx doctor`", self.run_ok("uninstall", "--apply"))
         self.assertGone()
         self.assertFalse(self.skills.parent.exists())                       # both made for the link, and empty

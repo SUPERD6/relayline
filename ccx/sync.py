@@ -724,7 +724,7 @@ def sync_skills(p: Paths, plan: Plan) -> None:
 
 AGY_SKILL = "agent-delegate"
 AGY_SKILL_ON = "ccx skills antigravity on --apply"
-AGY_SKILL_AGAIN = f"ccx has no record that it made it so, remove it yourself, then `{AGY_SKILL_ON}`"
+AGY_SKILL_AGAIN = f"ccx has no record that it made it lead there, so remove it yourself, then `{AGY_SKILL_ON}`"
 
 
 def agy_skill_link() -> Path:
