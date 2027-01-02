@@ -162,6 +162,8 @@ def mark_typed(p, root, item_id: str, cmd: str) -> None:
     `ccx q add --check` (or is a part of a split of such an item)."""
     f = _typed_note(p, root, item_id, cmd)
     f.parent.mkdir(parents=True, exist_ok=True)
+    from . import ownwrites                                  # in here: this file is also started by itself
+    ownwrites.about(f, b"")
     f.write_text("", encoding="utf-8")
 
 
