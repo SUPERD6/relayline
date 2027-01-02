@@ -86,10 +86,13 @@ review was still to come and you say yes anew meanwhile. Accept those by name. W
 
 <a id="what-a-review-did-not-see"></a>
 **What a review did not see.** A piece of a list (`ccx q`) that works in a copy of its own and meets a usage limit in the middle goes on there in the same conversation; in a list you said
-yes to, so does one that needed an answer of yours or still has a rest to do. ccx commits such a piece only when it no longer goes on there by itself, so the review sees all of it, whoever wrote which part.
-The review begins later when ccx had committed in between all the same (a piece you stopped and sent on again, one that ended unfinished and went on with `ccx resume`, work of an earlier
+yes to, so does one that needed an answer of yours or still has a rest to do; in any list, so does one you stopped and sent on again (`ccx q run --retry`). ccx commits such a piece only once it does not
+go on there any more, so the size of all of it decides whether a review is due, and the review sees all of it, whoever wrote which part. Until then the work of a piece you stopped is in its copy, not committed.
+The count begins later when ccx had committed in between all the same (a piece that ended unfinished and went on with `ccx resume`, work of an earlier
 version of ccx) or when somebody changed or committed something in the copy meanwhile. A pass then reads `pass (only what this run changed: …)`. If no review saw the part before, the piece is not done,
-`ccx q accept --all-ready` leaves it, no other piece goes on from it, and `ccx q ls` names the run and the files (`nobody reviewed what run … changed before: …`). Look at that part, then accept the piece by name.
+also when what came after was too small for a review or its reviewer did not say that it saw everything. Only a part that was finished, checked and itself too small for a review is no reason to wait, nor is anything when reviews are switched off.
+`ccx q accept --all-ready` leaves a piece that waits, no other piece goes on from it, and `ccx q ls` names the run and the files (`nobody reviewed what run … changed before: …`). Look at that part, then accept the piece by name.
+`--all-ready` also leaves a piece that stands as done when nobody saw a part of it: an earlier version of ccx called it done, or you went on with it by hand (`ccx resume`) and what was added still waits for its review.
 What you committed there yourself counts as seen by you. In the project folder nothing of this changes the piece: only the words of the pass say it. A try that is begun anew there finds what the
 last one wrote, and its review does not say so.
 
