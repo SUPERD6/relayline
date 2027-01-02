@@ -38,6 +38,7 @@ from .coverage import _runner, parts_of
 from .printed import file_name
 from .runners import git_exe, real_objects
 from .testsran import _words, bare, one_failed
+from .timeouts import touched_by
 from .untracked import file_text, left_as_it_was, unquoted, untracked_changed
 from .workspace import full_tree
 
@@ -281,6 +282,16 @@ def changed(cmd: str, cwd: Path, snap: dict | None) -> dict[str, bool]:
 
 def _now(file: Path) -> str | None:
     return file_text(file) if file.is_file() else None
+
+
+def left_by(cmd: str, cwd: Path, snap: dict | None) -> list[str]:
+    """Of `changed` since an earlier run began: what that run changed, as far as its end was written down. Else all of it."""
+    try:
+        found = changed(cmd, cwd, snap)
+    except _FAILS:
+        return []
+    names = touched_by(snap) if found else None
+    return [_written(n) for n in found if names is None or n in names]
 
 
 def noted(cmd: str, cwd: Path, snap: dict | None, earlier: tuple[str, dict, list[str]] | None = None) -> dict:

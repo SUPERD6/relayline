@@ -50,7 +50,8 @@ With the old version it *does not pass* only when it does in such a copy with th
 for it. The receipt says `UNVERIFIED` and `needs_lead: not_tested: ...` with the file, and every other place what it says of
 [a check that misses the change](check-baseline.md#work-whose-check-misses-the-change). Look at that file. When the change to it is right,
 `ccx verify <run> --ok 1`. When the task names the file (other than by quoting the command), the receipt says so: the change may be what you asked for. When the work goes on in
-another run, it stays not verified until somebody says yes or the old script is back. It is no failure and is not
+another run, it stays not verified until somebody says yes or the old script is back, also when the run that changed it was stopped
+before its check, or had another one. It is no failure and is not
 done again. When the command *could not be run* there (it names the folder by its full path, or the copy lacks what it needs),
 a review that passed is enough: the reviewer is told which file was changed.
 

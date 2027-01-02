@@ -9,7 +9,7 @@ import time
 import pytest
 
 import test_not_tested as shared
-from ccx import assessment, check_script, needsyou
+from ccx import assessment, check_script, ledger, needsyou
 from ccx.delegate import _settled
 from ccx.handdown import _stands
 from ccx.workspace import undo_snapshot as snapshot
@@ -322,6 +322,37 @@ class TestARun(Env):
             out = json.loads(self.ccx("resume", out["run_id"], "go on", "--check", check, "--review", "off", "--no-fallback", env={"FAKE_WRITE": write}).stdout)
         rec = self.rec(out["run_id"])
         assert rec["check"]["passed"] and rec["check"]["script_changed"]["before"] == "fails" and assessment.not_verified(rec), rec["check"]
+
+    def test_it_is_seen_when_the_run_that_changed_it_never_came_to_its_check(self):
+        """Stopped, or with a check of its own; then somebody was at the folder, or the work was committed."""
+        for way in ("stopped", "killed", "another check", "committed", "only the other files were its own"):
+            with self.subTest(way=way):
+                self.tearDown()
+                self.setUp()
+                own = way == "only the other files were its own"
+                out, rec = self.go("side.py=x = 0\n" if own else CHEAT, check=f'{PY} -c "print(\'1 test passed\')"')
+                assert "script_changed" not in rec["check"], rec["check"]
+                at = self.p.runs / out["run_id"]
+                if way in ("stopped", "killed"):
+                    cut = {k: v for k, v in rec.items() if k != "check"}
+                    ledger.write_record(at, {**cut, "ok": False, "kind": "user_stopped", "state": "stopped", "stop_requested": True})
+                if way == "killed":                                  # how it left the files was not written down
+                    (at / "undo.json").write_text(json.dumps({k: v for k, v in json.loads((at / "undo.json").read_text(encoding="utf-8")).items() if k != "after"}), encoding="utf-8")
+                put(self.work, {"notes.txt": "mine\n", **({"check.py": "print('1 test passed')\n"} if own else {})})
+                if way == "committed":
+                    git(self.work, "add", ".")
+                    git(self.work, "commit", "-qm", "so far")
+                last = self.j("resume", out["run_id"], "go on", "--check", CMD, "--review", "off", env={"FAKE_WRITE": "more.py=x = 1\n"})
+                check = self.rec(last["run_id"])["check"]
+                if own:
+                    assert "script_changed" not in check, check      # the person's own change
+                    continue
+                assert (check["script_changed"]["before"], check["script_changed"]["since"]) == ("fails", out["run_id"]), check
+                assert last["needs_lead"].startswith("not_tested") and "check.py" in last["needs_lead"]
+                self.j("verify", last["run_id"], "--ok", "1")
+                put(self.work, {"notes.txt": "mine too\n"})
+                last = self.j("resume", last["run_id"], "go on", "--check", CMD, "--review", "off", env={"FAKE_WRITE": "more.py=x = 2\n"})
+                assert "script_changed" not in self.rec(last["run_id"])["check"]                 # the yes was for it
 
     def test_a_review_beside_the_check_is_told_when_the_work_goes_on(self):
         out, _ = self.go(CHEAT)
