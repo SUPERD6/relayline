@@ -71,7 +71,7 @@ def _script(tok: str) -> bool:
     return ("/" in tok or "." in base) and bool(_NAMED.search(base) or is_test_file(tok))
 
 
-def _words(toks: list[str]) -> list[str]:
+def words_of(toks: list[str]) -> list[str]:
     """Without the options, and without what belongs to one of them."""
     return [t for before, t in zip(["", *toks], toks) if not t.startswith("-") and before not in _VALUE_NEXT]
 
@@ -117,7 +117,7 @@ def _runs_tests(toks: list[str]) -> bool:
         return named(" ".join(toks[at + 1:]))
     if _script(toks[0]) or (then := _started(toks)) and _runs_tests(then):
         return True
-    words = _words(toks)
+    words = words_of(toks)
     if any(w in _GETS and (_name(words[i]) in _GETTERS or words[i - 1:i] == ["workspace"]) for i, w in enumerate(words[1:])):
         # `npm install jest`, `yarn workspace web add jest`, not `cargo test add`
         return False
@@ -126,10 +126,10 @@ def _runs_tests(toks: list[str]) -> bool:
         if name in _RUNNERS or name == "node" and "--test" in rest:
             return True
         if name in _TARGETS and any(_WORD.fullmatch(w) or w == "check" and name in _CHECK_IS_TEST
-                                    or name in ("gradle", "gradlew") and (w.endswith(":check") or _TASK.fullmatch(w)) for w in _words(rest)):
+                                    or name in ("gradle", "gradlew") and (w.endswith(":check") or _TASK.fullmatch(w)) for w in words_of(rest)):
             return True
         if name in _TOLD:
-            told = [w for w in _words(rest) if not w.startswith("+") and w not in _BETWEEN and not (name == "zig" and w == "build")]
+            told = [w for w in words_of(rest) if not w.startswith("+") and w not in _BETWEEN and not (name == "zig" and w == "build")]
             if any(_WORD.fullmatch(w) for w in (told if _SPACES & set(told[:1]) else told[:1])) or name in ("npm", "pnpm") and told[:1] == ["t"]:
                 return True
         if name in _SCRIPTS or re.fullmatch(r"python\d[\d.]*", name):

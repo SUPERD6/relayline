@@ -37,7 +37,7 @@ from .check_baseline import pinned, show_file
 from .coverage import _runner, parts_of
 from .printed import file_name
 from .runners import git_exe, real_objects
-from .testsran import _words, bare, one_failed
+from .testsran import bare, one_failed, words_of
 from .timeouts import touched_by
 from .untracked import file_text, left_as_it_was, unquoted, untracked_changed
 from .workspace import full_tree
@@ -129,7 +129,7 @@ def _asked(cmd: str, top: Path, cwd: Path) -> tuple[dict[str, None], dict[str, l
         files = _RECIPES.get(program, ())
         if files == _MAKE and (own := next((b for a, b in zip(started, started[1:]) if a in ("-f", "--file")), None)):
             files = (own,)
-        recipes |= {x: [*recipes.get(x, []), _words(started[1:])] for n in files if (x := _joined(at, n))}
+        recipes |= {x: [*recipes.get(x, []), words_of(started[1:])] for n in files if (x := _joined(at, n))}
         if raw[-1].endswith(")") and outside and not _HERE.match(raw[-1]):
             base = outside.pop()
     return named, recipes, pytest

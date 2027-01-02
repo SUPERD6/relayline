@@ -1602,6 +1602,11 @@ def _scripts_before(p: Paths, record: dict, prev: dict | None, cmd: str, cwd: Pa
     return check_script.from_the_yes(snap, yes), _script_in_doubt(p, prev, cmd, cwd, yes)
 
 
+def _its_script_too(req: Request, p: Paths, record: dict, prev: dict | None, cwd: Path) -> bool:
+    """A piece of the queue that changed what its check runs: that one is to run with the old script, too."""
+    return str(req.label or "").startswith("q:") and bool(check_script.noted(req.check, cwd, *_scripts_before(p, record, prev, req.check, cwd)))
+
+
 def _is_work(run: dict) -> bool:
     """Not a question about the work or a message: a yes to its answer is none to the work, and it looked at no check script."""
     return run.get("mode") != "read" and not wholejob.is_side(run)
@@ -3776,7 +3781,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["attempts"][-1]["error"] = record["model_refusal"] = oc.error
                 _write_record(run_dir, record)
         if req.check and not (cheap_dispatch or walking or checks.reach or checks.sensitivity != "off" or req.namecheck == "fail"
-                              or check_script.noted(req.check, cwd, *_scripts_before(p, record, prev, req.check, cwd))):
+                              or oc.ok and _its_script_too(req, p, record, prev, cwd)):
             _keep_end(req, p, record, oc, status, cwd, run_dir, main_watch, want_review)          # the check alone would be left to do
         if (req.check and (oc.ok and status in ("done", "partial") or
                           cheap_dispatch and status in ("blocked", "failed"))

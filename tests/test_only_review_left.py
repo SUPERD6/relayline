@@ -132,6 +132,14 @@ class TestTheReview(OnlyReviewLeft):
     def test_the_receipt_says_what_nobody_looked_at_again(self):
         self.says_what_nobody_looked_at(self.cut_in_the_review)
 
+    def test_a_check_that_the_piece_changed_stays_told(self):
+        self.steps("codex", {"files": {"one.py": ONE, "two.py": "x = 1\n", "chk.py": CHECK.replace("'def two' in", "'x = 1' in")}})
+        self.piece()
+        self.cut_in_the_review()
+        self.resume()
+        self.assertEqual((self.it()["status"], self.wrote()), ("done", 1))
+        self.assertIn("chk.py", wq.not_tested(self.p, wq.judged(self.p, wq.load(self.repo))["items"][self.id]))
+
     def test_closed_by_another_command_first_and_under_a_yes(self):
         self.steps("codex", WRITES, WRITES)
         self.piece()
