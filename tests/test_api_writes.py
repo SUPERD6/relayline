@@ -397,6 +397,61 @@ class TestGoOn(Writes):
         self.assertIn("claude is to take no part", rec["not_started"]["why"])
         self.assertFalse([c for c in self.calls() if c["prompt"] and not c.get("base_url")])
 
+    def spend_deepseek_budget(self):
+        ledger.append_event(self.p, {"run_id": "other", "ts": time.time(), "to": "deepseek", "ok": True,
+                                     "ae_by_agent": {"deepseek": 5.0}})
+
+    def after_deepseek(self, **wish):
+        self.told_first(**wish)
+        args = ("--to", "deepseek", "--model", "deepseek-flash", "--effort", "max", "--mode", "write",
+                "--review", "off", "--force")
+        out = self.terminal("run", "--after", self.rounds()[-1], *args, "add x", DEEPSEEK_API_KEY="sk-test")
+        self.assertEqual(out["agent"], "deepseek")
+        self.spend_deepseek_budget()
+        return ("run", "--after", out["run_id"], *args)
+
+    def test_after_keeps_the_proposal_when_nobody_can_start(self):
+        from ccx import proposals
+        args = self.after_deepseek(not_these=["claude"])
+        self.terminal("config", "set", "policy.picked", "balanced")
+        size = ("--minutes", "60", "--files", "4")
+        prop = self.terminal("propose", *size, "--to", "codex", "--lead", "claude:opus:high", "--lead-ctx", "0",
+                             "rework the parser")["proposal"]
+        self.assertTrue(proposals.preauthorized(self.p, prop))
+        out = self.terminal(*args, "--proposal", prop, *size, "rework the parser", code=3, DEEPSEEK_API_KEY="sk-test")
+        self.assertIn("budget is used up", out["error"])
+        self.assertIn("claude is to take no part", out["error"])
+        self.assertFalse(proposals.claimed(self.p, prop))
+        self.assertFalse(proposals.answered(self.p, prop))
+
+    def test_after_stays_in_the_foreground_when_nobody_can_start(self):
+        args = self.after_deepseek(not_these=["claude"])
+        before = self.runs()
+        out = self.terminal(*args, "--bg", "--wait", "30", "add y", code=3, DEEPSEEK_API_KEY="sk-test")
+        self.assertIn("budget is used up", out["error"])
+        self.assertIn("claude is to take no part", out["error"])
+        self.assertEqual(self.runs(), before)
+
+    def test_after_can_still_start_on_claude_when_nobody_was_excluded(self):
+        args = self.after_deepseek()
+        out = self.terminal(*args, "--bg", "--wait", "30", "add y", DEEPSEEK_API_KEY="sk-test")
+        self.assertEqual(out["agent"], "claude")
+
+    def test_not_installed_also_says_who_was_left_out(self):
+        from ccx import delegate
+        from ccx.config import load_config
+        from ccx.plan import _rung_spec
+
+        self.spend_deepseek_budget()
+        req = delegate.Request(to="deepseek", brief="add x", cwd=self.work, job_limits={"not_these": ["claude"]})
+        plan = [_rung_spec(r) for r in ("deepseek:deepseek-flash:max", "claude:sonnet:high", "gemini:pro:high")]
+        with (mock.patch.dict(os.environ, DEEPSEEK_API_KEY="sk-test", CCX_GEMINI_BIN="none"),
+              mock.patch.object(delegate, "_plan", return_value=plan),
+              self.assertRaises(delegate.NotInstalled) as seen):
+            delegate.first_plan(req, self.p, load_config(self.p), 2)
+        self.assertIn("gemini:pro:high", str(seen.exception))
+        self.assertIn("claude is to take no part", str(seen.exception))
+
     def test_the_reviewer_of_the_job_reviews_what_goes_on_elsewhere(self):
         self.told_first(reviewer={"agent": "claude", "model": "opus", "effort": "high"})
         for go_on in (lambda: self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it"),

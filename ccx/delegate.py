@@ -1026,6 +1026,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget "
                            f"or quota, or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
                            f"{not_installed(cfg, gone[0]['agent'])}"
+                           + "".join(f"; {why}" for why in left_out)
                            + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
     if req.mode == "read":        # one whose read-only limit does not hold is no later rung either
         unsafe = {ag: line for ag in {x["agent"] for x in plan} if (line := agents.unsafe_to_read(p, cfg, ag))}
