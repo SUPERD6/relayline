@@ -88,6 +88,8 @@ To use the latest code that has not been released yet: `pipx install git+https:/
 
 The `ccx run` example is read-only. Run it from a project folder containing `README.md` (a git repository for the README's `--check` version).
 
+<a id="first-edit-in-a-new-project"></a>
+
 **First edit in a new project.** Before the first job that can change files, `ccx run` asks for your permission
 and remembers your approval for this project. In your own terminal it asks `[y/N]` even with `--bg`, or uses Windows Hello
 if enabled. If an AI or background script cannot get your confirmation, the job does not start. Check the
@@ -106,7 +108,7 @@ with another folder stops and shows the one in use; add `--force` to switch (the
 are). The same goes for a `--snapshot` / `--external-sync` that would replace a different `layout.toml`.
 
 `ccx uninstall` only previews what would be removed. `ccx uninstall --apply` removes the listed integrations,
-such as hooks and managed blocks. Your hub data and the program stay in place. See the [FAQ](faq.md) for removal steps.
+such as hooks and managed blocks. Your records stay: [step by step](#take-it-out-again).
 
 No pipx? A virtual environment of its own does the same:
 
@@ -294,6 +296,34 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
   takes out the copies it wrote earlier (`ccx:` hooks in `settings.json`, links in the tools' `skills/` folders);
   Codex's hook block stays. `ccx doctor` warns if a hook is still there twice.
 
+<a id="give-work-out-from-antigravity"></a>
+
+**Give work out from Antigravity** (experimental, only when you ask for it): with this on, "let Claude do it", said in
+Antigravity, goes out through ccx, as it does in Claude Code and Codex.
+
+```bash
+ccx skills antigravity on             # shows what it would do
+ccx skills antigravity on --apply     # links the agent-delegate skill into ~/.gemini/config/skills, where the app, agy and the IDE look
+```
+
+Then open a new conversation in Antigravity. In `agy`, `/skills` lists `agent-delegate` (`/skills reload` reads it in a conversation
+that is open). On Windows it takes
+`agy` 1.6.2 or later: before that it did not follow the kind of link ccx makes there ([its changelog](https://antigravity.google/changelog)).
+
+- **Whether you are asked** before Antigravity runs a command, and before it runs one outside its sandbox (ccx has to: in there it
+  cannot write its records or reach the other agent), depends on the permission mode you chose in Antigravity: some let it
+  through without a question. To see each job before it goes out, choose one that asks, and allow it this once, not always.
+- What ccx asks you yourself, such as the [first time AIs may change a project](#first-edit-in-a-new-project) or a higher limit for a
+  job that is under way, you still type in a terminal of your own; the whole list: [what only you decide](threat-model.md#what-only-you-decide).
+- The skill's description takes about 100 tokens of every turn in Antigravity.
+- Off again: `ccx skills antigravity off --apply`; `ccx uninstall --apply` takes the link out too. A folder or link of that name that
+  ccx did not make, or has no record of, is named and left.
+- After ccx moved or was updated by a new install, run `ccx sync --apply` once, with the ccx of your terminal: the link then leads to
+  that copy. `ccx doctor` says when it leads nowhere.
+
+Tried with the real `agy` 1.6.7 on Linux, a stand-in for its model and a stand-in for Claude; not on Windows, nor in the desktop app
+or the IDE. Where skills go: [Antigravity's own page](https://antigravity.google/docs/skills), read 2027-01-01.
+
 **From a clone** (to develop, or to let `git pull` upgrade the skills linked into your hub):
 
 ```powershell
@@ -329,6 +359,41 @@ ccx init --hub <path> --snapshot AGENTS.md --external-sync "<your sync command>"
 
 ccx then never edits the tools' instruction files, and leaves skills and MCP to your script. On a machine that
 already has another hub, or a `layout.toml` with other values, it stops and says so; add `--force` to replace them.
+
+### Take it out again
+
+1. Let jobs and lists finish, or stop them, and close `ccx ui` and your open conversations with the AI tools. `ccx uninstall` shows what would go; nothing changes yet.
+2. `ccx uninstall --apply` takes out what ccx put into your AI tools: hooks, marked blocks, skill links, MCP servers. Before ccx
+   changes one of their settings files it makes a copy beside it. A copy is removed too when all it holds is in the file still or
+   was written by ccx (the shared memory as it was then too), and so are a file ccx made that is empty then and its own folders with nothing in them. Where you wrote
+   something inside ccx's own part, a copy with it stays and the list names it. What you added by hand to ccx's own entry
+   (`ccx mcp add`) in a file ccx keeps no copies of, such as `~/.claude.json`, or changed there, goes with the entry; the preview says so.
+3. It ends with a list of what is still there, each with where it is and how to remove it. These stay, because they are yours:
+
+   | What | Where | Why it stays |
+   |---|---|---|
+   | The hub: the record of every job, what `ccx undo` needs, the shared memory, and the small files ccx keeps for itself beside them | `~/.ccx-hub`, unless you chose another | It cannot be made again |
+   | Conversations of jobs Claude Code did, which ccx moved out of its list (`ccx archive`) | `~/.claude/ccx-archive` | They are yours. `ccx archive --restore` needs the hub and the program; the list says how to move one back by hand. Those of Codex jobs are in the archive of Codex itself |
+   | The file that says where the hub is | `~/.ccx/config.toml` | Without it another hub is not found again |
+   | A copy of a settings file that may hold something the file does not hold now, or that an older ccx made | beside them, `.ccx-backup-` and the date in the name | You may want something back from them |
+   | If you use the DeepSeek app: its file as it was before ccx last changed it, and changes ccx could not write there | `~/.dsh/storages`, `.ccx-` in the name | You may want the first back; the second does nothing without ccx |
+   | `.ccx` folders, working copies and `ccx/...` branches, where you used them | in and beside your projects | There may be work in them |
+
+4. None of your records wanted? The list has one command that deletes the hub and the file that names it, made for the places on
+   your machine: copy it from there (`ccx uninstall` shows the list again). It looks like this, here for someone called `you`:
+
+   ```bash
+   [ -d /home/you/.ccx-hub ] && rm -rf -- /home/you/.ccx-hub && rm -f -- /home/you/.ccx/config.toml
+   ```
+
+   ```powershell
+   if (Test-Path "C:\Users\you\.ccx-hub") { cmd /c rmdir /s /q "C:\Users\you\.ccx-hub"; if (-not (Test-Path "C:\Users\you\.ccx-hub")) { del "C:\Users\you\.ccx\config.toml" } }
+   ```
+
+   This also deletes the shared memory, ccx's settings and its list of MCP servers, and none of it can be brought back. Where the
+   hub also holds skills of your own or other things, is a link, or cannot be looked at, the list gives no such command and says
+   what to look at. It gives none either for a name with unusual characters.
+5. The program last: `pipx uninstall relayline`, or as the list says for the way you installed it.
 
 ## Commands
 
@@ -492,6 +557,7 @@ ccx peek codex|claude|deepseek        # shared work context: what another tool's
 ccx run --context auto|on|off ...     # attach the lead's recent work to a delegated task (auto: write tasks only)
 ccx config set board.github owner/repo   # optional: mirror the board to a PRIVATE repo of yours (ccx board --sync)
 ccx skills find pdf table             # search the shared skill library before writing a new skill
+ccx skills antigravity on|off [--apply]    # experimental: the agent-delegate skill for Antigravity (see above)
 ccx skills install [--replace] [--apply]   # link this repo's skills into the hub (dry run first), so `git pull` upgrades them
 ccx improve add <skill> "concrete problem" --fix "what to change"   # not recommended: file a GitHub issue instead
 ccx mem add "one sentence" --by claude    # shared memory

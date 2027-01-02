@@ -136,10 +136,32 @@ def test_two_projects_do_not_touch_each_other(home):
 
 def test_uninstall_takes_the_connections_out_too(home):
     home.ccx("mcp", "add", "--apply")
-    assert home.ccx("uninstall").count("remove the MCP server") == 3 and len(home.codex()) == 2
+    out = home.ccx("uninstall")
+    assert out.count("remove the MCP server") == 3 and len(home.codex()) == 2 and "goes with it" not in out
     home.ccx("uninstall", "--apply")
     assert list(home.codex()) == ["mine"] and not any(mc.ours(home.p, a) for a in mc.clients())
     assert "nothing to remove" in home.ccx("uninstall")
+
+
+@pytest.mark.parametrize("edit", ("none", "--wait-limit 300", "--max-usd 7", "--check tests=pytest -q", "the program my-python", "something --jobs"))
+def test_uninstall_names_what_was_changed_by_hand(home, edit):
+    """In the file of Claude Code, which ccx makes no copies of."""
+    home.ccx("mcp", "add", "--only", "claude", "--apply")
+    f = home.tmp / "claude" / ".claude.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    entry = next(iter(data["projects"].values()))["mcpServers"]["ccx"]
+    option, _, value = edit.partition(" ")
+    if option in entry["args"]:
+        entry["args"][entry["args"].index(option) + 1] = value
+    elif option == "something":
+        entry["args"][entry["args"].index(value) + 1] = "write"
+    elif option == "the":
+        entry["command"] = "my-python"
+    elif value:
+        entry["args"] += [option, value]
+    f.write_text(json.dumps(data), encoding="utf-8")
+    out = home.ccx("uninstall")
+    assert ("goes with it" in out) is (edit != "none") and (edit == "none" or f"goes with it: {edit if option != 'something' else 'something in it that is not as ccx noted it, unless an older ccx wrote it'}\n" in out), out
 
 
 def test_status_tells_a_broken_connection(home):
@@ -188,7 +210,7 @@ def test_one_that_does_not_let_go_does_not_stop_the_rest(home, command):
     (home.tmp / "bin" / "fail").write_text("claude remove")
     out = home.ccx(*command, "--apply", code=1)
     assert "is still in" in out and out.count("remove the MCP server") == 2 and "Traceback" not in out
-    assert ("ccx:begin" in note.read_text(encoding="utf-8")) == (command != ("uninstall",))
+    assert (note.exists() and "ccx:begin" in note.read_text(encoding="utf-8")) == (command != ("uninstall",))
     assert [a for a in mc.clients() if mc.ours(home.p, a)] == ["claude"]
     home.ccx(*command, "--apply")
     assert not mc.ours(home.p, "claude")

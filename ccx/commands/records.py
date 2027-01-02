@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, undoboth, whochanged,
+from .. import (checkerrors, daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, undoboth, whochanged,
                 wholejob)
 from ..config import LimitWrong, daily_cap, load_config, paid_total, paths, usual_cap
 from ..settings import SETTINGS, set_setting
@@ -218,10 +218,13 @@ def _more(res: dict, rec: dict) -> dict:
     rec = wholejob.whole(paths(), rec)
     if full := (rec.get("review") or {}).get("issues_full"):
         res["review"] = {**(res.get("review") or {}), "issues": full}
+    from ..testsran import hides_a_failure
     check = rec.get("check") or {}
-    if check.get("tail") and check.get("passed") is not True:
-        from ..transcript import check_tail
-        res["check"] = {**(res.get("check") or {}), "tail": check_tail(check)}
+    if check.get("tail") and (check.get("passed") is not True or hides_a_failure(check)):
+        from ..transcript import check_tail, masked
+        tail = check_tail(check)
+        errors = masked(checkerrors.front(check, tail))
+        res["check"] = {**(res.get("check") or {}), **({"errors": errors} if errors else {}), "tail": tail}
     return res
 
 

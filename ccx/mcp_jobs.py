@@ -21,7 +21,7 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 
-from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, remotemain, runners
+from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, outside, owed, putoff, remotemain, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .wholejob import mode_of_job, whole
@@ -29,6 +29,7 @@ from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
 from .metering import own_usd
+from . import checkerrors
 from .printed import folder as typed_folder
 from .stop import NOT_RUNNING
 from .takeover_run import last_move, went_through
@@ -1422,7 +1423,7 @@ class Jobs:
         if state := {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                      "check_baseline_failed": "check failed",
                      "review_issues": "review found problems", "review_failed": "review found problems",
-                     "gone": "failed", "main_moved": "blocked"}.get(rec.get("kind")):
+                     "gone": "failed", "main_moved": "blocked", "changed_outside": "blocked"}.get(rec.get("kind")):
             return state
         if rec.get("max_usd"):
             return "stopped"
@@ -1476,8 +1477,8 @@ class Jobs:
             "problem": _cut(rec.get("error"), 700 if state == "blocked" else 200) if not res["ok"] and not (rec.get("git_held") and rec["kind"] == "env") else None,
             "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "files_from": source,
             "diff": res.get("diffstat"),
-            "main_branch": None if state == "blocked" and rec.get("kind") == remotemain.MOVED else             # `problem` says it
-                _cut(remotemain.said(rec), 700) if remotemain.from_here(rec) else res.get("remote_main") or res.get("remote_main_not_checked"),
+            "main_branch": None if state == "blocked" and rec.get("kind") in (remotemain.MOVED, outside.CHANGED) else             # `problem` says it
+                _cut(remotemain.stopped(rec), 700) or "; ".join(res[k] for k in ("remote_main", "remote_main_not_checked", "local_main", "outside_not_checked") if res.get(k)) or None,
             "own_copy": self._apart(rec),
             "check": "unconfirmed" if check.get("status") == "unconfirmed" else
                      {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
@@ -1580,7 +1581,8 @@ class Jobs:
             text = f"command: {check.get('cmd')}\nexit: {check.get('exit')}\npassed: {check.get('passed')}\n" if check else ""
             text += f"unconfirmed: {why}\n" if (why := not_seen_to_run(check)) else ""
             text += "tested the change: %s, %s\n" % reached if (reached := check_reach.of(check)) else ""
-            text += check.get("tail") or ""
+            what, said = checkerrors.said({**check, "retry_tail": None}, PART)
+            text += f"{what}:\n{said}" if what == checkerrors.LABEL else said
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""

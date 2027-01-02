@@ -507,8 +507,7 @@ def _waits(rd: Reader, root: Path, es: list[dict], cfg: dict) -> list[dict]:
 
 def _reply_address(parent: dict) -> str:
     """Whom a reply to `parent` goes to: its writer, or everyone when the person wrote it (as `ccx reply`)."""
-    frm = str(parent.get("from") or "")
-    return frm if board.vendor_of(frm) != "user" else "all"
+    return board.answers_go_to(str(parent.get("from") or ""))
 
 
 def month_start(now: float) -> float:

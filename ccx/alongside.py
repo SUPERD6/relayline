@@ -17,7 +17,7 @@ import os
 import re
 from pathlib import Path
 
-from . import autonomy, beside, changed, check_reach, diskroom, firstchange, folderhold, gitconfig, holds, nested, remotemain, repofiles, review_seen, snapshots, timeouts, worktree_files
+from . import autonomy, beside, changed, check_reach, diskroom, firstchange, folderhold, gitconfig, holds, nested, outside, remotemain, repofiles, review_seen, snapshots, timeouts, worktree_files
 from .assessment import not_seen_to_run
 from .config import Paths
 from .gitpaths import worktree_repo
@@ -154,6 +154,16 @@ class _Watch:
     def settle(self, run_id: str, record: dict) -> bool:
         own: dict = {}
         stop = [x.settle(run_id, r) for x, r in zip(self.both, (record, own))]
+        self._add(own, record)
+        return any(stop)
+
+    def unseen(self, record: dict) -> None:
+        own: dict = {}
+        for x, r in zip(self.both, (record, own)):
+            x.unseen(r)
+        self._add(own, record)
+
+    def _add(self, own: dict, record: dict) -> None:
         if there := own.get("remote_main"):
             was = record.setdefault("remote_main", {"moved": []})
             was["moved"] = [*was["moved"], *({**x, "branch": f"{x['branch']} of {self.at}"} for x in there["moved"])]
@@ -161,7 +171,6 @@ class _Watch:
                 was["not_checked"] = [*(was.get("not_checked") or []), *(f"{x} of {self.at}" for x in unknown)]
             if there.get("not_kept"):
                 was["not_kept"] = True
-        return any(stop)
 
 
 def _changes(p: Paths, snap: dict | None, run: str | None = None) -> bool:
@@ -252,7 +261,8 @@ class Second:
 
     def watch(self, cwd: Path, cfg: dict):
         first = remotemain.begin(cwd, cfg)
-        return _Watch(first, remotemain.Watch(self.at, cfg), self.at) if self.at else first
+        both = _Watch(first, remotemain.Watch(self.at, cfg), self.at) if self.at else first
+        return outside.Both(both, outside.Watch(self.p, [x for x in (cwd, self.at) if x], cfg))
 
     def let_in(self, cli: str, perm: list[str], kw: dict, record: dict) -> None:
         """Claude Code: this folder counts as inside, whether its file tools are kept to the folder or not (ccx/stayin.py)."""

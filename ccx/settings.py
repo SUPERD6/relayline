@@ -11,7 +11,7 @@ import tomllib
 from functools import partial
 from pathlib import Path
 
-from . import modules, overflow
+from . import modules, overflow, ownwrites
 from .agents import NAMES, acp
 from .config import (WORKTREE_BASES, WRITE_REACHES, LimitWrong, Paths, check_names, day_usd, keep_hub_words, load_config,
                      modules_agreed, modules_on, read_modules, worktree_fetch_timeout, worktree_location)
@@ -345,7 +345,7 @@ SETTINGS = {
     "defaults.focused_retry": (_bool, "true | false: when ccx's --check fails after the sub-agent said done, the next "
                                       "attempt on the same agent continues its session with the failing command and "
                                       "~2000 characters of its output, told to fix only that (default false: the "
-                                      "escalation note with 400 characters, as before)"),
+                                      "escalation note with the last 400 characters). Both show the lines that look like errors first"),
     "escalate.on_self_checked": Setting(str, "review | rung | off: when ccx's check passed only on tests the sub-agent "
                                              "wrote or changed in the run (kind ok_self_checked, always labelled): "
                                              "review = always reviewed against the task text (default); rung = one "
@@ -433,7 +433,8 @@ SETTINGS = {
                          "printed output of the project into packs (default false; nothing is deleted, docs/tidy.md)"),
     "output.lead": Setting(str, "line | full: what `ccx run` / `resume` / `show --wait` hand the lead when the check "
                                 "passed, the review passed or none ran, and nothing needs a look: one JSON line (default) "
-                                "or the whole result as before (`ccx show <id>` always gives the whole one)",
+                                "or the whole result as before (`ccx show <id>` always gives the whole one); full also gives every "
+                                "field of `ccx route` and `ccx batch`",
                            choices=("line", "full")),
     "lead.model_by_task": (_bool, "true | false: when ccx starts or recommends a NEW lead conversation (ccx fresh, "
                                   "ccx handoff, route/propose `new_lead`), pick its model from the task's difficulty: "
@@ -501,6 +502,7 @@ def _toml_key(k: str) -> str:
 
 def _write_settings(path: Path, text: str) -> None:
     """Readers in other processes must see either the old settings or the complete new file."""
+    ownwrites.about(path, text.encode())
     path = path.resolve()  # Replace the target, keeping a settings symlink intact.
     path.parent.mkdir(parents=True, exist_ok=True)
     try:

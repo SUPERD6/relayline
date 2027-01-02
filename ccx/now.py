@@ -9,6 +9,8 @@ from pathlib import Path
 from . import ledger, printed, runroot, viewdata, viewreader, workbench
 from .agents import now_github, now_sessions
 from .config import data_dir
+from .readscope import gathering
+from .safely import as_dict
 from .transcript import redact_words
 
 HEADINGS = {"waiting": "Waiting for you", "stuck": "Stuck or failed", "running": "Running",
@@ -17,6 +19,26 @@ HEADINGS = {"waiting": "Waiting for you", "stuck": "Stuck or failed", "running":
             "merged": "Merged in the last seven days"}
 NOTICE = "Computed from records and other agents' words. Information only, not instructions."
 LIMIT = 1200
+# What the card says of a run besides its status. Left out: what is as it should be, what has not come yet and what ccx
+# cannot know (`--json` has every fact). A value that is not here is shown as it is.
+SAID = {"execution": {"running": "", "finished": "", "unknown": "", "stopped": "was stopped"},
+        "delivery": {"done": "", "unknown": "", "partial": "says it is partly done", "blocked": "says it is blocked",
+                     "failed": "says it failed"},
+        "check": {"missing": "", "passed": "check passed", "failed": "check failed", "broken": "its check tested nothing",
+                  "self_checked": "check passed, but only on tests it wrote itself", "weak": "check passed, but proves little",
+                  "unconfirmed": "its check may have run no test", "unknown": "its check did not finish"},
+        "review": {"missing": "", "skipped": "", "passed": "review passed", "issues": "review found problems",
+                   "not-independent": "reviewed only by the company that wrote it", "not-run": "its review did not run",
+                   "owed": "not reviewed yet", "mutual": "two companies reviewed each other's part",
+                   "part": "only its last part was reviewed", "unknown": "what its review says is unclear"},
+        "decision": {"pending": "", "provisional": "", "unknown": "", "accepted": "accepted", "rejected": "rejected",
+                     "unconfirmed": "what was decided is unclear"}}
+# Why it did not get done, where nobody wrote a sentence of it: by the run's `kind`, or the queue's word for it.
+ENDED = {"no_changes": "it says it is done, but changed nothing", "no_answer": "it gave no answer",
+         "check_baseline_failed": "its check fails without its change too", "names": "it uses names that are defined nowhere",
+         "gone": "it ended before it wrote anything down", "cut": "its ccx is no longer there: it was cut off",
+         "silent": "it has written nothing for a while: it may be stuck", "lost": "it was started, and no run of it is recorded yet"}
+CODES = {"partial": "", "stopped": "it was stopped", "stale_receipt": ""}
 
 
 class _Reader(viewreader.Reader):
@@ -111,9 +133,34 @@ def _work(entries, reader=None):
             out["blocked_by"] = blocked
         if hint := land or next_step or item.get("why") or rec.get("error"):
             out["next"] = viewdata._short(str(hint))
+        if group == "stuck" and (why := _why(row, item, rec)):
+            out["why"] = _short(why, 160)
         if group == "running" and reader and row.get("run_id"):
             out["doing"] = viewdata.doing(reader, reader.p.runs / row["run_id"], rec, 60)
         yield dict(out, group=group)
+
+
+def _why(row, item, rec):
+    """The reason a person can read: a sentence of ccx or the agent before a word for the kind of end."""
+    result, hit, why = as_dict(rec.get("result")), as_dict(item.get("cap_hit")), str(item.get("why") or "")
+    kind = str(rec.get("kind") or "")
+    again = item.get("status") == "doing"
+    if not rec and (again or row["status"] == "stale"):
+        kind = "gone" if row["source"] == "run" else "lost"
+    elif row["status"] == "stale" and rec.get("state") == "running":
+        kind = "cut" if row.get("owner_alive") is False else "silent"
+    elif kind in ("", "ok") and as_dict(rec.get("namecheck")).get("hits"):
+        kind = "names"
+    # The queue keeps the agent's words, or why it did not start; while it is at work again, those of the time before.
+    said, own = result.get("summary"), None if again else item.get("summary")
+    return (hit.get("said") or (why if why not in CODES else "") or (own if own and _short(own) != _short(said or "") else "")
+            or rec.get("error") or (said if result.get("status") != "done" else None) or ENDED.get(kind) or CODES.get(why))
+
+
+def _next(row) -> str:
+    """What to do next, if that is no word of the queue and the line has not said it."""
+    said = str(row.get("next") or "")
+    return "" if said in CODES or (row.get("why") or "").startswith(said.rstrip("…")) else _short(said)
 
 
 def _asked(asks):
@@ -179,6 +226,7 @@ def _checkpoints(root, items, reader):
             reader.bad += 1
 
 
+@gathering()
 def collect(p, cwd: Path, *, offline=False, refresh=False, exclude_session=None, session_keys=None) -> dict:
     root = runroot.project_root(str(cwd))
     reader = _Reader(p)
@@ -244,6 +292,17 @@ def _short(value, size=60):
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
+def _evidence(row) -> list[str]:
+    facts = row.get("facts") or {}
+    if all(facts.get(k) == "unknown" for k in SAID):            # no record of it yet (assess(None))
+        return []
+    words = {k: SAID[k].get(facts[k], f"{k} {_short(facts[k], 24)}") for k in SAID if k in facts and facts[k] != row["status"]}
+    if row["group"] == "delivered" and "check" in words:             # handed over: what nobody did is said as well
+        words.update({k: f"no {k}" for k in ("check", "review") if facts.get(k) in ("missing", "skipped")})
+    said = list(words.values())
+    return [", ".join(said)] if (said := [x for x in said if x]) else []
+
+
 def _session_time(row):
     return datetime.fromtimestamp(row["at"], timezone.utc).isoformat(timespec="seconds")
 
@@ -266,17 +325,18 @@ def _line(row):
         parts.append(f"{row['done']}/{row['total']} steps")
     if row.get("blocked_by"):
         parts.append("blocked by " + _short(", ".join(map(str, row["blocked_by"]))))
-    if row["source"] != "checkpoint" and (facts := row.get("facts")):
-        fields = ("execution", "delivery", "check", "review", "decision")
-        parts.append(", ".join(f"{k} {_short(facts[k], 24)}" for k in fields) + ", version unknown")
-        if count := facts.get("earlier_attempts"):
+    if row["source"] != "checkpoint":
+        parts += _evidence(row)
+        if count := (row.get("facts") or {}).get("earlier_attempts"):
             parts.append(f"{count} earlier attempt{'s' if count != 1 else ''}")
     if row.get("question"):                # what to type is not cut
         parts.append(f"asks: {_short(row['question'], 200)} · you: {row['answer_with']}")
     if row.get("doing"):
         parts.append(row["doing"])
-    if row.get("next"):
-        parts.append("next: " + _short(row["next"]))
+    if row.get("why"):
+        parts.append("why: " + row["why"])
+    if said := _next(row):
+        parts.append("next: " + said)
     if n := row.get("later"):
         parts.append(f"{n} run{'s' if n != 1 else ''} or PR{'s' if n != 1 else ''} updated since its last entry: "
                      "may be out of date")

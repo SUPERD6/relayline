@@ -14,7 +14,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import ability, cli, ledger, ui
+from ccx import ability, cli, leadview, ledger, ui
 from ccx.commands import delegation
 from ccx.config import Paths, load_config
 
@@ -386,7 +386,7 @@ def test_real_verify_updates_cache_without_changing_ledger_format(tmp_path, p):
 
 
 def test_route_only_adds_ability_and_preferences_do_not_change_the_pick(p, capsys):
-    args = cli.parse(["route", "--b", "4", "--to", "codex", "Fix a parser"])
+    args = cli.parse(["route", "--full", "--b", "4", "--to", "codex", "Fix a parser"])
     before = delegation._route(args)
     ability.set_override(p, "codex.gpt-6-luna", "fix", "avoid")
     assert delegation.cmd_route(args) == 0
@@ -407,10 +407,52 @@ def test_real_route_exposes_the_summary(tmp_path, p):
                for r in out["ability"]["rows"])
 
 
+def test_route_prints_the_answer_and_full_every_field(tmp_path, p, monkeypatch):
+    add(p, "r", brief="Fix a parser")
+    ability.set_override(p, "claude.haiku", "fix", "avoid")
+    ask = ("--coupling", "one", "--clarity", "goal", "--risk", "low", "--novelty", "pattern", "--files", "2", "--lead", "claude:opus:high", "Fix a parser")
+    short, full = process(tmp_path, "route", *ask).stdout, process(tmp_path, "route", "--full", *ask).stdout
+    monkeypatch.setenv("CCX_LEAD_VIEW", "full")
+    assert json.loads(process(tmp_path, "route", *ask).stdout).keys() == json.loads(full).keys()
+    out, every = json.loads(short), json.loads(full)
+    assert len(short) * 3 < len(full) and "more" not in every
+    assert not [k for r in out["ability"]["rows"] for k, v in r.items() if v is None]
+    for k in ("rung", "ladder", "p", "expected_usd", "b", "rubric", "mode", "stale", "self_vs_delegate"):
+        assert out.get(k) == every.get(k), k
+    assert {r["model"] for r in out["ability"]["rows"]} == {"gpt-6-luna", "haiku"} < {r["model"] for r in every["ability"]["rows"]}
+    assert out["choice"] == {k: v for k, v in every["choice"].items() if v != {}} and out["self_vs_delegate"]["ctx_source"] == "none"
+
+
+@pytest.mark.parametrize("ranked, left", [
+    ({"candidates": ["a", "b"], "eligible": ["a", "b"], "tight": {}, "all_tight": False, "unknown": {"a": "?"}, "readiness": {"a": {}}, "why": "a: ?"},
+     {"candidates": ["a", "b"], "eligible": ["a", "b"], "tight": {}, "all_tight": False, "why": "a: ?"}),
+    ({"candidates": ["a", "b"], "eligible": ["b"], "tight": {}, "unready": {"a": "not logged in"}},
+     {"candidates": ["a", "b"], "eligible": ["b"], "unready": {"a": "not logged in"}}),
+    ({"candidates": ["a"], "eligible": ["a"], "tight": {"a": 0.9}, "all_tight": True}, {"candidates": ["a"], "eligible": ["a"], "tight": {"a": 0.9}, "all_tight": True})])
+def test_route_says_it_when_somebody_was_held_back(ranked, left):
+    assert leadview.route({"rung": "x", "quota_routing": ranked}).get("quota_routing") == left
+
+
+def test_route_keeps_what_is_wrong_and_what_little_is_known():
+    wrong = {"tier": "balanced", "error": "no such way", "may_be_wrong": True, "explicit": True}
+    assert leadview.route({"policy": {**wrong, "uncertain": False, "signals": {"files": 2}}})["policy"] == wrong
+    row = {"vendor": "a", "model": "m", "n": 0, "ok": 0, "ok_self_checked": 1, "success_rate": None, "insufficient_data": True}
+    out = leadview.route({"ability": {"rows": [row, {**row, "ok_self_checked": 0, "seed": [1]}], "unreadable": ["r1"]}, "expected_usd": None})
+    assert out["ability"] == {"rows": [{k: v for k, v in row.items() if v is not None}], "unreadable": ["r1"]} and out["expected_usd"] is None
+
+
+@pytest.mark.parametrize("said", [{"advice": "not allowed", "refused": "security.allowed_models"}, {"self_first": {"applied": True}},
+                                  {"routing_mode": "off", "advice": "do-it-yourself"}, {"ability": {"error": "broken"}}])
+def test_route_keeps_an_answer_that_is_no_pick(said):
+    nothing = {"task": "fix", "min_n": 5, "rows": [{"model": "m", "n": 0, "insufficient_data": True}]}
+    out = leadview.route({**said, "ability": {**nothing, **said.get("ability", {})}})
+    assert {k: v for k, v in out.items() if k != "more"} == said
+
+
 def test_corrupt_override_does_not_break_route_or_replace_the_pick(p, capsys):
     p.state.mkdir(parents=True)
     (p.state / "ability-overrides.toml").write_text("broken [", encoding="utf-8")
-    args = cli.parse(["route", "implement a parser"])
+    args = cli.parse(["route", "--full", "implement a parser"])
     before = delegation._route(args)
     delegation.cmd_route(args)
     after = json.loads(capsys.readouterr().out)

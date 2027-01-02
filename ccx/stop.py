@@ -30,7 +30,7 @@ from contextlib import contextmanager, suppress
 from contextvars import copy_context
 from pathlib import Path
 
-from . import happened, lead, ledger, nod, oslock, owed, recover, runners, snapshots
+from . import happened, lead, ledger, nod, oslock, owed, ownwrites, recover, runners, snapshots
 from .assessment import not_seen_to_run, review_of, review_word, task_program
 from .cliparts import left_of
 from .config import NO_HUB, Paths, no_hub
@@ -91,8 +91,13 @@ def lift(p: Paths, yes: bool) -> dict:
         print("Allow new dispatch in this hub? [y/N] ", end="", file=sys.stderr, flush=True)
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
             raise ValueError("Lift cancelled. Dispatch setting unchanged.")
-    dispatch_mark(p).unlink(missing_ok=True)
+    unmark(p)
     return {"dispatch_paused": False}
+
+
+def unmark(p: Paths) -> None:
+    ownwrites.about(dispatch_mark(p), None)
+    dispatch_mark(p).unlink(missing_ok=True)
 
 
 def queue_request(p: Paths, qid: str) -> Path:
@@ -524,7 +529,7 @@ def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
 
 def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str], dict]:
     """Index the hub by dispatch parent, including finished intermediates. Never follow a plain resume."""
-    queues, running, children = {}, set(), {}
+    queues, running, children, begun = {}, set(), {}, {}
     try:                         # the late review of a finished run (ccx/latereview.py): it is stopped, the run is not touched
         late = f"review:{root}" if root and owed.is_owed(ledger.read_record(p.runs / root / "run.json")) else None
     except (OSError, ValueError, RecursionError):
@@ -549,6 +554,8 @@ def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str]
                     raise ValueError("invalid run record")
                 parent = rec.get("parent_run")
                 if rec.get("review_round") and rec.get("resumed_from"):
+                    if isinstance(parent, str):         # also of whoever began it: a list that made up for the review of a run of an earlier one
+                        begun.setdefault(parent, []).append(rid)
                     parent = rec["resumed_from"]
                 label = rec.get("label")
                 if isinstance(label, str) and (label == late or root is None and label.startswith("review:")):
@@ -577,11 +584,12 @@ def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str]
     nested = {child for group in children.values() for child in group}
     selected = [root] if root else sorted((active | children.keys()) - nested)
     seen = set(selected)
-    for rid in selected:
-        for child in children.get(rid, ()):
-            if child not in seen:
-                seen.add(child)
-                selected.append(child)
+    for more in ({}, begun):                            # those last, so that what waits for a fix is stopped after it
+        for rid in selected:
+            for child in (*children.get(rid, ()), *more.get(rid, ())):
+                if child not in seen:
+                    seen.add(child)
+                    selected.append(child)
     if root is None:
         selected.extend(sorted(active - seen))  # a bad cycle must not hide a running agent
     elif root not in queues:

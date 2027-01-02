@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -12,6 +13,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from contextvars import copy_context
+from decimal import Decimal
 from pathlib import Path
 
 from .. import agents, cliparts, decisions, diskroom, firstchange, gitconfig, grants, handdown, handon, holds, jobcost, joblimits, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
@@ -62,7 +64,12 @@ def _cli_changes(rows: list[dict]) -> list[dict]:
 def _cmd_q(a) -> int:
     if a.q_cmd in ("budget", "done", "accept") and a.grant is not None:
         from ..grant_actions import run_action
-        return run_action(paths(), a)
+        code = run_action(p := paths(), a)
+        if code == 0 and a.q_cmd == "done" and not a.ok:       # as below; not before, the yes was given for the copy as it was
+            items = wq.load(root_of(a))["items"]
+            for i in a.id:
+                _commit_left(p, items.get(wq.norm_id(i, items)) or {})
+        return code
     root = root_of(a)
     if a.q_cmd == "add":
         if a.plan:
@@ -177,6 +184,8 @@ def _cmd_q(a) -> int:
             refuse_at_work(root, q["items"][i])      # before the first one is written down
         for i in ids:
             it = q["items"][i]
+            if not a.ok:
+                _commit_left(p, it)
             fields = settlement(root, it, bool(a.ok), loose)  # do the Git checks outside the locks
             why = _record_done(p, root, it, known.get(i), notes[i], fields)
             if why:
@@ -360,25 +369,97 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
-def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float, set] | None:
-    """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece
-    without its own cap may, the parts with one of their own); None: that cannot be read. An ended piece too: it can be put back to be done."""
+def _counted(it: dict) -> dict:
+    """What says how work on a piece counts for its list (ccx/piececost.py, `wq.may_cost`, `wq.before_typed`)."""
+    apart, doing = frozenset(it.get("apart") or ()), it.get("status") == "doing"
+    return {"begun": any(it.get(k) for k in ("run", "live", "latest_run", "cost_usd")),
+            # some of what work on it costs would not be added; a run that was accepted into the list is done, and nothing of it is
+            "left_out": wq.from_later(it) or it.get("status") != "done" and bool(it.get("adopted") or apart),
+            "whose": (bool(it.get("adopted")), it.get("added"), it.get("run"), it.get("live"), doing),
+            "apart": apart,                                             # the runs that are added already
+            "unknown": bool(it.get("cost_unknown")), "kept": float(doing and it.get("cap_now") or 0),
+            "shares": it.get("part") and (it.get("parent"), True), "typed": {(k, it[k]) for k in ("cap_line", "cap_of_line") if it.get(k)}}
+
+
+def _counts_less(had: dict, has: dict) -> bool:
+    """Of two answers of `_counted`: can work on the piece, or on those it shares a cap with, count for less than before?"""
+    return bool(has["left_out"] and not had["left_out"] or had["shares"] and has["shares"] != had["shares"]
+                or has["typed"] - had["typed"]
+                or had["begun"] and (has["whose"] != had["whose"] or has["apart"] - had["apart"]
+                                     or had["unknown"] and not has["unknown"] or has["kept"] < had["kept"]))
+
+
+def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float, set, dict] | None:
+    """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece without
+    its own cap may, the parts with one of their own, {piece: `_counted`}); None: that cannot be read. An ended piece too: it can be
+    put back to be done."""
     try:
         q, usual = q or wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
                 {i: ((wq.shared_cap(q, it, usual) or math.inf) if it.get("part") else
                      usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
                      math.inf if it.get("budget_usd") is None else float(it["budget_usd"]), float(it.get("cost_usd") or 0))
-                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if it.get("cap_own")})
+                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if it.get("cap_own")},
+                {i: _counted(it) for i, it in q["items"].items()})
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         return None
 
 
+SPENT, COUNTS = "已花 spent", "花费怎么算 how its cost counts"
+
+
+def _rises(was, now) -> dict[tuple[str, str], str]:
+    """Of two answers of `_money`: what lets more be spent than before, {(which amount, whose): how it changes}; {} for nothing. One
+    that cannot be read counts as more, each part by itself."""
+    if was is None or now is None:
+        return {("读不出最多能花多少 / ccx cannot read what may be spent then", ""): ""}
+
+    def change(had: float, has: float, more: str = "") -> str:
+        return " -> ".join("不限 no limit" if x == math.inf else f"${Decimal(f'{x:.15g}'):f}" for x in (had, has)) + more
+    out, cap_, own_, spent_ = {}, "上限 cap", "预算 budget", SPENT
+    if now[0] > was[0]:
+        out[cap_, "queue"] = change(was[0], now[0])
+    if was[0] < math.inf and now[1] < was[1]:
+        out[spent_, "queue"] = change(was[1], now[1])
+    for i, (cap, own, cost) in now[2].items():
+        had, new = was[2].get(i, (was[3], math.inf, 0)), "" if i in was[2] else " (新的 new)"
+        if cap > had[0]:
+            out[cap_, i] = change(had[0], cap, new)
+        if own > had[1]:
+            out[own_, i] = change(had[1], own, new)
+        if min(cap, own) < math.inf and cost < had[2]:
+            out[spent_, i] = change(had[2], cost)
+        if min(was[0], *had[:2]) < math.inf and _counts_less(was[5].get(i) or _counted({}), now[5][i]):
+            out[COUNTS, i] = ""
+    return out | {("单算上限 a cap of its own", i): "" for i in now[4] - was[4]}
+
+
+def _rises_said(rises: dict) -> str:
+    """`_rises` for the window, which has little room: pieces with the same change together, and q2 q3 q4 as q2-q4."""
+    same: dict[tuple, list[str]] = {}
+    for (amount, whose), how in rises.items():
+        same.setdefault((amount, how), []).append(whose)
+    out = []
+    for (amount, how), ids in same.items():
+        runs: list[list[int]] = []
+        plain = [i for i in ids if re.fullmatch("q[1-9][0-9]*", i)]                     # q007 is another piece than q7
+        for n in sorted(int(i[1:]) for i in plain):
+            if runs and runs[-1][1] == n - 1:
+                runs[-1][1] = n
+            else:
+                runs.append([n, n])
+        names = [i for i in ids if i not in plain] + [f"q{x}" if x == y else f"q{x}-q{y}" for x, y in runs]
+        out.append(" ".join(x for x in (amount, ", ".join(names), how) if x))
+    return "; ".join(out)
+
+
 def _more(was, now) -> bool:
-    """Of two answers of `_money`: can more be spent than before? One that cannot be read counts as yes, each part by itself."""
-    return (was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1] or not now[4] <= was[4]
-            or any(cap > (had := was[2].get(i, (was[3], math.inf, 0)))[0] or own > had[1]
-                   or min(cap, own) < math.inf and cost < had[2] for i, (cap, own, cost) in now[2].items()))
+    """Of two answers of `_money`: can more be spent than before?"""
+    return bool(_rises(was, now))
+
+
+class _AskFirst(Exception):
+    """More could be spent after this `ccx q confirm`, so the window asks: not while the queue is locked."""
 
 
 def _asks_whose(root: Path) -> bool:
@@ -387,6 +468,21 @@ def _asks_whose(root: Path) -> bool:
         return any(w["what"] == "moved" for w in wq.to_confirm(root, wait=0.2))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return True
+
+
+def _ask_rise(a, root: Path, rises: dict) -> bool:
+    """The Windows Hello window, before lines that let more be spent are taken over. False: no yes, and that is said."""
+    line = ["q", "confirm", *(a.ids or ["--all"]), "--ok", str(int(a.ok))]
+    answer, why = personcheck.check("cap", line, str(root), says=_rises_said(rises))
+    if answer == "ok":
+        return True
+    _out({"ok": False, "refused": "person check", "answer": answer, "why": "nothing was taken over: more could be spent after it, so "
+          "the person has to agree in the Windows Hello window, and " + (
+              "they did not" if answer == "no" else "they could not be asked, or nobody answered") + f" ({why})",
+          "next": "an AI does not try another way and tells the person. The person: type it again and agree in that window; "
+                  "`ccx doctor --person-check check` says what is missing" + (
+                      "; to ask about fewer pieces at a time: `ccx q confirm q1 q2`" if "too long" in why else "")})
+    return False
 
 
 def _confirm(a, root: Path) -> int:
@@ -400,11 +496,39 @@ def _confirm(a, root: Path) -> int:
         raise ValueError("name the pieces or give --all, not both")
     was, moved = _money(root), bool(a.code) and _asks_whose(root)
 
+    agreed = None                                           # what may be spent after it, as the person agreed to in the window
+
+    def as_seen(before, after, rises: dict) -> bool:
+        """No more than they saw, and nothing that they did not see. Another piece may have ended since, which counts otherwise then."""
+        more = after != agreed[0] and [x for x in _rises(agreed[0], after) if x[0] != COUNTS or x in rises]
+        gone = [x for x in _rises(before, agreed[2]) if x[0] == SPENT and x in rises]         # more was spent since, and it goes away too
+        return rises.keys() <= agreed[1].keys() and not more and not gone
+
     def may(now: dict, q: dict) -> None:                    # under the lock: `was` may be old by then
-        if (who := onlyperson.an_ai()) and _more(_money(root, now), _money(root, q)):
+        nonlocal was
+        before, after = _money(root, now), _money(root, q)
+        was = before if agreed and was else was             # a minute may have gone by with the window open
+        rises = _rises(before, after)
+        if not rises or agreed and as_seen(before, after, rises):
+            return
+        if personcheck.asks():
+            raise _AskFirst(after, rises, before)
+        if who := onlyperson.an_ai():
             raise ValueError(f"nothing was taken over: {onlyperson.NOT_YOURS.format(who)}: `ccx q confirm`")
+
+    def take() -> dict:
+        return wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None, may=may)
     try:
-        out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None, may=may)
+        try:
+            out = take()
+        except _AskFirst as e:
+            agreed = e.args
+            if not _ask_rise(a, root, agreed[1]):
+                return 2
+            try:
+                out = take()                                # the same code, so the same lines
+            except _AskFirst:
+                raise ValueError("nothing was taken over: what may be spent changed while the window was open. Look again: `ccx q confirm`") from None
     except BaseException:                                   # it can have been written already
         if was and _more(was, _money(root)) or moved and not _asks_whose(root):
             onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
@@ -716,10 +840,12 @@ def _unfinished_next(u: dict) -> str:
     branch = str(u.get("branch") or "?")
     name = printed.shown(branch)     # this line also has commands to copy
     if u.get("previous"):
-        return f'{name}: inspect first, then if no longer needed `git worktree remove {printed.folder(u["worktree"])}`'
+        return f'{name} (worktree {u["worktree"]}): inspect first, then if no longer needed `git worktree remove {printed.folder(u["worktree"])}`'
     masked = "" if name == branch else " (other characters show as ?, the worktree has the exact name)"
     where = f"its work is on branch {name}{masked} (worktree {u['worktree']})"
-    if u.get("why") in (PARTIAL, wq.STOPPED):
+    if u.get("why") == wq.STOPPED:                          # not committed while it can go on there (_commit)
+        return f"its work is in the worktree {u['worktree']} (branch {name}{masked})"
+    if u.get("why") == PARTIAL:
         return where
     wt = printed.folder(u["worktree"])
     if u.get("status") in ("todo", "dep_blocked"):
@@ -892,9 +1018,9 @@ def _tree_fields(rec: dict, root: Path) -> dict:
 
 def _commit(rec: dict, fields: dict) -> str | None:
     """The one commit of a piece in its copy. Not yet when ccx goes on with it there, in the same session, by what `fields` say
-    (after a limit, an answer, or with the rest of it): the review and the undo of the whole piece begin where it began, which a
-    commit in between would end (workspace.chain_snapshot)."""
-    if fields.get("status") == "todo" and fields.get("resume"):
+    (after a limit, an answer, or with the rest of it; once somebody asks for that, if it was stopped): the review, whether one is
+    due, and the undo count the whole piece from where it began, which a commit in between would end (workspace.chain_snapshot)."""
+    if fields.get("status") in ("todo", "blocked") and fields.get("resume"):
         rec["goes_on_here"] = True                        # for a lane, which commits after each piece (lanes.commit_block)
         return None
     return lanes.commit_block(rec) if fields.get("worktree") else None
@@ -919,7 +1045,7 @@ def restored(old_run: str, rec: dict) -> str:
     """How an interrupted piece came back (OpenRig's taxonomy): resumed | fresh | decide | failed."""
     if rec.get("kind") in ("quota", "capacity", "auth", "env", "needs_write", "over_budget", "max_usd", "user_stopped",
                                "interrupted",
-                               "check_broken", "check_baseline_failed", "no_changes", "no_answer", "main_moved"):
+                               "check_broken", "check_baseline_failed", "no_changes", "no_answer", "main_moved", "changed_outside"):
         return "decide"                 # something only the user or the lead can settle
     if not rec.get("ok") or rec.get("kind") in ("check_failed", "timeout", "error"):
         return "failed"
@@ -2644,6 +2770,60 @@ def _look_after_all(a, p, root: Path, it: dict, last: dict, cfg: dict) -> None:
                                       stop_file=getattr(a, "stop_request", None)))
 
 
+def _what_was_missing(a, p, root: Path, it: dict, runs: list[dict], cfg: dict) -> bool:
+    """A piece whose AI had ended when ccx was gone: only what was left is done now, its check and its review, and no AI writes it
+    again. True when its run ended by that, or its review is over now (with `[review] late` it may wait, as any)."""
+    from .. import delegate, endkept, latereview, oslock, owed, piececost, repofiles
+    last = runs[-1]
+    try:
+        if not _stopped(p, last) and (kept := endkept.of(p.runs / last["run_id"], last)):
+            if not kept.get("checked"):
+                seen = repofiles.before(Path(last["cwd"]))
+                _look_after_all(a, p, root, it, last, cfg)
+                repofiles.hold_changed(seen, Path(last["cwd"]), last)
+                kept["record"].update({k: v for k, v in last.items() if k.startswith("repo_settings")})
+            last = delegate.finish_cut_off(p, cfg, last, kept) or {}
+        elif last.get("cut_off_after") and owed.waits(p, last):
+            delegate.count_reviews(p, last["run_id"])
+        if not last.get("cut_off_after"):
+            return False
+        rid, stop, said, until = last["run_id"], getattr(a, "stop_request", None), False, None
+        # somebody else may be at it, and then at the fix of what it found
+        while (waits := owed.waits(p, ledger.load_run(p, rid))) or owed.being_made(p, rid):
+            theirs = owed.being_made(p, rid)
+            if stop and stop.exists():
+                if waits and theirs:                       # asked to begin nothing further; a review it is in the middle of is its own
+                    owed.ask_to_stop(p, rid)
+                    if time.monotonic() > (until := until or time.monotonic() + 10):
+                        break
+                    time.sleep(0.2)
+                    continue
+                latereview.leave(p, rid, "`ccx stop` was asked for", stopped=True)
+                break
+            if waits and not theirs and dispatch_mark(p).exists():
+                break                                      # `ccx stop --all`: it stays owed, `ccx owed --run` makes it once the list goes on
+            if waits and not theirs and (gone := piececost.why_no_more(ledger.load_run(p, rid), lost=False)):
+                if (ended := gone == piececost.LIST_STOPPED) or not owed.on(cfg):
+                    latereview.leave(p, rid, gone, stopped=ended)
+                break
+            try:
+                out = latereview.pay_all(p, cfg, only=rid, queue_run=getattr(a, "queue_run", None))
+            except oslock.Busy:                        # one at a time for all projects: this one's turn comes, or it was among those
+                if not said:
+                    print(f"ccx: {it['id']}: its review waits until the one another ccx is at is over", file=sys.stderr)
+                said = True
+                time.sleep(1)
+                continue
+            if any(r.get("held") for r in out) and not (stop and stop.exists()):
+                break                                      # the same, and it came just now
+            if (stopped := any(r.get("stopped") for r in out) or bool(stop and stop.exists())) or not owed.on(cfg):
+                latereview.leave(p, rid, stopped=stopped)
+            break
+    except Exception as e:  # noqa: BLE001 — the piece goes on as far as it was written down
+        print(f"ccx: {it['id']}: what was left to do of its run {last.get('run_id')} could not be done: {type(e).__name__}: {e}", file=sys.stderr)
+    return True
+
+
 def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
     """`--max-usd` without --retry: one cap for all the parts of each split piece (queue.typed_for_list), where it may be raised."""
     typed, since, no_lift = getattr(a, "max_usd", None), getattr(a, "cap_since", None), "no_lift" in _of_command(a)
@@ -2697,6 +2877,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                  "project folder itself (it may still be in another folder of `git worktree list`, not "
                                  "committed; the queue cannot check that), else `--ok 0`"})
                     continue
+                if runs and _what_was_missing(a, p, root, it, runs, cfg):
+                    runs = item_runs(p, root, it)
                 spent = _runs_cost(runs)                     # never reached the item: run() didn't return
                 cost = round(float(it.get("cost_usd") or 0) + spent, 6)
                 unk = {"cost_unknown": True} if any(_cost_unknown(p, r) for r in runs) else {}

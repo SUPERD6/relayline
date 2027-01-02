@@ -57,7 +57,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `project` | the project layer (`.ccx/`): `init`, `status`, `compact` | Shipped |
 | `fresh` | hand a long conversation to a fresh one of the same tool: `--as`, `--session`, `--note`, `--no-model`, `--max-chars`, `--launch`; `--minutes`, `--b`, `--risk` only with `lead.model_by_task` | Shipped; the model-by-task part is Measured, not recommended (Unknown) |
 | `inbox` | not recommended (give the session the file's path instead): keep a file or an email the user gave you in `.ccx/inbox` with one journal line: `--file`, `--name`, `--by` | Shipped |
-| `skills` | `find` (search the shared library), `install` (`--apply`, `--replace`), `stats` | Shipped |
+| `skills` | `find` (search the shared library), `install` (`--apply`, `--replace`), `stats`; `antigravity on`, `off` (`--apply`): [the skill for Antigravity](install.md#give-work-out-from-antigravity) | Shipped; `antigravity` Experimental (real `agy` on Linux with stand-in models) |
 
 ### Accounting and reports
 
@@ -90,7 +90,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `sync` | link skills, memory, hooks and MCP into both tools, and on Windows add a `ccx` for Git Bash where only a `ccx.cmd` is on PATH (`command`); dry run unless `--apply`; `--only skills,memory,hooks,mcp,command` | Shipped |
 | `config` | `set`, `get`, `list` | Shipped |
 | `mcp add`, `mcp status`, `mcp remove`, `mcp config` | connect the project of this folder to the Claude Code, Codex and Antigravity installed here over MCP, through each tool's own command, and look whether it works; `config NAME` prints the entry for another program; dry run unless `--apply`; `--jobs look` (default), `read` or `write`, `--check NAME=COMMAND`, `--max-usd` ([guide](mcp-jobs.md#connect-it)) | Experimental |
-| `uninstall` | remove ccx hooks and blocks and the skill links `ccx sync` and `ccx skills install` made and the MCP servers `ccx sync` and `ccx mcp add` added; what was changed since, or has no record, stays and is named. It deletes no records: the end lists what is still there (your hub, copies of settings, `.ccx` folders in projects, the program), where, and how to remove it; dry run unless `--apply` | Shipped |
+| `uninstall` | remove ccx hooks and blocks and the skill links `ccx sync`, `ccx skills install` and `ccx skills antigravity` made and the MCP servers `ccx sync` and `ccx mcp add` added; what was changed since, or has no record, stays and is named. It deletes no records: the end lists what is still there (your hub, copies of settings, `.ccx` folders in projects, the program), where, and how to remove it; dry run unless `--apply` | Shipped |
 | `repair` | re-count ledger rows written before a counting fix; dry run unless `--apply` | Shipped |
 | `agents` | each agent CLI: vendor, abilities, tested version | Shipped |
 | `models` | which model each tool runs; `use MODEL --for OLD` (`--agent`), `back` (`--agent`), `--check` (ask the tools for new ones), `--json`: [details](features.md#tiers-configtierstoml-override-in-hubccxtierstoml) | Experimental (engineering checks only) |
@@ -127,7 +127,8 @@ While the question is open, even `ccx q done q1 --ok 0` is refused. Answer with 
 works through them without asking again, also when it is started again after a restart. A piece that fails is tried again
 with a note of what was tried: with a yes or without, an AI is called for it at most `defaults.queue_failure_limit` times (3), and not again after
 the same error twice running. Each round of an AI counts, also that of a stronger model or of another company's inside one run, and one that had
-ended when ccx was gone (its check is then run before anyone is called again). One stopped by a limit or a login
+ended when ccx was gone (its check is then run before anyone is called again, and when it passes, only the review that was due is still made:
+no AI writes the piece a second time. That needs the files to be as that AI left them, and a project in git). One stopped by a limit or a login
 does not (one that failed before it in the same run does), nor one that was cut off or stopped in the middle or that asks you something, nor one whose model is not to be had when another one then took over in the same run, and the round that answers a review belongs to the try it corrects. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
 and once you answered (on the page or with `ccx q decide`) it goes on in the same conversation; no stronger model is asked to finish it instead.
 Work that goes on in its conversation, and the last try, never fall back to a weaker model than the one it had climbed to.
@@ -161,7 +162,7 @@ with fake CLIs only.
 | `send` | usually use `say --to codex --now`; also: push into one chosen Codex conversation: `--to codex`, `--thread`, `--list`, `--wait`, `--force`. `say --now` keeps the message on the board, pushes it wrapped as a board message (data to the receiver) and is held to the machine-turn limit when an agent writes it; `send` pushes the text as is, with no board entry. In the Codex desktop app `say --now` is Experimental (not verified): use `send` to reach a desktop app window | Shipped |
 | `plan` | task-split: `size`, `check`, `template`, `record`, `show` | Shipped |
 | `batch` | run a plan file: `--lanes N`, `--merge`, `--no-merge`, `--force`, `--approved` (after your yes, at L0), `--from` | Shipped; `--merge` Experimental, `--lanes` Measured, not recommended as a default |
-| `route` | which agent, model and effort would take a task, and whether to delegate at all | Shipped |
+| `route` | which agent, model and effort would take a task, and whether to delegate at all: who, why and about how much; `--full` prints every field | Shipped |
 | `propose` | the same, as an offer for the person to accept (`--no`, `--stats`, `--days`) | Shipped |
 | `way` | one task, one or two builders: `--with`, `--check`, `--yes` (about twice the cost), `--dry-run`, `--stats`, `--days`, `--include-evals`, `--risk`, `--kind`, `--label`, `--brief-file`, `--cwd`, `--from`, `--force`. Result: `usd` adds up the listed steps; when ccx also started runs that are not steps (a review, the round before a review fix), `cost_chain.ae_usd` is the whole task (`missing_cost_n` there: attempts that used tokens or ran and reported no usage, and have no known price, so the figure is a floor; an attempt that never started, or that the service refused on the spot (quota, auth) with no usage, is not counted; a null `ae_usd` always comes with a count of at least 1; without a run record the ledger row decides: a row with no price counts its attempts, which may include one that never started, and a row with a price counts the attempts its `ae_unknown` says are unpriced; `cost_chain.cost_from_rows_only` then says how many runs were counted that way). Experimental: the `cost_chain` output has not been run against real CLIs | Shipped; `--risk visible` Measured, not recommended ([numbers](features.md#experimental-measured-not-recommended); use `run --review on`) |
 | `discuss` | a short multi-model discussion: `--with`, `--rounds`, `--tier`, `--dry-run`, `--confirmed`, `--bg`, `--show`, `--list`, `--context-file`, `--question-file`, `--cwd`, `--from` | Shipped |
@@ -309,7 +310,7 @@ say why.
 | `wake.enabled` (`true`), `wake.trust_socket` (`true`) | a `--bg` run tells the lead one line when it ends | Shipped; the Codex desktop wake hook Experimental (not run live) |
 | `handoff.auto_wake` (`false`) | opt-in directed next-turn hook notice on `ccx handoff` (off by default; refuses `--to any`, self-wake, and receipts; #1499) | Experimental (automated tests only; live two-client verification pending) |
 | `tidy.auto` (`false`) | once a day, in the background after a session start, old handoffs, reports and printed output go into packs that can be opened again ([tidying up](tidy.md)); env `CCX_NO_START_ARCHIVE=1` stops it too | Experimental (tests only, not run on a real machine) |
-| `output.lead` (`line`) | what the lead gets back: one JSON line or the full result | Shipped |
+| `output.lead` (`line`) | what the lead gets back: one JSON line or the full result; `full` also prints every field of `ccx route` and `ccx batch` | Shipped |
 | `backup.before_upgrade` (`true`) | the first command after ccx changed its version packs ccx's own data before it writes anything; packs are never deleted by ccx ([backup.md](backup.md)) | Experimental (tried from one real older version on Linux with a stand-in Claude; not on a real computer) |
 | `hooks.timeout_s` (2.0) | seconds a session hook may run | Experimental (the live hook timeout is not verified) |
 | `hooks.antigravity_start` (`false`) | `ccx sync` puts ccx's SessionStart group into Antigravity's `~/.gemini/config/hooks.json`, so a new Antigravity conversation is told where work stopped mid-task (`false` plus a sync, or `ccx uninstall`, takes it out; #610) | Experimental (not run by a real Antigravity) |

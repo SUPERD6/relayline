@@ -39,6 +39,12 @@ def _vendors() -> tuple[str, ...]:
 VENDORS = _vendors()
 
 
+def outside(vendor: str) -> bool:
+    """A tool ccx knows that does not read the board: it cannot lead, so no session of its is told of a message."""
+    from .agents import NAMES
+    return vendor in NAMES and vendor not in VENDORS
+
+
 def peekable() -> list[str]:
     """The tools whose open sessions `ccx peek` can read (their adapter names a `context` reader), by board name."""
     from .agents import all_adapters
@@ -166,10 +172,20 @@ def vendor_of(who: str) -> str:
 def norm(who: str, allow_all: bool = False) -> str:
     v = vendor_of(who)
     ok = (*VENDORS, "user", *(("all",) if allow_all else ()))
+    if outside(v):
+        raise ValueError(f"{v} is not on the board: no session of it is told of a message, so it neither writes nor is written to "
+                         "there. `ccx board --all` shows what the others wrote")
     if v not in ok:
         raise ValueError(f"unknown reader/writer {who!r}; use one of {', '.join(ok)} (or vendor:session)")
     rest = who.split(":", 1)[1].strip() if ":" in who else ""
     return f"{v}:{rest}" if rest else v
+
+
+def answers_go_to(sender: str) -> str:
+    """The board is for the agents: an answer to what the person wrote there goes to all of them, and so does one to the
+    job of a tool that does not read it."""
+    who = vendor_of(sender)
+    return "all" if who == "user" or outside(who) else sender
 
 
 def read_entry(line: str) -> dict | None:
@@ -306,7 +322,7 @@ def post_run(root: Path, record: dict, phase: str, *, via: str = "ccx") -> dict:
         if old:
             return old
         frm = str(record.get("caller") or "user")
-        frm = frm if vendor_of(frm) in (*VENDORS, "user") else "user"
+        frm = frm if vendor_of(frm) in (*VENDORS, "user") or outside(vendor_of(frm)) else "user"
         brief = str(record.get("label") or (record.get("result") or {}).get("summary") or rid).splitlines()[0][:200]
         cost = cost_words(own_usd(record), sum(map(cost_unknown, attempts_of(record))) + int(of_reviews(record, "usd_unknown")))
         status = record.get("kind") or ("ok" if record.get("ok") else (record.get("result") or {}).get("status") or "finished")

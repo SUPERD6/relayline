@@ -139,9 +139,8 @@ def test_uninstall_still_reaches_a_tool_that_is_no_longer_installed(tmp_path, mo
     _only(monkeypatch, tmp_path)                     # both removed from the machine afterwards
     sync.uninstall(p, apply=True)
     for f in (tmp_path / "claude-home" / "CLAUDE.md", tmp_path / "codex-home" / "AGENTS.md"):
-        assert sync.BEGIN.format(id="memory") not in f.read_text(encoding="utf-8")
-    assert "mem delta" not in (tmp_path / "claude-home" / "settings.json").read_text(encoding="utf-8")
-    assert "ccx:begin hooks" not in (tmp_path / "codex-home" / "config.toml").read_text(encoding="utf-8")
+        assert not f.exists()                        # ccx made them, and nothing else was in them
+    assert not (tmp_path / "claude-home" / "settings.json").exists() and not (tmp_path / "codex-home" / "config.toml").exists()
 
 
 def test_doctor_does_not_send_the_person_to_sync_for_a_tool_that_is_not_installed(tmp_path, monkeypatch, capsys):

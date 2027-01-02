@@ -18,6 +18,7 @@ Every file we touch is backed up once per day as <name>.ccx-backup-YYYYMMDD.
 """
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -34,7 +35,8 @@ if sys.version_info >= (3, 11):
 
 from . import backup, bashname, memory, synced, waitlist
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
-from .marked import BEGIN, END, upsert_block
+from .gitpaths import is_link_or_reparse
+from .marked import BEGIN, END, block_of, upsert_block
 from .agents import all_adapters, bin_argv, find_bin, get
 from .childenv import for_questions
 from .semantic_cli import direct_argv
@@ -299,6 +301,11 @@ def located_only() -> list[tuple[str, str]]:
     return out
 
 
+def _note_parts(p: Paths, plan: Plan, *parts) -> None:
+    if plan.apply:
+        synced.note_parts(p, *parts)
+
+
 def sync_memory(p: Paths, plan: Plan, *, existing_only: bool = False) -> None:
     if p.snapshot_external:
         # the tools already load this snapshot themselves (e.g. a shared AGENTS.md); writing blocks into
@@ -338,6 +345,7 @@ def sync_memory(p: Paths, plan: Plan, *, existing_only: bool = False) -> None:
             body = lead_memory_block(p, agent) + ("" if p.memory_index.exists() or minimal_context_on(p)
                                                   else "\n" + memory.SNAPSHOT_TEMPLATE)
         new = upsert_block(old, "memory", body)
+        _note_parts(p, plan, block_of("memory", body))
         if new != old:
             plan.do(f"{'update managed block in' if cf.exists() else 'create'} {cf}"
                     + ("" if cf.exists() else " with the managed block"), lambda cf=cf, new=new: _write(cf, new))
@@ -490,6 +498,7 @@ def sync_antigravity_hook(p: Paths, plan: Plan) -> None:
     group = {"enabled": True,
              "SessionStart": [{"type": "command", "command": agy_hook_command("mem", "delta", "--as", "antigravity"),
                                "timeout": 10}]}
+    _note_parts(p, plan, [AGY_GROUP, group])
     if data.get(AGY_GROUP) == group:
         return
     verb = "update" if AGY_GROUP in data else "add"
@@ -514,8 +523,11 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
             data = None
     if data is not None:
         from .config import load_config, relay_enabled
-        from .relay import sync_hook
-        if sync_hook(data, relay_enabled(load_config(p)), ccx_command("relay", "capture", "--hook")):
+        from .relay import group, sync_hook
+        cmd = ccx_command("relay", "capture", "--hook")
+        if on := relay_enabled(load_config(p)):
+            _note_parts(p, plan, ["StopFailure", group(cmd)])
+        if sync_hook(data, on, cmd):
             text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
             plan.do(f"update ccx experimental StopFailure relay hook in {sj}", lambda: _write(sj, text))
     if data is not None and "claude" in plugin_tools():
@@ -529,12 +541,12 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
         data = None
     if data is not None:
         cmd = ccx_command("mem", "delta", "--as", "claude")
+        start = {"matcher": "startup|resume|clear|compact", "hooks": [{"type": "command", "command": cmd, "timeout": 15}]}
         groups = data.setdefault("hooks", {}).setdefault("SessionStart", [])
         mine = [h for g in groups for h in g.get("hooks", []) if "mem delta" in h.get("command", "")
                 and "ccx" in h.get("command", "")]
         if not mine:
-            groups.append({"matcher": "startup|resume|clear|compact",
-                           "hooks": [{"type": "command", "command": cmd, "timeout": 15}]})
+            groups.append(start)
             text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
             plan.do(f"add SessionStart hook to {sj}", lambda: _write(sj, text))
         elif mine[0]["command"] != cmd:
@@ -544,10 +556,12 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
         # per turn: board messages for this session, shared-document changes, and the H10 hint when this
         # conversation re-reads a lot; prints nothing otherwise
         hcmd = ccx_command("turn", "--as", "claude")
+        turn = {"hooks": [{"type": "command", "command": hcmd, "timeout": 10}]}
+        _note_parts(p, plan, ["SessionStart", start], ["UserPromptSubmit", turn])
         turns = data.setdefault("hooks", {}).setdefault("UserPromptSubmit", [])
         have = [h for g in turns for h in g.get("hooks", []) if _is_turn_hook(h.get("command", ""))]
         if not have:
-            turns.append({"hooks": [{"type": "command", "command": hcmd, "timeout": 10}]})
+            turns.append(turn)
             text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
             plan.do(f"add UserPromptSubmit hook to {sj} (board messages and shared-document changes each turn, "
                     "a one-line hint when the conversation gets long)", lambda: _write(sj, text))
@@ -579,6 +593,7 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
         "timeout = 10",
         TOML_END,
     ])
+    _note_parts(p, plan, block)
     pat = re.compile(re.escape(TOML_BEGIN) + r".*?" + re.escape(TOML_END), re.S)
     anchor = _anchor_file(p).read_text(encoding="utf-8") if _anchor_file(p).exists() else ""
     if pat.search(old):
@@ -642,6 +657,15 @@ def _link(src: Path, dst: Path) -> None:
         os.symlink(src, dst, target_is_directory=True)
 
 
+def link_noted(p: Paths, src: Path, dst: Path) -> None:
+    """Make the link, and note it and the folders made for it: `ccx uninstall` takes those back."""
+    new = [d for d in dst.parents if not d.exists()]
+    _link(src, dst)
+    for d in new:
+        synced.note(p, "folders", str(d), value="1")
+    synced.note(p, "links", str(dst), value=str(src))
+
+
 def _skill_dirs(root: Path) -> dict[str, Path]:
     out = {}
     if not root.is_dir():
@@ -695,7 +719,73 @@ def sync_skills(p: Paths, plan: Plan) -> None:
                 plan.warnings.append(f"{dst} links elsewhere; left unchanged")
                 continue
             plan.do(f"link skill {name}: {dst} -> {src}",
-                    lambda s=src, d=dst: (_link(s, d), synced.note(p, "links", str(d), value=str(s))))
+                    lambda s=src, d=dst: link_noted(p, s, d))
+
+
+AGY_SKILL = "agent-delegate"
+AGY_SKILL_ON = "ccx skills antigravity on --apply"
+AGY_SKILL_AGAIN = f"ccx has no record that it made it lead there, so remove it yourself, then `{AGY_SKILL_ON}`"
+
+
+def agy_skill_link() -> Path:
+    """Where Antigravity's app, command line and IDE look for a person's own skills: https://antigravity.google/docs/skills,
+    read 2027-01-01."""
+    from .agents.now_sessions import agy_home
+    return agy_home() / "config" / "skills" / AGY_SKILL
+
+
+def _agy_here() -> bool:
+    """Its command line, or the folder the app or the command line keeps its own data in (Gemini CLI uses ~/.gemini too)."""
+    from .agents.now_sessions import AGY_STORES, agy_home
+    return bool(find_bin("antigravity")) or any((agy_home() / store).is_dir() for store in AGY_STORES)
+
+
+def agy_skill_state(p: Paths) -> tuple[str, str]:
+    """("" | ok | missing | info, what to say) for `ccx doctor` and the end of `ccx setup`."""
+    link = agy_skill_link()
+    if (link / "SKILL.md").exists():
+        return "ok", f"{link}" + (f" -> {_target(link)}" if _is_link(link) else " (a folder of your own)")
+    if _is_link(link):
+        made = synced.record(p)[0]["links"].get(str(link))
+        if made and _norm(_target(link)) == _norm(Path(made)):
+            return "missing", f"{link} leads nowhere: run `ccx sync --apply`"
+        return "info", f"{link} leads nowhere: {AGY_SKILL_AGAIN}"
+    return ("info", f"to give work out from Antigravity as well (experimental): `{AGY_SKILL_ON}`") if _agy_here() else ("", "")
+
+
+def sync_antigravity_skill(p: Paths, plan: Plan, on: bool | None = None) -> None:
+    """#611, experimental: the skill that says how work is given out, for Antigravity. Only that one, as the description of each
+    costs tokens in every turn there, and only when the person asks (`ccx skills antigravity on`, `off`). on=None is a sync: it
+    makes no link, and points the one ccx made to where ccx stands by now. What ccx did not make is never touched."""
+    link, src = agy_skill_link(), data_dir("skills") / AGY_SKILL
+    rec, why = synced.record(p)
+    made, there = rec["links"].get(str(link)), link.exists() or _is_link(link)
+    ours = _is_link(link) and bool(made) and _norm(_target(link)) == _norm(Path(made))
+    yours = (f"{link} is there and " + ("leads elsewhere than where ccx made it lead" if made else "ccx has no record that it made it")
+             + (f" ({p.state / synced.NAME} cannot be read: {why})" if why else "")
+             + "; left as it is")
+
+    def make(old: bool = False) -> None:
+        if old:
+            _unlink(link)
+        link_noted(p, src, link)
+    if on is False:
+        if ours:
+            plan.do(f"remove skill link {link}", lambda: (_unlink(link), synced.note(p, "links", str(link), value=None)))
+            _take_back_folders(p, plan, [d for d in map(str, link.parents) if d in rec["folders"]], {_norm(link)})
+        elif there:
+            plan.warnings.append(f"{yours}: remove it yourself if Antigravity should not read it")
+    elif ours:
+        if _norm(Path(made)) != _norm(src):                # ccx stands elsewhere by now
+            plan.do(f"point skill link {link} to {src}", lambda: make(old=True))
+    elif there and not link.exists():
+        plan.warnings.append(f"{link} leads nowhere: {AGY_SKILL_AGAIN}")
+    elif on and there:
+        plan.warnings.append(f"{yours}, so Antigravity goes by that one")
+    elif on and not _agy_here():
+        plan.warnings.append("Antigravity is not installed here: nothing to link the skill into")
+    elif on:
+        plan.do(f"link skill {AGY_SKILL}: {link} -> {src}", make)
 
 
 # ------------------------------------------------------------ MCP
@@ -862,6 +952,8 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
     if apply:
         p.state.mkdir(parents=True, exist_ok=True)
     external = bool(p.layout.get("external_sync"))
+    if "skills" in parts:
+        sync_antigravity_skill(p, plan)     # also where a script of the person's links the others: that one knows nothing of it
     if external and ("skills" in parts or "mcp" in parts):
         run_external_sync(p, plan)          # it owns skill links + MCP registration; don't duplicate
         parts = [x for x in parts if x not in ("skills", "mcp")]
@@ -885,7 +977,19 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
 
 
 # ------------------------------------------------------------ uninstall
-def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
+def _take_back_folders(p: Paths, plan: Plan, folders, gone: set) -> None:
+    """Those ccx made for its links, where nothing is in them but what goes away here (`gone`): one in another first."""
+    for d in sorted(map(Path, folders), key=lambda d: len(d.parts), reverse=True):
+        with contextlib.suppress(OSError):
+            if not _is_link(d) and all(_norm(x) in gone for x in d.iterdir()):
+                if plan.apply:
+                    d.rmdir()
+                    synced.note(p, "folders", str(d), value=None)
+                plan.do(f"remove the folder {d}: ccx made it for its links, and nothing else is in it")
+                gone.add(_norm(d))
+
+
+def _take_back_links(p: Paths, plan: Plan, made: dict, folders: dict) -> None:
     """The skill links ccx noted as it made them (`ccx sync`, `ccx skills install`), and those in the hub for which
     `skills install --replace` put a folder aside, which comes back. One that leads somewhere else by now stays, and so
     does one nobody noted: an older ccx may have made it, or the person, also one to a skill of ccx's own; a folder put
@@ -902,7 +1006,7 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
         if str(link) in made:
             synced.note(p, "links", str(link), value=None)
 
-    homes, bridge = [claude_home() / "skills", codex_home() / "skills"], data_dir("skills")
+    homes, bridge = [claude_home() / "skills", codex_home() / "skills", agy_skill_link().parent], data_dir("skills")
     own, aside = {_norm(bridge), _norm(bridge.resolve())}, p.state / "skill-backups"
     unknown, gone, others = [], set(), []
     for link in sorted({*(Path(x) for x in made), *(x for d in (p.skills, *homes) if d.is_dir() for x in d.iterdir())}):
@@ -931,6 +1035,7 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
             if before and kept:
                 plan.warnings.append(f"{link} leads to {to}, maybe where ccx was once; left there. The folder `skills install "
                                      f"--replace` put aside for it is {kept[-1]}")
+    _take_back_folders(p, plan, folders, gone)
     nowhere = []
     while more := [x for x in others if _norm(x[1]) in gone and _norm(x[0]) not in gone]:          # one may lead to another
         gone |= {_norm(link) for link, _ in more}
@@ -1012,14 +1117,93 @@ def tool_files() -> list[Path]:
                                *(f for _agent, f in memory_targets(include_located=True)))))
 
 
-def uninstall(p: Paths, apply: bool) -> Plan:
+_HOOK_BLOCK = re.compile(r"\n*" + re.escape(TOML_BEGIN) + r".*?" + re.escape(TOML_END) + r"\n?", re.S)
+_MEMORY_BLOCK = re.compile(r"\n*" + re.escape(BEGIN.format(id="memory")) + r".*?" + re.escape(END.format(id="memory")) + r"\n?", re.S)
+
+
+def _without_hook_block(text: str) -> str:
+    return _HOOK_BLOCK.sub(lambda m: "\n" + (f"\n{rest}\n" if (rest := _not_ours(m[0].strip("\n"))) else ""), text)
+
+
+def _without_noted(raw: bytes, made: dict) -> bytes:
+    """`raw`, a copy of a tool's file, without the blocks and hooks that are as ccx once wrote them, by its notes. One
+    that reads otherwise stays in: the person may have written in it."""
+    text, noted = raw.decode("utf-8", "surrogateescape").replace("\r\n", "\n"), made["parts"]
+    with contextlib.suppress(ValueError, AttributeError, TypeError):
+        data = synced.as_data(text)
+        if synced.mark([AGY_GROUP, data.get(AGY_GROUP)]) in noted:
+            del data[AGY_GROUP]
+        for event, groups in data.get("hooks", {}).items():
+            data["hooks"][event] = [g for g in groups if synced.mark([event, g]) not in noted]
+        return json.dumps(data).encode("utf-8")
+
+    def rest(m: re.Match) -> str:
+        """What another put between the lines of a hook block (Codex does), when the other lines are ccx's own, all of them."""
+        lines, between = [x for x in m[0].split("\n") if x.strip()], _not_ours(m[0].strip("\n"))
+        for x in between.split("\n"):
+            if x.strip():
+                if x not in lines:
+                    return m[0]
+                lines.remove(x)
+        return f"\n{between}\n" if synced.mark("\n".join(lines)) in noted else m[0]
+    text = _MEMORY_BLOCK.sub(lambda m: "\n" if synced.mark(m[0].strip("\n")) in noted else m[0], text)
+    return _HOOK_BLOCK.sub(rest, text).encode("utf-8", "surrogateescape")
+
+
+def as_they_are(apply: bool) -> tuple[dict[Path, bytes], list[Path]]:
+    """(what is in the tools' files before an uninstall changes any, the copies made of them now): whatever goes with ccx's parts is
+    in a copy, and the copies nobody needs go at the end."""
+    found = {f: raw for f in tool_files() if (raw := _bytes(f)) is not None}
+    made = []
+    for f, raw in found.items() if apply else ():
+        try:
+            made += filter(None, [synced.keep(f, raw)])
+        except OSError:
+            if b"ccx" in raw:                                # else nothing of it is going to change
+                for x in made:                               # nothing is changed then, so nobody needs these
+                    with contextlib.suppress(OSError):
+                        x.unlink()
+                raise
+    return found, made
+
+
+def _tidy(plan: Plan, found: dict[Path, bytes], kept: list[Path], made: dict) -> None:
+    """What ccx leaves beside those files and nobody needs: a copy that says nothing the file does not say, a file that is
+    empty now with no copy of one from before ccx. Any other copy stays (leftover.py names it)."""
+    for f, was in found.items():
+        try:
+            gone, empty = synced.spare(f, lambda raw: _without_noted(raw, made), made)
+            for x in gone:
+                x.unlink()
+                if x not in kept:
+                    plan.actions.append(f"remove {x}: a copy ccx made, with nothing in it but ccx's own part and what {f.name} says still")
+            for x in kept:
+                if x.name.startswith(f.name + ".ccx-") and x.parent == f.parent and x not in gone:
+                    plan.actions.append(f"keep {x}: {f.name} as it was, for not all that went with ccx's part is known to be ccx's")
+            if empty and was != (now := _bytes(f)) and (now or b"").strip() in (b"", b"{}"):
+                f.unlink()
+                plan.actions.append(f"remove {f}: nothing is in it now, and ccx has no copy of one from before it")
+        except (OSError, ValueError) as e:
+            plan.warnings.append(f"what ccx left beside {f} could not all be removed: {e}")
+
+
+def _any_spare(found: dict[Path, bytes], made: dict) -> bool:
+    for f in found:
+        with contextlib.suppress(OSError, ValueError):
+            if synced.spare(f, lambda raw: _without_noted(raw, made), made)[0]:
+                return True
+    return False
+
+
+def uninstall(p: Paths, apply: bool, before: tuple[dict[Path, bytes], list[Path]] | None = None) -> Plan:
     """Remove everything ccx added to the tools and the hub's skill links (restoring what `skills install
     --replace` backed up). Hub data (memory, ledger, the backups' history) is left alone
     (leftover.py says what and where). What it cannot tell from
-    the person's own stays and is named (synced.py)."""
+    the person's own stays and is named (synced.py). `before`: as_they_are, when something was changed already."""
     plan = Plan(apply=apply)
-    sj, ct, *_ = files = tool_files()
-    found = {f: raw for f in files if (raw := _bytes(f)) is not None}
+    sj, ct, *_ = tool_files()
+    found, kept = before or as_they_are(apply)
+    made, why = synced.record(p)
     if sj.exists():
         try:
             data = json.loads(sj.read_text(encoding="utf-8") or "{}")
@@ -1030,9 +1214,8 @@ def uninstall(p: Paths, apply: bool) -> Plan:
             plan.do(f"remove ccx {' and '.join(changed)} hook(s) from {sj}", lambda: _write(sj, text))
     if ct.exists():
         old = ct.read_text(encoding="utf-8")
-        pat = re.compile(r"\n*" + re.escape(TOML_BEGIN) + r".*?" + re.escape(TOML_END) + r"\n?", re.S)
-        m = pat.search(old)
-        new = pat.sub(lambda m: "\n" + (f"\n{rest}\n" if (rest := _not_ours(m[0].strip("\n"))) else ""), old)
+        m = _HOOK_BLOCK.search(old)
+        new = _without_hook_block(old)
         if new != old:
             tomllib.loads(new)
             after = next((line for line in old[m.end():].splitlines() if line.strip()), "")
@@ -1047,15 +1230,14 @@ def uninstall(p: Paths, apply: bool) -> Plan:
     for _agent, f in memory_targets(include_located=True):
         if f.exists():
             old = f.read_text(encoding="utf-8")
-            b, e = BEGIN.format(id="memory"), END.format(id="memory")
-            new = re.sub(r"\n*" + re.escape(b) + r".*?" + re.escape(e) + r"\n?", "\n", old, flags=re.S)
+            new = _MEMORY_BLOCK.sub("\n", old)
             if new != old:
                 plan.do(f"remove ccx memory block from {f}", lambda f=f, new=new: _write(f, new))
-    made, why = synced.record(p)
+    changed = bool(plan.actions)
     if why:
         plan.warnings.append(f"{p.state / synced.NAME} cannot be read ({why}): which skill links and MCP servers ccx made "
                              "is not known, so those stay, but for a link to a skill of this ccx that `skills install --replace` put a folder aside for")
-    _take_back_links(p, plan, made["links"])
+    _take_back_links(p, plan, made["links"], made["folders"])
     _take_back_mcp(p, plan, made["mcp"])
     for f, was in found.items() if apply else ():
         try:
@@ -1063,7 +1245,23 @@ def uninstall(p: Paths, apply: bool) -> Plan:
                 _write_bytes(f, old)        # nothing in it but what was there before ccx: its own layout again
         except OSError as e:
             plan.warnings.append(f"{f} no longer holds anything of ccx, but its old layout could not be put back: {e}")
+    if apply:
+        _tidy(plan, found, kept, made)
+    elif changed or _any_spare(found, made):
+        plan.do("then remove the copies of settings ccx made (`.ccx-backup-` in the name) that say nothing the settings do not say, "
+                "and a file of these that is empty then, if ccx has no copy of one from before it")
     bashname.remove(p, plan)
+    from . import archive
+    at = archive.shelf()
+    if at.is_dir() and not is_link_or_reparse(at) and archive.shelved() == []:
+
+        def drop():
+            with contextlib.suppress(OSError):               # one is in use, or has something in it again
+                for x, *_ in os.walk(at, topdown=False):
+                    os.rmdir(x)
+            if at.exists():
+                plan.warnings.append(f"{at} could not all be removed (is it in use?): look in it, then delete it yourself")
+        plan.do(f"remove {at}: nothing is in it, ccx had put conversations there", drop)
     if waitlist.left(p):
         plan.do("remove the Windows alarm for work that goes on by itself", lambda: waitlist.clear(p))
     if not plan.actions:

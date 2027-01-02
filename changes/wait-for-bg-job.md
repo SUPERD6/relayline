@@ -1,0 +1,1 @@
+- Tests: the one of a list beside a run waits for the background run it starts last, before its folder is removed (#2365).

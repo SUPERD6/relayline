@@ -11,6 +11,7 @@ import re
 from typing import NamedTuple
 
 from .coverage import ONLY_LISTS, drop_redirects, parts_of, asked, only_tests
+from .printed import CODES
 from .testrules import is_test_file
 
 NOTE = "its pass says nothing about the work: give the check a command that runs the tests"
@@ -130,7 +131,6 @@ def named(cmd: str) -> bool:
 
 
 # ---- what does its output say? ------------------------------------------------------------------------------------
-_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _LONG = 1000                                                    # no line of a report is longer; a longer one is not looked at
 # the last line of a pytest run: "=== 3 passed, 1 skipped in 0.12s ===", bare with -q
 _BY = r"^(?:[^\s:]{1,80}(?:[: ][\w:-]{1,80})?: ?|\S{1,80} +\| ?)?"         # `web:test: `, `app-1  | `: whose line it is, when several run at once
@@ -254,7 +254,7 @@ def _last_only(cmd: str, out: str, err: str) -> str:
 
 def _seen(text: str) -> str:
     """Without colours, and without a line too long to be one of a report."""
-    return "\n".join(x for x in _ANSI.sub("", text).splitlines() if len(x) <= _LONG)
+    return "\n".join(x for x in CODES.sub("", text).splitlines() if len(x) <= _LONG)
 
 
 def answer(cmd: str, out: str = "", err: str = "") -> Answer:
@@ -287,6 +287,11 @@ def _failed_anyway(cmd: str, out: str, err: str) -> str:
     text = _last_only(cmd, out, err) if only_tests(cmd) and (a.runs, a.lists) == (1, 0) else f"{out}\n{err}"
     found = _FAILED.search(text)
     return without_keys(text[found.start("said"):].split("\n", 1)[0]).strip("= ")[:80] if found else ""
+
+
+def hides_a_failure(check: dict) -> bool:
+    """Did this check end well although its report says that a test failed?"""
+    return check.get("passed") is True and check.get("note") == NOTE_FAILED
 
 
 def looked_at(cmd: str, out: str, err: str) -> dict:

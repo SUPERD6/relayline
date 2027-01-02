@@ -73,14 +73,17 @@ def cmd_sync(a) -> int:
     parts = a.only.split(",") if a.only else ["skills", "memory", "hooks", "mcp", "command"]
     if a.apply:
         keep_hub_words()
-    plan = sync_all(paths(), apply=a.apply, parts=parts)
+    return _show_plan(sync_all(paths(), apply=a.apply, parts=parts))
+
+
+def _show_plan(plan) -> int:
     for x in plan.actions:
         print(x)
     for w in plan.warnings:
         print("WARN", w)
     if not plan.actions:
         print("nothing to do")
-    if not a.apply and plan.actions:
+    if not plan.apply and plan.actions:
         print("\n(dry run — re-run with --apply to make these changes)")
     return 0
 
@@ -110,8 +113,7 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
     """Link the repo's bundled skills into the hub's skills folder, so `git pull` upgrades them in place.
     Existing real folders (e.g. older copies) are kept unless --replace, which backs them up first.
     Dry run unless apply, like `ccx sync`."""
-    from .. import synced
-    from ..sync import _is_link, _link
+    from ..sync import _is_link, link_noted
     src_root = data_dir("skills")
     if apply:
         keep_hub_words(p)
@@ -138,12 +140,20 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
         else:
             rows.append({"skill": src.name, "action": f"{will}linked"})
         if apply:
-            _link(src, dst)
-            synced.note(p, "links", str(dst), value=str(src))
+            link_noted(p, src, dst)
     _out({"hub_skills": str(p.skills), "skills": rows, "applied": apply,
           "note": ("your sync (ccx sync, or your own external sync) links the hub skills into both tools"
                    if apply else "dry run: add --apply")})
     return 0
+
+
+def cmd_antigravity_skill(a) -> int:
+    from ..sync import Plan, sync_antigravity_skill
+    p, plan = paths(), Plan(apply=a.apply)
+    if a.apply:
+        keep_hub_words(p)
+    sync_antigravity_skill(p, plan, on=a.switch == "on")
+    return _show_plan(plan)
 
 
 def cmd_skills(a) -> int:
@@ -317,10 +327,12 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
 
 def cmd_uninstall(a) -> int:
     from ..mcp_connect import remove
-    from ..sync import uninstall
+    from ..selfcheck import ended
+    from ..sync import AGY_SKILL_ON, agy_skill_link, as_they_are, uninstall
     p = paths()
+    before = as_they_are(a.apply)
     mcp = remove(p, None, apply=a.apply)                 # first: its commands need the tools' settings as they are
-    plan = uninstall(p, apply=a.apply)
+    plan = uninstall(p, a.apply, before)
     if why := no_hub(p):
         plan.warnings.append(f"{why}. What ccx put in for that hub (its skills, its MCP servers) may still be there: run this again then")
     for x in mcp.actions + [x for x in plan.actions if not (mcp.actions and x == "nothing to remove")]:
@@ -330,15 +342,18 @@ def cmd_uninstall(a) -> int:
     for x in mcp.notes:
         print("note:", x)
     from ..leftover import left
+    checked = not a.apply or ended(p, 60, lambda: print(         # else it writes in the hub the person is told how to delete
+        "\nccx still looks whether your AI tools work with it; waiting for that, a minute at most", flush=True))
     print(f"\nWhat {'is still there' if a.apply else 'would stay, as things are now'}: yours to keep or to delete, ccx deletes none of it.")
-    for x in left(p):
+    for x in left(p, checked):
         print("-", x)
     if not a.apply:
         print("\n(dry run — re-run with --apply to remove; your hub data is kept)")
     else:
         print("\nTo put it back: `ccx sync --apply` (hooks, memory, MCP), `ccx mcp add --apply` in each project you had "
               "connected, then `ccx skills install --replace --apply` "
-              "(the ccx skills; your own copies restored above are backed up again), then `ccx doctor`.")
+              "(the ccx skills; your own copies restored above are backed up again), "
+              + (f"`{AGY_SKILL_ON}`, " if any(str(agy_skill_link()) in x for x in plan.actions) else "") + "then `ccx doctor`.")
     return 1 if a.apply and mcp.warnings else 0
 
 
@@ -399,6 +414,11 @@ def register(sub) -> None:
     ski = sks.add_parser("install", help="link this repo's skills into the hub (git pull = upgrade)")
     ski.add_argument("--replace", action="store_true", help="back up existing copies and link instead")
     ski.add_argument("--apply", action="store_true", help="make the changes (default: dry run)")
+    ska = sks.add_parser("antigravity", help="experimental: on links the agent-delegate skill into Antigravity's own skills folder, so "
+                         "that it gives work out with ccx when you say so there; off takes the link out")
+    ska.add_argument("switch", choices=["on", "off"])
+    ska.add_argument("--apply", action="store_true", help="make the change (default: dry run)")
+    ska.set_defaults(fn=cmd_antigravity_skill)
     sks_ = sks.add_parser("stats", help="how often each shared skill was loaded in Claude Code and Codex, the ones "
                           "never loaded and the estimated tokens their descriptions take each turn (read only)")
     sks_.add_argument("--days", type=float, default=30)

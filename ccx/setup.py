@@ -107,6 +107,12 @@ class Wizard:
     def say(self, text: str = "") -> None:
         print(text, flush=True)
 
+    def say_optional(self) -> None:
+        from .sync import _is_link, agy_skill_link, agy_skill_state
+        state, offer = agy_skill_state(paths())
+        if state == "info" and not _is_link(agy_skill_link()):
+            self.say("  Optional, " + offer)
+
     def step(self, n: int, title: str) -> None:
         self.say(f"\n[{n}/{STEPS}] {title}")
 
@@ -531,6 +537,7 @@ def paid_todo(agents: list[str]) -> list[str]:
 def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
     """Blocking items first (a CLI not logged in: the first delegation would fail), then the first delegation."""
     w.say("\n" + found_line(agents))
+    w.say_optional()
     todo = _login_todo(logged_out)
     if todo:
         w.say("\nBefore your first delegation:")
@@ -619,6 +626,7 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str],
     for line in paid_todo(agents):
         w.say("  " + line)
     w.say("  " + found_line(agents))
+    w.say_optional()
     w.say("  Then your first delegation:")
     for line in first_lines(agents, "    "):
         w.say(line)

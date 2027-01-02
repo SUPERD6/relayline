@@ -458,7 +458,8 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest", "cap_line", "cap_of_line", "no_start", "from_branch", "from_ref"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "files": [str], "uses": [str], "apart": [str], "added": float,
+       **dict.fromkeys(("verdict", "cap_own", "adopted", "cost_unknown", "part"), bool),
        "cuts": int, "tries": [{"why": str}], "tries_incomplete": bool,
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
@@ -479,6 +480,11 @@ def _fits(v, kind) -> bool:
     if kind in (int, float):
         return (type(v) is int or kind is float) and _finite(v) and v >= 0
     return isinstance(v, kind)
+
+
+def from_later(it: dict) -> bool:
+    """Is the time this piece was added one that has not come yet, or none at all?"""
+    return it.get("added") is not None and not (_finite(it["added"]) and it["added"] <= time.time() + 0.5)
 
 
 def _unsound(it: dict, items: dict, new) -> str | None:
@@ -550,7 +556,7 @@ def _to_confirm(root: Path, seen) -> list[dict]:
         was, now = (q["meta"], would["meta"]) if i == "budget" else (
             {} if adds else q["items"][i], would["items"][i])
         says = {k: now.get(k) for k in [*now, *(k for k in was if k not in now)]
-                if k not in ("id", "added", "updated", *(["title"] if adds else []))
+                if k not in ("id", "updated", *(["title", *([] if from_later(now) else ["added"])] if adds else []))
                 and (adds or now.get(k) != was.get(k) or k == "budget_usd")}
         if adds:
             says = {k: v for k, v in says.items() if k not in ORDINARY or v != ORDINARY[k]}

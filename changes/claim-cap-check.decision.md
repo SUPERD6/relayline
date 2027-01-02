@@ -1,0 +1,1 @@
+| 2027-01-01 | `ccx q confirm` asks in the person's window when more could be spent after it, and for nothing else | 办完以后能花得更多的 `ccx q confirm` 也在窗口里问本人，别的都不问 | A higher cap is the person's alone, and this was the one way to it that the window did not cover / 调高上限只认本人，窗口原来漏了这一处 | `ccx/commands/workqueue.py` |

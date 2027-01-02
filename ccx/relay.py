@@ -68,6 +68,10 @@ def without(groups: list, mine) -> list:
     return out
 
 
+def group(command: str) -> dict:
+    return {"matcher": "rate_limit", "hooks": [{"type": "command", "command": command, "timeout": 15}]}
+
+
 def sync_hook(data: dict, enabled: bool, command: str) -> bool:
     """Update only our handler; preserve third-party handlers even in the same group."""
     before = json.dumps(data, sort_keys=True)
@@ -84,7 +88,7 @@ def sync_hook(data: dict, enabled: bool, command: str) -> bool:
     groups = without(original_groups, lambda c: "ccx" in c and " relay capture --hook" in c)
     removed = groups != original_groups
     if enabled:
-        groups.append({"matcher": "rate_limit", "hooks": [{"type": "command", "command": command, "timeout": 15}]})
+        groups.append(group(command))
     if not enabled and not removed:
         return False
     if groups:

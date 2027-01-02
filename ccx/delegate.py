@@ -34,9 +34,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import agents, allowlist, alongside, beside, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
-from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, pictures, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
+from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, outside, owed, own_files, pictures, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
                recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob, worktree_files)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
+from .assessment import review_gap, reviews_off, unverified_write
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, MODULES, LimitWrong, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
@@ -46,12 +47,13 @@ from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_st
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
+from . import endkept
 from .metering import of_reviews
 from .piececost import count_apart
 from .printed import is_run_id
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
-from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, deny_write_tools, named_write_tools, no_shell,
+from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_main_guard, ask_read_guard, claude_slim_flags, deny_write_tools, named_write_tools, no_shell,
                                   repo_settings_state, setting_sources_check, settle_read_guard)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw, reads_own_config  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
@@ -63,6 +65,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
 from . import check_reach, coverage
 from .coverage import SELF_CHECKED, on_self_checked
 from .assessment import assess, files_before, misses_the_change, not_seen_to_run, own_review, positive_self_report, review_status
+from . import checkerrors
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
@@ -264,9 +267,11 @@ def _mark_stopped(oc: Outcome, record: dict) -> Outcome:
 
 
 def _main_stop(oc: Outcome, record: dict) -> Outcome:
-    """The remote's main branch was pushed to from here (remotemain.py): the person looks, and nothing does the work again."""
-    record.update(ok=False, main_moved_from=record.get("kind") or "ok", kind=remotemain.MOVED, error=remotemain.said(record))
-    return Outcome(**{**oc.__dict__, "ok": False, "kind": remotemain.MOVED, "error": record["error"]})
+    """The remote's main branch was pushed to from here (remotemain.py), or what only the person or ccx changes is another one
+    (outside.py): the person looks, and nothing does the work again."""
+    kind = remotemain.MOVED if remotemain.from_here(record) else outside.CHANGED
+    record.update(ok=False, main_moved_from=record.get("kind") or "ok", kind=kind, error=remotemain.stopped(record))
+    return Outcome(**{**oc.__dict__, "ok": False, "kind": kind, "error": record["error"]})
 
 
 def _nothing_changed(record: dict) -> None:
@@ -278,7 +283,7 @@ def _nothing_changed(record: dict) -> None:
         record["check"]["unchanged_tree"] = True
     if record.get("kind") in (None, "ok"):
         record["kind"] = "no_changes"
-    elif record["kind"] == remotemain.MOVED and record["main_moved_from"] == "ok":
+    elif record["kind"] in (remotemain.MOVED, outside.CHANGED) and record["main_moved_from"] == "ok":
         record["main_moved_from"] = "no_changes"
 
 
@@ -1648,13 +1653,28 @@ def _left_by_the_ones_before(p: Paths, runs: list[dict], snap: dict, asides=()) 
     between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
     earlier one wrote down may have been committed or accepted since, or be missing. `asides`: wholejob.apart. What ccx itself
     committed after a run in a copy of its own is there too, unless a review saw it. `unseen`, when reviews of those runs saw
-    some of it: the rest, {} when that is nothing."""
+    some of it: the rest, {} when that is nothing. `undecided`, when of some of that rest it was settled that it needs no
+    review (_needs_none): what is left then, {} as well."""
     from .timeouts import told
     top, seen = str(snap["repo"]), set()
     left = _left_by_each(p, runs, top, bool(snap.get("chain_from")), seen=seen)
     left += [x for group in asides for x in _left_by_each(p, group, top, False, aside=True, seen=seen)]
-    found = told(left)
-    return {**found, "unseen": told([x for x in left if x[0] not in seen]) or {}} if found and seen & {x[0] for x in left if x[1]} else found
+    found, ids = told(left), {x[0] for x in left if x[1]}
+    if not found:
+        return found
+    if seen & ids:
+        found["unseen"] = told([x for x in left if x[0] not in seen]) or {}
+    if fine := {r["run_id"] for r in runs if r.get("run_id") in ids - seen and _needs_none(r)}:
+        found["undecided"] = told([x for x in left if x[0] not in seen | fine]) or {}
+    return found
+
+
+def _needs_none(run: dict) -> bool:
+    """It ended well, done and checked, and ccx started no review as none was due: a small change. Not one that was cut off or
+    stopped or ended with an error, or whose review was due and did not come: whether it needs one was never settled."""
+    said = assess(run)
+    return (run.get("ok") is True and run.get("kind") in (None, "ok", "ok_self_checked") and said["execution"] == "finished" and said["delivery"] == "done" and said["decision"] != "rejected" and not unverified_write(run)
+            and own_review(run) in ("missing", "skipped") and not review_gap(run) and not reviews_off(run))
 
 
 def _left_by_each(p: Paths, runs: list[dict], top: str, joined: bool, aside: bool = False, *, seen: set) -> list[tuple[str, set[str], bool]]:
@@ -1999,8 +2019,11 @@ def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict 
     if ds:
         record["diffstat"] = ds
         from .timeouts import FILES, not_said
+        from .unsaid import left_unsaid
         if ds != "no changes" and (more := not_said(record, snap, prev)):
             record["files_by_git"] = {"files": more[:FILES], "more": len(more) - FILES if len(more) > FILES else 0}
+        elif ds != "no changes" and (more := left_unsaid(p, record, snap)):
+            record["changed_not_said"] = {"files": more[:FILES], "more": max(0, len(more) - FILES)}
     try:                               # #334: a worktree run's work is left uncommitted for the lead to commit
         cs = commit_state(cwd, snap)
     except Exception:  # noqa: BLE001 — a missing git never fails the run
@@ -2303,7 +2326,7 @@ def _learn(p: Paths, record: dict, oc: Outcome, status: str | None, check_passed
                                          and not record.get("max_usd")
                                          and review_status(record) in ("passed", "missing", "skipped", "not-independent", "part"))
     if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
-                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "main_moved") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
+                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "main_moved", "changed_outside") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
                                                         or (status == "done" and verified)):
         try:
             learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
@@ -2334,6 +2357,88 @@ def _note_changes(req: Request, p: Paths, cfg: dict, record: dict, prev: dict | 
     _tests_touched(record, cwd, snap)
     if owed.is_owed(record) or owed.on(cfg):
         owed.keep(p, record, cwd, prev, req)
+
+
+KEPT_KINDS = (None, "ok", "ok_self_checked")
+
+
+def _keep_end(req: Request, p: Paths, record: dict, oc: Outcome, status: str | None, cwd: Path, run_dir: Path, watch, review: bool, *,
+              checked: bool = False, tree: str | None = None, look=lambda: None, **more) -> None:
+    """For a piece of the queue: should ccx be gone from here on, only what follows is left to do (finish_cut_off). `look`: for what
+    the check changed of the settings that start programs."""
+    if not (str(req.label or "").startswith("q:") and req.mode == "write" and oc.ok and status in ("done", "partial")) or look() or any(
+            record.get(k) for k in ("git_held", "repo_settings_not_compared", "disk_full", "also")) or (
+            not checked and _left_unchanged(p, record) is True):        # told before the check runs, as in a run that came to its end
+        endkept.drop(run_dir)
+        return
+    was, unseen = dict(record), {}
+    _keep_result(was, oc)
+    if watch:
+        watch.unseen(unseen)
+    endkept.write(run_dir, was, req, cwd, tree=tree, review=review, checked=checked, kind=(was.get("kind") if checked else None) or oc.kind,
+                  unseen=unseen, how={k: getattr(req, k) for k in ("review", "reviewer", "risk", "check")}, **more)
+
+
+def finish_cut_off(p: Paths, cfg: dict, rec: dict, kept: dict) -> dict | None:
+    """The run `rec` was cut off once its AI had ended (`kept`: endkept.of): write down that it ended, as it would have itself. Its
+    check has passed. The review it was due is owed: latereview.pay makes it. None: it is not as it was, so it stays cut off."""
+    from .review import due
+    from .review_tests import mode as review_mode
+    run_id, cwd, was = rec["run_id"], Path(rec["cwd"]), kept["record"]
+    run_dir, chk = p.runs / run_id, (was if kept.get("checked") else rec).get("check") or {}
+    if was.get("check_cmd") and not chk.get("passed") or review_mode(cfg.get("review") or {}) == "tests":      # no later review writes tests
+        return None
+    with ledger.verdict_lock(p, run_id):
+        now = ledger.load_run(p, run_id)
+        if not endkept.of(run_dir, now, look=bool(kept.get("checked"))):       # a check that ran since may have left files
+            return None
+        rec = {**{k: v for k, v in was.items() if k != "day_part"},      # what closing it settled stays settled
+               **{k: now[k] for k in now if k not in was or k in ("day_part", "agent", "model", "effort")},
+               **({"check": chk} if chk else {}), "ok": True, "error": None, "kind": kept.get("kind"), "state": "finished",
+               "cut_off_after": "check" if kept.get("checked") else "work"}
+        rec.pop("current", None)
+        prev = ledger.look_record(p.runs / rec["resumed_from"] / "run.json")[0] if rec.get("resumed_from") else None
+        both, first = bool((cfg.get("snapshots") or {}).get("end")), snapshots.copies(run_dir)
+        snap = _what_changed(p, rec, prev, cwd)
+        mark_run_end(run_dir, cwd)
+        rec["copies"] = folders.finish(p, run_dir, cwd, both and not first[1], first[0])
+        rec["checked_tree"] = (tree := kept.get("checked_tree")) and (tree if _seen_tree(cwd) == tree else None)
+        rec.update(kept.get("unseen") or {})   # what was there when it began was only in memory: nobody can say whether it changed
+        _tests_touched(rec, cwd, snap)
+        req = Request(to=rec["to"], brief="", cwd=Path(kept["asked"]), **kept["how"], **kept["again"])
+        begun = review_runs(p, rec)
+        if kept.get("review") and (why := "it had begun when ccx was gone" if begun else due(req, p, cfg, rec, cwd)):
+            rec["review"] = owed.mark(why, "ccx was gone before its review was over", [], **cost_of(begun, req))
+        settle_plain_reply(rec)
+        if owed.is_owed(rec) or owed.on(cfg):
+            owed.keep(p, rec, cwd, prev, req)
+        _write_record(run_dir, rec)
+    endkept.drop(run_dir)
+    return rec
+
+
+def review_runs(p: Paths, record: dict) -> list[dict]:
+    """The runs of the reviewers that were asked about what the last attempt of this run left. What those of an earlier one cost is in
+    `review_dropped`."""
+    from datetime import datetime
+    run_id, out = record["run_id"], []
+    since = datetime.fromisoformat(record["attempts"][-1]["started_at"]).timestamp()
+    for name in sorted(os.listdir(p.runs)):
+        if name[:15] >= run_id[:15]:
+            rec, _ = ledger.look_record(p.runs / name / "run.json")
+            out += [rec] if rec and rec.get("label") == f"review:{run_id}" and (rec.get("ts") or 0) >= since else []
+    return out
+
+
+def count_reviews(p: Paths, run_id: str) -> None:
+    """ccx was gone again while the review of a run that was cut off (finish_cut_off) was made up for: that one counts, too."""
+    note = owed.read(p, run_id)
+    with ledger.verdict_lock(p, run_id):
+        rec = ledger.load_run(p, run_id)
+        if owed.is_owed(rec) and not note.get("parts_done"):        # those are counted from there
+            caps = note.get("again") or {}
+            rec["review"].update(cost_of(review_runs(p, rec), Request(to=rec["to"], brief="", max_usd=caps.get("max_usd"), max_tokens=caps.get("max_tokens"))))
+            ledger.write_record(p.runs / run_id, rec)
 
 
 def _fix_round(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, side, walking: _Walking,
@@ -2971,6 +3076,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None,
                     reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record), second=side.at)) if req.mode == "write" else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
+    from .review_tests import trigger
+    if want_review and req.review == "auto" and trigger(cfg.get("review") or {}) == "off":
+        record["review_off"] = True                  # by the settings: nothing waits for a look that nobody wants (assessment.reviews_off)
     fix_round = bool(prev and req.review_round and not cont)
     stays = takeover.stays(req, prev, cfg)
     # who goes on only when nobody else can: the reviewer named, and who reviewed the run resumed or fixed
@@ -3029,7 +3137,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # whatever the check says (--review on, a fix round, risk visible / critical, [review] mode = "on") keeps it
     # beside the check
     from .review import skip_when_clean
-    from .review_tests import trigger
     rcfg = cfg.get("review") or {}
     could_skip = (skip_when_clean(rcfg) and checks.sensitivity != "off" and req.review == "auto"
                   and not req.review_round and req.risk not in ("visible", "critical") and trigger(rcfg) == "auto")
@@ -3201,6 +3308,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         kw.update(stayin.begin(record, cfg, to, cli, perm, cwd, [p.memory_index, run_dir / GUIDANCE_FILE, *([ctx] if ctx else [])],
                                lambda own: _loads_repo_settings(cfg, cli, req.mode, own) or not setting_sources_check()[0]))
         side.let_in(cli, perm, kw, record)
+        if cli == "claude" and req.mode == "write":
+            kw.update(ask_main_guard(perm, record, outside.guard(cfg, [cwd, side.at])))
         from .timeouts import deadline_prompt
         sent = _worded_for(prompt, req, cfg, cli, own_cli=not foreign, settings=kw.get("repo_settings"), no_shell=shell_off, slim=slim, reviewer=reviewer)
         sent += showing.attempt(to, None if forking else resume_id, resume_id)
@@ -3615,6 +3724,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = Outcome(**{**oc.__dict__, "error": why})
                 record["attempts"][-1]["error"] = record["model_refusal"] = oc.error
                 _write_record(run_dir, record)
+        if req.check and not (cheap_dispatch or walking or checks.reach or checks.sensitivity != "off" or req.namecheck == "fail"):
+            _keep_end(req, p, record, oc, status, cwd, run_dir, main_watch, want_review)          # the check alone would be left to do
         if (req.check and (oc.ok and status in ("done", "partial") or
                           cheap_dispatch and status in ("blocked", "failed"))
                 and i + 1 < len(plan) and not oc.auth_problem and not _for_the_person(req, oc)):
@@ -3669,12 +3780,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if chk.get("reason"):           # "namecheck": mode fail stood in for the command, which did not run
                     record["attempts"][-1]["check_reason"] = chk["reason"]
                 _write_record(run_dir, record)
-                retry_tail = chk.get("retry_tail", chk["tail"])
+                what, output = checkerrors.said(chk, CHECK_TAIL_CHARS if focused else 400)
                 # #856: the retry shows the check in the spelling the first prompt used (shown_check is req.check unless a
                 # Claude write run on Windows was shown the slash form); Codex and a check that is not req.check keep theirs
                 shown = (shown_check if chk["cmd"] == req.check and (cli == "claude" or shown_check != req.check)
                          else chk["cmd"])
-                summary = f"you said done, but `{shown}` failed (exit {chk['exit']}):\n{retry_tail[-400:]}"
+                summary = f"you said done, but `{shown}` failed (exit {chk['exit']}). {what}:\n{output}"
                 nxt = plan[i + 1]
                 if insensitive_retry and only_baseline(chk):
                     summary = dispatch.sensitivity_prompt(chk)
@@ -3686,15 +3797,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     # [defaults] focused_retry: the same session, told what failed (~2000 characters of the check's
                     # output) and to fix only that; the ladder itself is unchanged (still the next rung)
                     same = (nxt["model"], nxt["effort"]) == (spec["model"], spec["effort"])
-                    prompt = CHECK_RETRY.format(run_id=run_id, cmd=shown, exit=chk["exit"],
-                                                tail=str(retry_tail or "")[-CHECK_TAIL_CHARS:],
+                    prompt = CHECK_RETRY.format(run_id=run_id, cmd=shown, exit=chk["exit"], what=what,
+                                                tail=output,
                                                 model_line=CHECK_RETRY_SAME if same else CHECK_RETRY_STRONGER)
                     record["attempts"][-1]["retry"] = "focused"
                     _write_record(run_dir, record)
                 elif nxt["agent"] == to and session:
                     prompt = ESCALATE.format(run_id=run_id, status="check_failed", summary=summary)
                 else:
-                    prompt, session = anew(oc) + ("\n" + retry_tail if chk.get("new_failures") else ""), None
+                    prompt, session = anew(oc) + ("\n" + chk["retry_tail"] if chk.get("new_failures") else ""), None
                 prompt += still_asked(oc.result)
                 dispatch_phase = "escalation"
                 i += 1
@@ -3855,6 +3966,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         oc, check_passed = _git_stop(oc, record), None
     if req.mode == "write" and owed.on(cfg):
         record["written_end"] = _seen_tree(cwd, timeout=60)      # before the review that follows: somebody may edit during it
+    if want_review and record.get("kind") in KEPT_KINDS and not no_change and not stop_file.exists():
+        _keep_end(req, p, record, oc, status, cwd, run_dir, main_watch, True, checked=True, tree=record.get("written_end"),
+                  checked_tree=checks.tree, look=look_at_repo_settings)
+    else:
+        endkept.drop(run_dir)
     if (run_dir / "final.lock").exists():
         if bg_review is not None:
             _finish_review(bg_review, record, p, keep=False)
@@ -3908,6 +4024,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     _write_record(run_dir, record)
     count_apart(record)
     ledger.append(p, {**record, "agent_over": agent_over})  # only the ledger needs this if run.json is later damaged
+    endkept.drop(run_dir)
     beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
     # machine is not taken for a dead closer (recover._holder_gone); a way out before here stops it too (_with_beat)
@@ -3935,7 +4052,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
 def focused_retry(cfg: dict) -> bool:
     """[defaults] focused_retry (default false): after ccx's check failed, the next attempt on the same agent gets the
-    failing command and ~2000 characters of its output, and is told to fix only that (prompts.CHECK_RETRY)."""
+    failing command and ~2000 characters of its output (checkerrors.said), and is told to fix only that (prompts.CHECK_RETRY)."""
     v = (cfg.get("defaults") or {}).get("focused_retry", False)
     return v is True or str(v).strip().lower() in ("true", "on", "yes", "1")
 

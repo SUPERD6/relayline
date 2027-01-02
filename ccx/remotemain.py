@@ -22,14 +22,15 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import firstchange, holds
+from . import firstchange, holds, outside
 from .osproc import group_flags, kill_tree
+from .outside import git as _git
 from .runners import git_exe
 
 KIND = "main"                   # of the hold
 MOVED = "main_moved"            # how such a run ends
 NO_WAY = "ccx-leaves-pushing-to-the-lead://"       # git: "'remote-ccx-leaves-…' is not a git command"
-TIMEOUT = 10.0                  # for the remotes to answer, all of them together, when the work is done; also for one git command here
+TIMEOUT = 10.0                  # for the remotes to answer, all of them together, when the work is done
 FIRST = 5.0                     # for the first answers before it begins; most take less than one
 REMOTES = 8                     # asked; of any more the receipt says that nobody looked
 NOTED = 400                     # of what git here noted about the remotes' branches, the newest
@@ -37,12 +38,6 @@ LOGIN = re.compile(r"(?i)(https?|ftps?)://[^/]*@|[^/]*://[^/@]*:[^/@]*@")      #
 
 
 _told = False
-
-
-def _git(cwd: Path, *args: str) -> str:
-    """"" when git says no."""
-    r = subprocess.run([git_exe(cwd), *args], cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL, timeout=TIMEOUT)
-    return os.fsdecode(r.stdout) if r.returncode == 0 else ""
 
 
 def _addresses(cwd: Path) -> dict[str, dict[str, list[str]]]:
@@ -159,8 +154,13 @@ def said(record: dict) -> str:
             f"person to decide, so tell them; do not push anything to put it right yourself. Look at those commits first{kept}")
 
 
+def stopped(record: dict) -> str:
+    """Why the run is no ordinary "done": this, what outside.py saw, or both."""
+    return "; ".join([*([said(record)] if from_here(record) else []), *([outside.said(record)] if outside.stops(record) else [])])
+
+
 def note(out: dict, record: dict) -> None:
-    """Put it on a receipt, or on the line of one step of many."""
+    """Put it on a receipt, or on the line of one step of many; with what outside.py saw."""
     found = record.get("remote_main") or {}
     if from_here(record):
         out["needs_lead"] = "; ".join(x for x in (out.get("needs_lead"), f"{MOVED}: {said(record)}") if x)
@@ -168,11 +168,14 @@ def note(out: dict, record: dict) -> None:
         line = f"moved meanwhile: {', '.join(map(_shown, there))}. Nothing here shows who did it: this run, or anybody else"
         out["remote_main"] = "; ".join(dict.fromkeys(x for x in (out.get("remote_main"), line) if x))
     if found.get("not_checked"):
-        out["remote_main_not_checked"] = f"nobody looked whether the main branch moved on {', '.join(map(holds.plain, found['not_checked']))}: no answer, or none in time"
+        why = "" if any(outside.GONE in x for x in found["not_checked"]) else ": no answer, or none in time"
+        out["remote_main_not_checked"] = f"nobody looked whether the main branch moved on {', '.join(map(holds.plain, found['not_checked']))}{why}"
+    outside.note(out, record)
 
 
 def carry(before: dict, record: dict) -> None:
     """What was seen in the run `record` goes on from belongs to the same work."""
+    outside.carry(before, record)
     if was := before.get("remote_main"):
         now = record.get("remote_main") or {}
         unknown = list(dict.fromkeys([*(was.get("not_checked") or []), *(now.get("not_checked") or [])]))
@@ -233,6 +236,11 @@ class Watch:
         except OSError:                      # the receipt says it all the same
             record["remote_main"]["not_kept"] = True
         return True
+
+    def unseen(self, record: dict) -> None:
+        """In place of `settle`, for a run whose ccx was gone when it ended: what nobody looked at again."""
+        if self.remotes or self.failed:
+            record["remote_main"] = {"moved": [], "not_checked": [f"the project's remotes {outside.GONE}"]}
 
     def _moved(self) -> tuple[list[dict], list[str]]:
         """(the branches that are elsewhere now, the remotes of which nobody knows)."""

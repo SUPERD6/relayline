@@ -104,7 +104,8 @@ desktop.
 
 - **An AI ccx started** can type any ccx command. These are not done for it: ccx answers `only the person` (exit 2), writes
   down what it asked for, and shows it under "waiting for you" in `ccx now`, on the pages of `ccx ui` and in the line a session starts
-  with, with the line to type if you agree. If you do not, leave it: it is gone after 3 days. When ccx cannot tell
+  with, with the line to type if you agree. If you do not, leave it: it is gone after 3 days. This stops what goes through a ccx command,
+  and nothing else ("Not covered", last below); for that, ccx can only look afterwards ("The main branch here", below). When ccx cannot tell
   whether a command comes from inside a job, it holds back only the ones it would tell you of below, unless you sit at the
   terminal.
 - **The first change of a project** is asked about once, before an AI changes files there: `ccx run`, `ccx resume`, `ccx way`,
@@ -121,7 +122,7 @@ desktop.
   that ccx started is refused. Codex's sandbox opens that one folder more, not its `.git`; Claude Code has no sandbox here (`claude_subagent.stay_in_folder` holds its file tools to the two folders).
 - **The main branch of the project's remote** is looked at before and after every job that may change files
   (`ccx/remotemain.py`): `main`, `master`, `trunk`, `release/*` (`[autonomy] protected`) and the remote's default branch, with `git ls-remote`, which
-  fetches nothing and asks for no login. For the AI of such a job an ordinary `git push` to the project's remotes does not go through; fetching, committing
+  fetches nothing and asks for no login. For the AI of such a job an ordinary `git push` to the project's remotes does not go through; fetching
   and pushing to another repository work as before (one whose address begins with the project's own is closed too). Only that AI is given this: nothing is written into the
   repository, and you and your own sessions push as always. It is **no wall** against a program that sets out to push, and does not fit every way an address can be written (one with a login in it is
   left open); that is why ccx looks afterwards. When the repository shows that commits were pushed from it to that branch meanwhile, the job is no ordinary done (`main_moved`): its receipt says so,
@@ -130,6 +131,22 @@ desktop.
   own ending and may be tried again; its receipt and the list say this as well. When the branch moved and nothing here shows who did it, only the receipt says that: it may have
   been anybody, this job too. The AI starts once the remote has answered, which mostly takes less than a second, and after 5 seconds at the latest. When it has not answered by then, or not within 10 seconds once the work is done, or there is no network, the receipt says that nobody looked, unless a later answer shows that the branch moved. Not covered: other branches, the
   remotes of submodules, and a ccx that was itself ended midway.
+- **The main branch here, ccx's settings, what you said yes to, and the records of earlier jobs** are compared before and after every job that may
+  change files (`ccx/outside.py`): the same branches as above in the repository on this computer, the files `ccx/own_files.py` names, and the
+  ledger with the records of jobs that had ended. When one changed and ccx has no note of a command for it, the job is no ordinary done
+  (`changed_outside`): the receipt says what changed, nothing does the work again, and "waiting for you" shows the line to type once you have looked
+  (`ccx held "FOLDER" --kind outside --ok`). ccx puts nothing back. **Who it was** is said only where something shows it: git writes down which commands the
+  job's AI gave it and when (git 2.22 or later, with an
+  older one ccx cannot tell; removed when the job has ended, though a program it left running may write one more; a `GIT_TRACE2_EVENT` of your own gets nothing of the job's).
+  A commit, merge or pull that is not in there counts as somebody else's, also when git could not write it down. What you or another session commit, merge or pull there meanwhile stops nothing and is a line on the receipt; a branch that only
+  followed the one of its name on the remote, and what you change with a ccx command, is not mentioned. Of everything else, such as a settings file edited by hand, ccx
+  cannot tell whether it was the job or somebody else, and says so: when you edit a settings file by hand while a job is at work, that job stops once for
+  you to look; `ccx config set` does not do that. A job that failed anyway keeps its own ending. This notices a change, it does not prevent one. Not covered: a
+  session that `ccx relay continue` starts, which is a lead of its own, and a ccx that was itself ended midway.
+- **A Claude sub-agent that may change files** is refused the git commands that would move such a branch, where it writes them out (`git commit`, `git merge`, `git reset`,
+  `git branch -f` and the like, `ccx/mainguard.py`, `main_guard` in `run.json`); in a worktree of its own it commits as before. This is **no wall** either: it reads the command, not what a
+  program does that the command starts. Needs Claude Code 2.1.295 or later; `main_guard` says whether ccx gave it the hook, and a `disableAllHooks` in your or the
+  project's Claude settings turns it off all the same.
 - **Saying yes for you, or judging work** is not done for an AI ccx started either: `--approved`, `--autonomy`,
   `--proposal` and `--rules-ok` on `ccx run`, `--no-copy` on `ccx run` and `ccx resume`, `--approved` on `ccx batch`, `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
   `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`, `ccx mem accept`. It is told to
@@ -141,8 +158,8 @@ desktop.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped, but
   for a first change (above) and for a higher cap for work that goes on: `ccx resume`, `ccx run --after`, `ccx run --carry-on`, `ccx resume w-...`, the pieces and the
   limit of a queue (`ccx q run`, `ccx q resume`, `ccx q budget`, and `ccx q confirm` when more could be spent after it), and a higher `run.max_usd`, `run.max_tokens` or
-  `run.paid_daily_usd`; `--budget` of a job that goes on is such a cap, for that job's own sub-agents. Nothing of that is done or started, whether the person check is on or off, unless you agree in its window; with it off, and for `ccx q confirm`
-  always, you type the line yourself. What waits is listed under "waiting for you" as above, but for a queue file that was deleted: `ccx q ls` and `ccx q confirm` say that. A lower or a first cap is not held back. On a page that this AI opened, the same.
+  `run.paid_daily_usd`; `--budget` of a job that goes on is such a cap, for that job's own sub-agents. Nothing of that is done or started, whether the person check is on or off, unless you agree in its window; with it off,
+  you type the line yourself. What waits is listed under "waiting for you" as above, but for a queue file that was deleted: `ccx q ls` and `ccx q confirm` say that. A lower or a first cap is not held back. On a page that this AI opened, the same.
   On a resume or hand-over, ccx checks dollars and tokens separately. For each, the last cap named for the whole job
   counts, including 0 for no limit. A cap inherited from `[run]` follows the current setting. If you lower the default
   from $10 to $2, an AI needs your agreement to resume such a job at $9. If you raise it from $2 to $10, $9 fits.

@@ -64,6 +64,7 @@ class TestNoChanges(Env):
     def test_own_commit_is_a_change(self):
         # the builder committed its work: the tree matches HEAD, but HEAD moved, so it did change something
         env = {"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_COMMIT": "x is 2"}
+        subprocess.run(["git", "switch", "-qc", "mine"], cwd=self.work, check=True)       # on main the person looks first (ccx/outside.py)
         out = self.run_ccx("--check", "exit 0", env=env)
         self.assertEqual((out["status"], out["ok"]), ("done", True), out)
         self.assertNotIn("kind", out)

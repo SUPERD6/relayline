@@ -75,6 +75,8 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 
 上面的 `ccx run` 示例是只读任务。请在带 `README.md` 的项目文件夹里运行（用 README 里带 `--check` 的版本时还要是 git 仓库）。
 
+<a id="first-edit-in-a-new-project"></a>
+
 **新项目第一次改文件。** 第一次派可能改文件的任务时，`ccx run` 会先问你本人，同意一次对整个项目有效。
 在自己的终端里运行时，即使用了 `--bg`，也会在启动前询问 `[y/N]`。若启用了 Windows Hello，则改用窗口确认。
 如果 AI 或后台脚本代为派活，无法向你确认，任务就不会启动。先核对项目目录，同意后在自己的终端运行提示给出的命令，
@@ -90,7 +92,7 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 `--snapshot` / `--external-sync` 要改掉内容不同的 `layout.toml` 时也一样。
 
 `ccx uninstall` 只预览要移除的内容。`ccx uninstall --apply` 才移除列出的钩子、受管配置段等集成项。
-hub 里的数据和程序本身会保留。后续卸载步骤见[常见问题](faq.zh.md)。
+你的记录会留着，见[一步步怎么卸](#怎么卸掉)。
 
 没有 pipx？给它单独建一个虚拟环境一样能装：
 
@@ -240,6 +242,31 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
 - **不会接两遍：** 插件启用的工具里，`ccx sync` 把 Claude 的 hook 和这五个技能交给插件，并删掉它以前写的那份
   （`settings.json` 里 ccx 的 hook、各工具 `skills/` 里的链接）；Codex 的 hook 块不动。hook 仍有两份时 `ccx doctor` 会警告。
 
+<a id="give-work-out-from-antigravity"></a>
+
+**在 Antigravity 里派活**（实验性，你要才装）：打开以后，在 Antigravity 里说一句「让 Claude 做」，它就经 ccx 派出去，和在
+Claude Code、Codex 里一样。
+
+```bash
+ccx skills antigravity on             # 先看会改什么
+ccx skills antigravity on --apply     # 把 agent-delegate 技能链接进 ~/.gemini/config/skills，桌面应用、agy 和 IDE 都从这里读
+```
+
+然后在 Antigravity 里新开一个对话。在 `agy` 里打 `/skills` 能看到 `agent-delegate`（已经开着的对话打 `/skills reload` 重读）。Windows 上要 `agy` 1.6.2 或更新：
+更早的版本认不出 ccx 在那里建的那种链接（[它的更新记录](https://antigravity.google/changelog)）。
+
+- **问不问你**：Antigravity 跑命令前问不问你、让命令出沙箱前问不问你（ccx 必须出去跑，在沙箱里它写不了记录，也连不到另一家），看你在
+  Antigravity 里选的权限模式，有的模式不问就放行。想每件派出去之前都看一眼，就选会问的模式，并且只准这一次，不选总是允许。
+- ccx 自己要问你的事，比如[某个项目第一次让 AI 改文件](#first-edit-in-a-new-project)、给正在做的活调高上限，还是要在你自己的终端里打；
+  全部列在[只有你能定的事](threat-model.zh.md#只有你能定的事)。
+- 技能的介绍在 Antigravity 里每轮约占 100 token。
+- 关掉：`ccx skills antigravity off --apply`；`ccx uninstall --apply` 也会拿掉链接。同名的文件夹或链接不是 ccx 建的、或者 ccx 没有记录的，
+  只点名，不动。
+- ccx 换了位置或重新安装升级以后，用你终端里那份 ccx 跑一次 `ccx sync --apply`，链接就指到那一份。链接指空了 `ccx doctor` 会说。
+
+在 Linux 上用真的 `agy` 1.6.7 试过，模型和 Claude 都是假的；没在 Windows、桌面应用和 IDE 里跑过。技能放哪以
+[Antigravity 官方页](https://antigravity.google/docs/skills)为准（2027-01-01 读的）。
+
 **从克隆的仓库装**（要改代码，或者想让 `git pull` 直接升级接进 hub 的技能）：
 
 ```powershell
@@ -259,6 +286,39 @@ ccx selftest        # 每个已安装的智能体（按量付费的要用 --agen
 之后在 Codex 里打开 `/hooks`，信任 "ccx: shared memory delta" 这个 hook（只需一次）。
 
 已经有自己的共享配置（比如一个 AGENTS.md 两边都读、自己的同步脚本）？用 `ccx init --hub <路径> --snapshot AGENTS.md --external-sync "<你的同步命令>"` 接进去，ccx 不再改两边的说明文件，技能和 MCP 交给你的脚本。本机已经有另一个 hub，或 `layout.toml` 里是别的值时，它会停下说明，要替换就加 `--force`。
+
+### 怎么卸掉
+
+1. 先等手上的活和单子做完，或把它们停下，再关掉 `ccx ui` 和开着的 AI 对话。`ccx uninstall` 只列出会拿掉什么，什么都还没改。
+2. `ccx uninstall --apply` 拿掉 ccx 放进各家 AI 工具的东西：钩子、标记好的那几段、技能链接、MCP 服务。ccx 改它们的设置文件之前，
+   会在旁边留一份备份。备份里的内容如果现在的文件里都还有，或者是 ccx 自己写的（包括当时的共享记忆），
+   这份备份也一起删；ccx 自己建的文件和文件夹，拿完以后是空的，也删。你在 ccx 那一段里面写过东西的，会留一份带着它的备份，列表里会写。
+   ccx 不留备份的文件（如 `~/.claude.json`）里，`ccx mcp add` 加的那条要是你手动补过或改过设置，会跟着那条一起拿掉；预览时会先说。
+3. 最后它会列出还留着什么，每样都写明在哪、怎么删。下面这些是你的，所以留着：
+
+   | 什么 | 在哪 | 为什么留 |
+   |---|---|---|
+   | hub：每件活的记录、`ccx undo` 要用的东西、共享记忆，还有旁边 ccx 自己用的几个小文件 | `~/.ccx-hub`，除非你另选过 | 删了没法再做出来 |
+   | Claude Code 做过的活的对话，ccx 从它的列表里收起来的（`ccx archive`） | `~/.claude/ccx-archive` | 是你的对话。`ccx archive --restore` 取回要用到 hub 和程序；怎么手动放回去，列表里会写。Codex 做过的活，对话在 Codex 自己的归档里 |
+   | 写着 hub 在哪的那个文件 | `~/.ccx/config.toml` | 没有它，放在别处的 hub 就找不到了 |
+   | 可能有现在的设置里没有的内容的备份，和旧版 ccx 留的备份 | 在设置文件旁边，名字里有 `.ccx-backup-` 和日期 | 你可能想从里面找回点什么 |
+   | 用 DeepSeek 桌面版的话：ccx 上次改它的文件之前留的一份，和还没来得及写进去的改动 | `~/.dsh/storages`，名字里有 `.ccx-` | 前一份你可能想找回；后一份没有 ccx 就不起作用了 |
+   | 用过的话，还有 `.ccx` 文件夹、工作副本和 `ccx/...` 分支 | 在各个项目里面和旁边 | 里面可能有活 |
+
+4. 这些记录都不要了？列表里有一条命令，把 hub 和写着它在哪的文件一起删掉，路径是照你这台电脑写好的，从那里复制就行
+   （再运行一次 `ccx uninstall` 又会列出来）。它长这样，这里假设用户名叫 `you`：
+
+   ```bash
+   [ -d /home/you/.ccx-hub ] && rm -rf -- /home/you/.ccx-hub && rm -f -- /home/you/.ccx/config.toml
+   ```
+
+   ```powershell
+   if (Test-Path "C:\Users\you\.ccx-hub") { cmd /c rmdir /s /q "C:\Users\you\.ccx-hub"; if (-not (Test-Path "C:\Users\you\.ccx-hub")) { del "C:\Users\you\.ccx\config.toml" } }
+   ```
+
+   共享记忆、ccx 的设置和它的 MCP 服务清单也会一起删掉，都找不回来。hub 里还有你自己的技能或别的东西、hub 是个链接、
+   或者里面看不了时，列表不给这条命令，会说明要先看什么。路径里有少见的符号时也不给。
+5. 程序最后删：`pipx uninstall relayline`；用别的办法装的，照列表里写的做。
 
 ## 常用命令
 
@@ -403,6 +463,7 @@ ccx peek codex|claude|deepseek        # 共享工作上下文：看另一家在�
 ccx run --context auto|on|off ...     # 派活时附上主导最近的工作（auto：只给可写任务）
 ccx config set board.github owner/repo   # 可选：对话板同步到你自己的私人仓库（ccx board --sync）
 ccx skills find pdf 表格             # 先在共享技能库里找，别重复写
+ccx skills antigravity on|off [--apply]    # 实验性：给 Antigravity 装 agent-delegate 技能（见上文）
 ccx skills install [--replace] [--apply]   # 把仓库里的技能链接进 hub（默认先预演），以后 git pull 就是升级
 ccx improve add <技能> "遇到的具体问题" --fix "怎么改"   # 不推荐：改进项走 GitHub issue
 ccx mem add "一句话" --by claude     # 写入共享记忆

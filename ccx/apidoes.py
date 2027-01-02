@@ -289,7 +289,7 @@ class Does:
         finally:
             if "paused" in before:                         # `ccx stop --all` keeps new jobs out; asked for here, only while it works
                 if not before.pop("paused"):
-                    stop.dispatch_mark(self.p).unlink(missing_ok=True)
+                    stop.unmark(self.p)
                 note(before)
         for q in {*before["lists"], *said}:
             if q.startswith("q-") and stop.queue_runs(self.p, q) and not stop.queue_request(self.p, q).exists():

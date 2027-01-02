@@ -2,7 +2,7 @@
 
 [English](git-pending.md) · 中文
 
-每次运行结束时，保存的记录和主导收据新增 `git_pending`。这个只读检测不改变原有字段、判定或退出码。
+每次运行结束时，保存的记录新增 `git_pending`；主导收据只在有待办或读不到时才带它（`output.lead full` 时总是带）。这个只读检测不改变原有字段、判定或退出码。
 `unmerged`、`conflict_markers`、`resolved_unstaged` 和 `unsafe_paths` 使用仓库相对路径；`operations`
 列出进行中的 merge、rebase、cherry-pick；`steps` 列出尚需完成的 Git 步骤。无法检测时写
 `status: "Unknown"`，不能当作没有待办。需要关注时主导视图展开完整收据，recap 也提示未完成步骤。
