@@ -1159,6 +1159,30 @@ def test_what_parts_share_is_asked_about_when_each_has_a_lower_cap_of_its_own(re
     assert ask(capsys, *stray(repo, capsys, ev="update", id="q1", **line))[0] == 0 and may() == 2.5
 
 
+def test_a_part_of_nothing_has_its_own_cap_and_no_other(repo, window, person, capsys):
+    person()
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", part=True, cap_own=True, cap_within=True, max_usd=3)
+    q = queue.load(repo)
+    assert queue.may_cost(q, q["items"]["q1"], 10) == 3
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q1", max_usd=50))[0] == 0 and "上限 cap q1 $3 -> $50" in window.shown[-1]
+
+
+def test_the_window_says_which_caps_rise_and_which_are_gone(repo, window, person, capsys):
+    person()
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=10)
+    queue.add_split(repo, queue.load(repo)["items"]["q1"], [{"title": "t", "brief": "b", "deps": []}])
+    queue.update(repo, "q2", cap_own=True, cap_within=True, max_usd=3)
+    with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+        out.write(json.dumps({"ev": "update", "id": "q1", "max_usd": 50, "ts": 1}) + "\n")
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q2", max_usd=8))[0] == 0
+    assert all(x in window.shown[-1] for x in ("上限 cap q1 $10 -> $50", "上限 cap q2 $3 -> $8", "合用的上限 shared cap q2 $10 -> $50"))
+    queue.update(repo, "q1", max_usd=2)
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q2", cap_own=False, max_usd=None))[0] == 0
+    assert "少了这份上限 a cap that is gone q2 $8" in window.shown[-1]
+
+
 def test_a_piece_that_ends_while_the_window_is_open_takes_no_yes_away(repo, window, person, capsys):
     person()
     queue.add(repo, "one", "one")

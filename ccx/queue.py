@@ -2083,7 +2083,8 @@ def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float
 
 def used_up(q: dict, it: dict, usual: float | None) -> dict:
     """The piece whose cap leaves the least for this part."""
-    return min(((x, who) for x, who in _left_over(q, it, usual, True) if x), key=lambda x: x[0], default=(0, payer(q, it)))[1]
+    both = zip(_left_over(q, it, usual, True), _left_over(q, it, usual, False))        # held by a part at work is not used up
+    return min(((x, free, who) for (x, who), (free, _) in both if x), key=lambda x: x[:2], default=(0, 0, payer(q, it)))[2]
 
 
 def _left_over(q: dict, it: dict, usual: float | None, held: bool) -> list[tuple[float | None, dict]]:
@@ -2095,9 +2096,9 @@ def caps_over(q: dict, it: dict, usual: float | None):
     """Every cap that holds for this piece, the nearest first: (`shared_cap`, the piece whose cap that is)."""
     while True:
         yield shared_cap(q, it, usual), (who := payer(q, it))
-        if not who.get("cap_within"):
-            return
         it = without_own(who)                                          # its own cap gave it nothing more: the one above holds too
+        if not who.get("cap_within") or payer(q, it)["id"] == who["id"]:
+            return
 
 
 def _rest(q: dict, it: dict, who: dict, whole: float, held: bool) -> float:

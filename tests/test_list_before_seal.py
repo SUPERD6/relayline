@@ -168,7 +168,12 @@ def test_nor_do_the_parts_of_one_that_was_given_less(tmp_path):
     for i in (a, b):
         wq.update(tmp_path, i, status="doing", cap_now=2)
     assert may(two) == 6                                                   # they hold what they may still spend
+    wq.update(tmp_path, a, cap_now=4)
     wq.update(tmp_path, b, status="todo")
+    wq.update(tmp_path, two, status="done", cost_usd=10)
+    q = wq.load(tmp_path)
+    assert wq.used_up(q, q["items"][b], None)["id"] == whole               # the other is only held by the part at work
+    wq.update(tmp_path, two, status="todo", cost_usd=0)
     wq.update(tmp_path, a, status="done", cost_usd=12, cap_own=True, cap_within=False, max_usd=12)       # a person gave this one more
     assert may(two) > 3
     q = wq.load(tmp_path)

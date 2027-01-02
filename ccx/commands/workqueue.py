@@ -416,8 +416,8 @@ def _rises(was, now) -> dict[tuple[str, str], str]:
     if was is None or now is None:
         return {("读不出最多能花多少 / ccx cannot read what may be spent then", ""): ""}
 
-    def change(had: float, has: float, more: str = "") -> str:
-        return " -> ".join("不限 no limit" if x == math.inf else f"${Decimal(f'{x:.15g}'):f}" for x in (had, has)) + more
+    def change(*amounts: float, more: str = "") -> str:
+        return " -> ".join("不限 no limit" if x == math.inf else f"${Decimal(f'{x:.15g}'):f}" for x in amounts) + more
     out, cap_, own_, spent_ = {}, "上限 cap", "预算 budget", SPENT
     if now[0] > was[0]:
         out[cap_, "queue"] = change(was[0], now[0])
@@ -427,14 +427,18 @@ def _rises(was, now) -> dict[tuple[str, str], str]:
         had, new, cap = was[2].get(i), "" if i in was[2] else " (新的 new)", min(caps.values())
         least = min(had[0].values()) if had else was[3]
         if cap > least:
-            out[cap_, i] = change(least, cap, new)
+            out[cap_, i] = change(least, cap, more=new)
         if had:                     # each cap by itself: which of them holds a piece back depends on what others have spent of it
-            out |= {(cap_, who): change(x, caps[who]) for who, x in had[0].items() if caps.get(who, 0) > x}
-            if i in was[4] - now[4] or any(x < math.inf and who not in caps for who, x in had[0].items()):
+            for who, x in had[0].items():
+                if who not in caps and x < math.inf:
+                    out["少了这份上限 a cap that is gone", i] = change(x)
+                elif caps.get(who, 0) > x and (how := change(x, caps[who])) != out.get((cap_, i)):
+                    out[cap_ if who == i else "合用的上限 shared cap", i] = how          # the last is the one of the piece split first
+            if i in was[4] - now[4]:
                 out[COUNTS, i] = ""
         had = (least, *(had[1:] if had else (math.inf, 0)))
         if own > had[1]:
-            out[own_, i] = change(had[1], own, new)
+            out[own_, i] = change(had[1], own, more=new)
         if min(cap, own) < math.inf and cost < had[2]:
             out[spent_, i] = change(had[2], cost)
         if min(was[0], *had[:2]) < math.inf and _counts_less(was[5].get(i) or _counted({}), now[5][i]):
