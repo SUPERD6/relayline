@@ -1120,8 +1120,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             row["model_mismatch"] = True                  # said, not a reason to stop (#917 §4)
         elif same is None and rec.get("actual_model"):
             row["model_check"] = "cannot be checked: the pinned alias switches model by phase"
-        if res.get("files_changed") and s.mode == "write":
-            row.update({k: res[k] for k in ("files_changed", "files_changed_more") if k in res})
+        if (res.get("files_changed") or res.get("changed_not_said")) and s.mode == "write":
+            row.update({k: res[k] for k in ("files_changed", "files_changed_more", "changed_not_said", "changed_not_said_more") if k in res})
         gitconfig.note(row, rec.get("git_config_changed"), rec.get("git_held"))
         remotemain.note(row, rec)
         own_files.note(row, own_files.of_run(rec))
@@ -1557,7 +1557,8 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
         out["unverified"] = last_build["not_tested"]
     changed = [s for s in out["stages"] if s.get("files_changed")]
     out["changes"] = ({"where": out["cwd"], "by_runs": {s["run_id"]: s["files_changed"] for s in changed}}
-                      if changed else {"where": out["cwd"], "by_runs": {}, "note": "no stage changed a file"})
+                      if changed else {"where": out["cwd"], "by_runs": {}, "note": "no stage said it changed a file: see `changed_not_said`"
+                            if any(s.get("changed_not_said") for s in out["stages"]) else "no stage changed a file"})
     undo, unread = _undo_order(p, out)
     out.pop("undo", None)
     out.pop("undo_unclear", None)

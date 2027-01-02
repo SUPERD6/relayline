@@ -13,6 +13,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from . import beside, check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, own_files, projects, recover, remotemain, viewdata
@@ -46,8 +47,18 @@ def clean(value, commits: bool = False) -> str:
     return (redact_agreed if commits else redact_all)(text).strip()
 
 
+def _line(text: str, size: int, commits: bool) -> str:
+    return one_line(clean(text, commits), size)
+
+
+_short_line = lru_cache(maxsize=20_000)(_line)
+
+
 def line(value, size: int, commits: bool = False) -> str:
-    return one_line(clean(value, commits), size)
+    """The page asks for the title of every job each time it looks: the answer for a short text is kept, since finding keys
+    in it takes most of that."""
+    text = str(value or "")
+    return (_short_line if len(text) < 1000 else _line)(text, size, commits)
 
 
 def told(what, p, lang: str | None) -> str:

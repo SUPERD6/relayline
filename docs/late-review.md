@@ -42,6 +42,8 @@ An agent billed per token gives late reviews only where you wrote it as a review
 its share of the day's money, that agent is not asked again before the next day, for no review at all, unless you raise
 the limit it ran into (`daily_usd` or `run.paid_daily_usd`); another one that can work again is.
 
+A review of a piece of the queue also waits while the budget of its queue or piece is used up or its list is stopped.
+
 **What is reviewed.** The files as the run left them, in a temporary copy: work that goes on in the folder is neither
 stopped nor mixed in. The mark, the files, the run's record, its session and its worktree are kept until then, over a
 restart too; `ccx project close` counts such work as unfinished ([tidy.md](tidy.md)).

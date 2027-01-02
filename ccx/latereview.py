@@ -281,10 +281,14 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
 
 def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tuple[dict, str | None]:
     """(the review, the run's kind when it found problems)."""
+    from .piececost import why_no_more
     from .workspace import run_snapshot
     if (later := _went_on(p, rec["run_id"], whole=True)) and (said := _said_there(p, later)):
         said.update(_together(list((note.get("parts_done") or {}).values())))
         return said, "review_failed" if said["verdict"] == "issues" else None          # its fix round is over
+    if why := why_no_more(rec, lost=False):
+        raise NotNow(why, by_hand=f"{why}: raise it or look at the change yourself; `ccx owed --run {rec['run_id']}` has it reviewed then"
+                     if "budget" in why else f"{why}: look at the change yourself")
     cfg = joblimits.within(cfg, rec.get("job_limits"))
     parts, waiting, nobody = _plan(p, cfg, rec)
     snap = run_snapshot(p, rec)
@@ -787,7 +791,8 @@ def _parts_with_fix(rec: dict, first: dict, review: dict) -> list[dict]:
 
 def _why_no_fix(p: Paths, rec: dict, note: dict) -> str | None:
     from .workspace import full_tree
-    from .queuerules import piece_of, why_no_more
+    from .piececost import why_no_more
+    from .queuerules import piece_of
     v, piece = rec.get("verdict") or {}, piece_of(rec)
     if piece.get("merged") or piece.get("verdict") is not None:
         v = {"ok": piece.get("verdict") is not False}
@@ -827,7 +832,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     """Hand the problems back to the agent that wrote the change, once, as after any review. What came of it."""
     from . import delegate, folderhold
     from .livecap import flag
-    from .queuerules import why_no_more
+    from .piececost import why_no_more
     from .request import Request
     from .review import fix_rereview
     from .workspace import run_snapshot, write_end_tree
@@ -883,9 +888,9 @@ def _change(p: Paths, rid: str, **fields) -> None:
 
 
 def _count(rec: dict, cost: dict) -> None:
-    from . import queuerules
+    from . import piececost
     with suppress(Exception):                             # accounting only
-        queuerules.late_cost(rec, cost.get("usd") or 0, bool(cost.get("usd_unknown")))
+        piececost.late_cost(rec, cost.get("usd") or 0, bool(cost.get("usd_unknown")))
 
 
 def _ended(run: dict) -> bool:
@@ -902,7 +907,6 @@ def _take_over(p: Paths, rec: dict, fix: dict) -> None:
         if review is not fix.get("review") and review:
             fix["review"] = review
             _change(p, fix["run_id"], review=review)
-    _count(rec, {"usd": _spent(fix), "usd_unknown": _unknown(fix)})
     with suppress(Exception):
         if (_ended(fix) or told) and queuerules.piece_of(rec):
             lanes.commit_block(fix)                       # as `ccx q run` does: a merge of the piece takes commits only

@@ -26,6 +26,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -40,6 +41,7 @@ from .config import Paths, claude_home, load_config
 from .memory import append_separator, loads_line, log_lines, read_log_text
 from .newname import rename_new as _posix_rename_new
 from .agents import bin_argv
+from .gitpaths import is_link_or_reparse
 from .runners import exe_path, group_flags, kill_tree
 from .sessionguard import guarded, running_sessions
 
@@ -316,15 +318,39 @@ def _claude_transcript(sid: str) -> Path | None:
     return claude_session_file(sid, claude_home())
 
 
+def shelf() -> Path:
+    """Where the conversations of Claude Code go that ccx takes out of its list."""
+    return claude_home() / "ccx-archive"
+
+
 def _archive_path(original: Path) -> Path:
-    return claude_home() / "ccx-archive" / original.parent.name / original.name
+    return shelf() / original.parent.name / original.name
+
+
+def shelved() -> list[Path] | None:
+    """Every file and link on the shelf; None when not all of it can be looked at."""
+    def fail(e: OSError):
+        raise e
+    try:
+        return [x for at, folders, files in os.walk(shelf(), onerror=fail) for name in (*files, *folders)
+                if (x := Path(at, name)) and (name in files or is_link_or_reparse(x))]
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+
+
+def kept_originals() -> list[Path]:
+    """What `_retain_transcript` put beside a conversation (eight digits are a date, so a person's)."""
+    return sorted(f for top in (shelf(), claude_home() / "projects") for f in top.glob("*/*.jsonl.*.bak")
+                  if re.search(r"\.jsonl\.(?![0-9]{8}\.)[a-z0-9_]{8}\.bak\Z", f.name))
 
 
 def _left_archived(sid: str) -> list[Path]:
     """The original paths of this session's files in ccx-archive. For a session the journal does not know: an archive
     that was cut off, or could not be recorded, after the move (#1473). The folder there names the project folder."""
     return [claude_home() / "projects" / f.parent.name / f.name
-            for f in sorted((claude_home() / "ccx-archive").glob(f"*/{glob.escape(sid)}.jsonl"))]
+            for f in sorted(shelf().glob(f"*/{glob.escape(sid)}.jsonl"))]
 
 
 def _several(sid: str, left: list[Path]) -> str:
@@ -409,6 +435,13 @@ def _dsh_files() -> tuple[Path, Path]:
     from .agents.dsh import dsh_home
     f = dsh_home() / "storages" / "workspace.json"
     return f, f.with_name(f.name + ".ccx-pending.json")
+
+
+def dsh_left() -> tuple[Path | None, Path | None]:
+    """(the copy of the desktop app's file from before ccx's last change, the changes that wait until the app is closed)."""
+    f, pend = _dsh_files()
+    copy = f.with_name(f.name + ".ccx-backup")
+    return copy if os.path.lexists(copy) else None, pend if os.path.lexists(pend) else None
 
 
 def _dsh_pending(pend: Path) -> dict | None:

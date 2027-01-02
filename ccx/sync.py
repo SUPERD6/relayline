@@ -35,7 +35,8 @@ if sys.version_info >= (3, 11):
 
 from . import backup, bashname, memory, synced, waitlist
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
-from .marked import BEGIN, END, upsert_block
+from .gitpaths import is_link_or_reparse
+from .marked import BEGIN, END, block_of, upsert_block
 from .agents import all_adapters, bin_argv, find_bin, get
 from .childenv import for_questions
 from .semantic_cli import direct_argv
@@ -344,7 +345,7 @@ def sync_memory(p: Paths, plan: Plan, *, existing_only: bool = False) -> None:
             body = lead_memory_block(p, agent) + ("" if p.memory_index.exists() or minimal_context_on(p)
                                                   else "\n" + memory.SNAPSHOT_TEMPLATE)
         new = upsert_block(old, "memory", body)
-        _note_parts(p, plan, upsert_block("", "memory", body).strip("\n"))
+        _note_parts(p, plan, block_of("memory", body))
         if new != old:
             plan.do(f"{'update managed block in' if cf.exists() else 'create'} {cf}"
                     + ("" if cf.exists() else " with the managed block"), lambda cf=cf, new=new: _write(cf, new))
@@ -1149,6 +1150,9 @@ def as_they_are(apply: bool) -> tuple[dict[Path, bytes], list[Path]]:
             made += filter(None, [synced.keep(f, raw)])
         except OSError:
             if b"ccx" in raw:                                # else nothing of it is going to change
+                for x in made:                               # nothing is changed then, so nobody needs these
+                    with contextlib.suppress(OSError):
+                        x.unlink()
                 raise
     return found, made
 
@@ -1237,6 +1241,17 @@ def uninstall(p: Paths, apply: bool, before: tuple[dict[Path, bytes], list[Path]
         plan.do("then remove the copies of settings ccx made (`.ccx-backup-` in the name) that say nothing the settings do not say, "
                 "and a file of these that is empty then, if ccx has no copy of one from before it")
     bashname.remove(p, plan)
+    from . import archive
+    at = archive.shelf()
+    if at.is_dir() and not is_link_or_reparse(at) and archive.shelved() == []:
+
+        def drop():
+            with contextlib.suppress(OSError):               # one is in use, or has something in it again
+                for x, *_ in os.walk(at, topdown=False):
+                    os.rmdir(x)
+            if at.exists():
+                plan.warnings.append(f"{at} could not all be removed (is it in use?): look in it, then delete it yourself")
+        plan.do(f"remove {at}: nothing is in it, ccx had put conversations there", drop)
     if waitlist.left(p):
         plan.do("remove the Windows alarm for work that goes on by itself", lambda: waitlist.clear(p))
     if not plan.actions:

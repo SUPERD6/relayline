@@ -10,7 +10,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from ccx import cli, firstchange, howinstalled, leftover, selfcheck, stop, sync, synced
+from ccx import archive, cli, firstchange, howinstalled, leftover, selfcheck, stop, sync, synced
 from ccx.config import Paths
 
 
@@ -172,6 +172,75 @@ def test_what_was_added_to_a_server_of_ccx_s_is_in_a_copy(machine, edit, tmp_pat
     assert kept == ([] if edit == "none" else [text])
 
 
+def test_conversations_ccx_put_aside_are_named(machine, capsys):
+    at, kept = machine / ".claude" / "ccx-archive" / "-code", machine / ".claude" / "projects" / "-code" / "a.jsonl.x1_abcde.bak"
+    assert archive.shelf() == at.parent and not [x for x in leftover.left(hub(machine)) if "ccx-archive" in x]
+    at.mkdir(parents=True)
+    (at / "a.jsonl").write_text("{}", encoding="utf-8")
+    kept.parent.mkdir(parents=True)
+    kept.write_text("{}", encoding="utf-8")
+    assert cli.main(["uninstall", "--apply"]) == 0
+    out = capsys.readouterr().out.partition("is still there")[2]
+    assert (at / "a.jsonl").is_file() and kept.is_file() and str(kept) in out
+    assert f"- {at.parent}: 1 conversation of jobs" in out and str(machine / ".claude" / "projects") in out
+    assert out.index(str(at.parent)) < out.index("the record of ")                             # its way back needs the hub
+    (at / "a.jsonl").unlink()
+    kept.unlink()
+    for when in ("old", "20261231"):
+        (kept.parent / f"mine.jsonl.{when}.bak").write_text("", encoding="utf-8")
+    assert cli.main(["uninstall"]) == 0
+    out = capsys.readouterr().out
+    assert at.is_dir() and f"remove {at.parent}: " in out and "onversations of jobs" not in out and "mine.jsonl" not in out
+    (at / "x").write_text("", encoding="utf-8")
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert str(at / "x") in said(machine, "no conversations any more") and f"remove {at.parent}: " not in capsys.readouterr().out
+    (at / "x").rename(at / "a.jsonl.x1_abcde.bak")
+    assert "may say more" in said(machine, "a.jsonl.x1_abcde.bak")
+    (at / "a.jsonl.x1_abcde.bak").unlink()
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert not at.parent.exists() and "conversations of jobs" not in capsys.readouterr().out
+
+
+def test_a_shelf_that_cannot_be_looked_at_is_not_called_empty(machine, monkeypatch, capsys):
+    (archive.shelf() / "-code").mkdir(parents=True)
+    real = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda at=".": (_ for _ in ()).throw(PermissionError(13, "no")) if str(at).endswith("-code") else real(at))
+    assert cli.main(["uninstall", "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert f"{archive.shelf()}: conversations" in out and f"remove {archive.shelf()}" not in out
+
+
+def test_what_ccx_keeps_beside_the_deepseek_app_is_named(machine, monkeypatch):
+    f = machine / ".dsh" / "storages" / "workspace.json"
+    f.parent.mkdir()
+    f.write_text('{"global": {"archivedSessionIds": []}}', encoding="utf-8")
+    for app, name in (("closed", "workspace.json.ccx-backup"), ("open", "workspace.json.ccx-pending.json")):
+        monkeypatch.setenv("CCX_DSH_DESKTOP", app)
+        assert not [x for x in leftover.left(hub(machine)) if name in x]
+        assert archive.dsh_mark(app, True)[0]
+        assert said(machine, name).startswith(f"{f.with_name(name)}: ")
+    now = f.read_bytes()
+    monkeypatch.setenv("CCX_DSH_DESKTOP", "closed")
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert f.read_bytes() == now
+
+
+def test_no_copies_stay_when_one_could_not_be_made(machine, monkeypatch):
+    (machine / ".claude" / "settings.json").write_text('{"language": "en"}', encoding="utf-8")
+    assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
+    [x.unlink() for d in (".claude", ".codex") for x in (machine / d).glob("*.ccx-backup-*")]
+    before, real = files(machine), synced.shutil.copy2
+
+    def full(a, b):
+        real(a, b)
+        if Path(a).name == "config.toml":
+            raise OSError(28, "no space left")
+    monkeypatch.setattr(synced.shutil, "copy2", full)
+    with pytest.raises(OSError):
+        sync.uninstall(hub(machine), True)
+    assert files(machine) == before
+
+
 def test_settings_ccx_cannot_read_are_left_with_nothing_beside_them(machine):
     f = machine / ".claude" / "settings.json"
     f.write_text('{"language": "en"} // mine', encoding="utf-8")
@@ -181,7 +250,7 @@ def test_settings_ccx_cannot_read_are_left_with_nothing_beside_them(machine):
 
 def test_a_copy_that_cannot_be_read_stops_nothing(machine, monkeypatch, capsys):
     f = machine / ".claude" / "CLAUDE.md"
-    f.write_text("# mine\n", encoding="utf-8")
+    f.write_bytes(b"# mine\n")
     assert cli.main(["sync", "--apply", "--only", "memory,hooks"]) == 0
     bad, real = next(f.parent.glob("CLAUDE.md.ccx-backup-*")), Path.read_bytes
     monkeypatch.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(PermissionError(13, "no")) if self == bad else real(self))
@@ -265,6 +334,7 @@ def test_links_are_not_followed_and_their_folder_goes(machine, tmp_path):
     copy = machine / ".claude" / "settings.json.ccx-backup-20260101"
     copy.symlink_to(real)
     (machine / ".gemini" / "skills").mkdir()                                                   # empty, and not made by ccx
+    (hub(machine).skills / "x").mkdir(parents=True)
     for folder in (".claude", ".codex", ".gemini"):
         sync.link_noted(hub(machine), hub(machine).skills / "x", machine / folder / "skills" / "x")
     (machine / ".codex" / "skills" / "mine").mkdir()
@@ -292,7 +362,7 @@ def test_a_copy_that_cannot_be_deleted_fails_nothing(machine, monkeypatch, capsy
 
 
 def typed(home: Path) -> str:
-    return said(home, "in one command").partition("close `ccx ui` first): ")[2]
+    return said(home, "in one command").partition("with the AI tools first): ")[2]
 
 
 def test_the_one_command_takes_the_records_and_nothing_a_link_leads_to(machine, tmp_path):
@@ -332,6 +402,9 @@ def test_no_one_command_where_it_would_take_more(machine, monkeypatch):
     (p.hub / "mcp" / "my-server.py").write_text("", encoding="utf-8")
     assert "my-server.py" in said(machine, "take out what you want to keep") and not [x for x in leftover.left(p) if "in one command" in x]
     (p.hub / "mcp" / "my-server.py").unlink()
+    (p.memory / "my-notes.md").write_text("", encoding="utf-8")
+    assert "my-notes.md" in said(machine, "take out what you want to keep") and not [x for x in leftover.left(p) if "in one command" in x]
+    (p.memory / "my-notes.md").unlink()
     (p.hub / ".DS_Store").write_text("", encoding="utf-8")
     assert typed(machine)
     (p.hub / "my-notes").mkdir()

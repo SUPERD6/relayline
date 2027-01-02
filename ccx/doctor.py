@@ -10,7 +10,7 @@ from contextlib import nullcontext, suppress
 
 from . import memory, printed
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
-from .config import Paths, claude_home, codex_home, codex_write_reach, load_config, worktree_location
+from .config import LimitWrong, Paths, claude_home, codex_home, codex_write_reach, load_config, usual_cap, worktree_location
 from .osproc import ask_text as _run
 from .agents import bin_argv, find_bin
 from .runners import which as runners_which
@@ -503,6 +503,17 @@ def day_money_row(p: Paths) -> tuple[str, str] | None:
     return ("WARN", "; ".join(dict.fromkeys(wrong.values()))) if wrong else None
 
 
+def job_caps_row(p: Paths) -> tuple[str, str] | None:
+    """A cap of every job (`max_tokens`: of `ccx run` and `ccx resume`) that is written wrong: it stops them. None: both are right."""
+    cfg, said = load_config(p), []
+    for key, what in (("max_usd", "a queue or `ccx resume`"), ("max_tokens", "`ccx resume`")):
+        try:
+            usual_cap(cfg, key)
+        except LimitWrong as e:
+            said.append(f"{e}. Until then a new `ccx run` starts only with a --{key.replace('_', '-')} of its own, {what} not at all")
+    return ("FAIL", "; ".join(said)) if said else None
+
+
 def worktree_row(p: Paths) -> tuple[str, str]:
     """Placement for new worktrees; existing runs keep the cwd saved in their records."""
     from .workspace import SIBLING_WORKTREE_DIR
@@ -704,6 +715,8 @@ def _doctor(p: Paths, unread: list[Path], codex_lead: bool, verbose: bool) -> bo
         add("goes on by itself", *row)
     if row := day_money_row(p):
         add("daily limits", *row)
+    if row := job_caps_row(p):
+        add("cap of a job", *row)
     add("routing prior", *routing_prior(p))
     add("tier policy", *tier_policy_check(p))
     if lay is None:
