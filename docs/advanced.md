@@ -57,7 +57,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `project` | the project layer (`.ccx/`): `init`, `status`, `compact` | Shipped |
 | `fresh` | hand a long conversation to a fresh one of the same tool: `--as`, `--session`, `--note`, `--no-model`, `--max-chars`, `--launch`; `--minutes`, `--b`, `--risk` only with `lead.model_by_task` | Shipped; the model-by-task part is Measured, not recommended (Unknown) |
 | `inbox` | not recommended (give the session the file's path instead): keep a file or an email the user gave you in `.ccx/inbox` with one journal line: `--file`, `--name`, `--by` | Shipped |
-| `skills` | `find` (search the shared library), `install` (`--apply`, `--replace`), `stats` | Shipped |
+| `skills` | `find` (search the shared library), `install` (`--apply`, `--replace`), `stats`; `antigravity on`, `off` (`--apply`): [the skill for Antigravity](install.md#give-work-out-from-antigravity) | Shipped; `antigravity` Experimental (real `agy` on Linux with stand-in models) |
 
 ### Accounting and reports
 
@@ -90,7 +90,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `sync` | link skills, memory, hooks and MCP into both tools, and on Windows add a `ccx` for Git Bash where only a `ccx.cmd` is on PATH (`command`); dry run unless `--apply`; `--only skills,memory,hooks,mcp,command` | Shipped |
 | `config` | `set`, `get`, `list` | Shipped |
 | `mcp add`, `mcp status`, `mcp remove`, `mcp config` | connect the project of this folder to the Claude Code, Codex and Antigravity installed here over MCP, through each tool's own command, and look whether it works; `config NAME` prints the entry for another program; dry run unless `--apply`; `--jobs look` (default), `read` or `write`, `--check NAME=COMMAND`, `--max-usd` ([guide](mcp-jobs.md#connect-it)) | Experimental |
-| `uninstall` | remove ccx hooks and blocks and the skill links `ccx sync` and `ccx skills install` made and the MCP servers `ccx sync` and `ccx mcp add` added; what was changed since, or has no record, stays and is named. It deletes no records: the end lists what is still there (your hub, copies of settings, `.ccx` folders in projects, the program), where, and how to remove it; dry run unless `--apply` | Shipped |
+| `uninstall` | remove ccx hooks and blocks and the skill links `ccx sync`, `ccx skills install` and `ccx skills antigravity` made and the MCP servers `ccx sync` and `ccx mcp add` added; what was changed since, or has no record, stays and is named. It deletes no records: the end lists what is still there (your hub, copies of settings, `.ccx` folders in projects, the program), where, and how to remove it; dry run unless `--apply` | Shipped |
 | `repair` | re-count ledger rows written before a counting fix; dry run unless `--apply` | Shipped |
 | `agents` | each agent CLI: vendor, abilities, tested version | Shipped |
 | `models` | which model each tool runs; `use MODEL --for OLD` (`--agent`), `back` (`--agent`), `--check` (ask the tools for new ones), `--json`: [details](features.md#tiers-configtierstoml-override-in-hubccxtierstoml) | Experimental (engineering checks only) |

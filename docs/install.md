@@ -88,6 +88,8 @@ To use the latest code that has not been released yet: `pipx install git+https:/
 
 The `ccx run` example is read-only. Run it from a project folder containing `README.md` (a git repository for the README's `--check` version).
 
+<a id="first-edit-in-a-new-project"></a>
+
 **First edit in a new project.** Before the first job that can change files, `ccx run` asks for your permission
 and remembers your approval for this project. In your own terminal it asks `[y/N]` even with `--bg`, or uses Windows Hello
 if enabled. If an AI or background script cannot get your confirmation, the job does not start. Check the
@@ -293,6 +295,34 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 - **No double wiring:** where the plugin is enabled, `ccx sync` leaves the Claude hooks and the five skills to it and
   takes out the copies it wrote earlier (`ccx:` hooks in `settings.json`, links in the tools' `skills/` folders);
   Codex's hook block stays. `ccx doctor` warns if a hook is still there twice.
+
+<a id="give-work-out-from-antigravity"></a>
+
+**Give work out from Antigravity** (experimental, only when you ask for it): with this on, "let Claude do it", said in
+Antigravity, goes out through ccx, as it does in Claude Code and Codex.
+
+```bash
+ccx skills antigravity on             # shows what it would do
+ccx skills antigravity on --apply     # links the agent-delegate skill into ~/.gemini/config/skills, where the app, agy and the IDE look
+```
+
+Then open a new conversation in Antigravity. In `agy`, `/skills` lists `agent-delegate` (`/skills reload` reads it in a conversation
+that is open). On Windows it takes
+`agy` 1.6.2 or later: before that it did not follow the kind of link ccx makes there ([its changelog](https://antigravity.google/changelog)).
+
+- **Whether you are asked** before Antigravity runs a command, and before it runs one outside its sandbox (ccx has to: in there it
+  cannot write its records or reach the other agent), depends on the permission mode you chose in Antigravity: some let it
+  through without a question. To see each job before it goes out, choose one that asks, and allow it this once, not always.
+- What ccx asks you yourself, such as the [first time AIs may change a project](#first-edit-in-a-new-project) or a higher limit for a
+  job that is under way, you still type in a terminal of your own; the whole list: [what only you decide](threat-model.md#what-only-you-decide).
+- The skill's description takes about 100 tokens of every turn in Antigravity.
+- Off again: `ccx skills antigravity off --apply`; `ccx uninstall --apply` takes the link out too. A folder or link of that name that
+  ccx did not make, or has no record of, is named and left.
+- After ccx moved or was updated by a new install, run `ccx sync --apply` once, with the ccx of your terminal: the link then leads to
+  that copy. `ccx doctor` says when it leads nowhere.
+
+Tried with the real `agy` 1.6.7 on Linux, a stand-in for its model and a stand-in for Claude; not on Windows, nor in the desktop app
+or the IDE. Where skills go: [Antigravity's own page](https://antigravity.google/docs/skills), read 2027-01-01.
 
 **From a clone** (to develop, or to let `git pull` upgrade the skills linked into your hub):
 
@@ -527,6 +557,7 @@ ccx peek codex|claude|deepseek        # shared work context: what another tool's
 ccx run --context auto|on|off ...     # attach the lead's recent work to a delegated task (auto: write tasks only)
 ccx config set board.github owner/repo   # optional: mirror the board to a PRIVATE repo of yours (ccx board --sync)
 ccx skills find pdf table             # search the shared skill library before writing a new skill
+ccx skills antigravity on|off [--apply]    # experimental: the agent-delegate skill for Antigravity (see above)
 ccx skills install [--replace] [--apply]   # link this repo's skills into the hub (dry run first), so `git pull` upgrades them
 ccx improve add <skill> "concrete problem" --fix "what to change"   # not recommended: file a GitHub issue instead
 ccx mem add "one sentence" --by claude    # shared memory

@@ -90,7 +90,7 @@ TABLE = {
     **{x: (lambda a: "settings", TOLD) for x in (("roles", "set"), ("roles", "unset"), ("models", "use"), ("models", "back"))},
     ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),      # what it asks at the end: setup.ask_paid
     ("init", None): (lambda a: _hub(a) and "settings", True),
-    ("skills", "install"): (lambda a: a.apply and "settings", False),
+    **{("skills", x): (lambda a: a.apply and "settings", False) for x in ("install", "antigravity")},
     ("mcp", "add"): (lambda a: a.apply and _connects(a), lambda a: _connects(a) != "settings"),
     ("mcp", "remove"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run

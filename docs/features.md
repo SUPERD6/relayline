@@ -1805,7 +1805,7 @@ unavailable. If `[run]` is malformed in `settings.toml`, repair the table there 
 `[run]`, repair it there or explicitly set `run.paid_daily_usd`. Changing another run setting does not lift the restriction.
 Restoring paid work requires the same approval as raising a cap. `ccx setup --restore` refuses while the total here is invalid.
 
-**Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
+**Antigravity CLI (`agy`, experimental).** Sub-agent only, but it can [give work out with ccx when you say so](install.md#give-work-out-from-antigravity). Tested with stand-ins, and run on Linux with the real `agy`
 1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613) and
 a few small write tasks, given to it or taken over; nothing over ACP has been run with an account. It can also be driven over ACP, off
 as shipped ([what that is, how it differs, how to switch it on](acp.md)). Install and sign in to `agy` yourself, then
