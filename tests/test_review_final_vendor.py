@@ -27,7 +27,7 @@ def _run(tmp_path, monkeypatch, start, mode, *, fallback=None, config=""):
     if fallback:
         env[f"FAKE_STATUS_{start.upper()}"] = "quota"
     code, out = run_ccx(env, "run", "--from", "user", "--to", start, "--tier", "T2", "--mode", "write",
-                        "--worktree", "--no-escalate", "--review", "on", "--check", "python a.py",
+                        "--worktree", "--no-escalate", "--review", "on", "--check", 'python -c "import a"',      # a.py is the work, not the check
                         "change x to 2 in a.py")
     assert code == 0, out
     rec = ledger.load_run(p, out["run_id"])
