@@ -294,25 +294,28 @@ def left_by(cmd: str, cwd: Path, snap: dict | None) -> list[str]:
     return [_written(n) for n in found if names is None or n in names]
 
 
-def noted(cmd: str, cwd: Path, snap: dict | None, earlier: tuple[str, dict, list[str]] | None = None,
-          yes: str | None = None) -> dict:
+def from_the_yes(snap: dict | None, yes: dict | None) -> dict | None:
+    """`snap`, which may begin before the run that a person said yes to (`yes`, its snapshot), as if it began where that one ended: what
+    the yes was for is how the files should be, and what is put back. As it is when it began later, or when Git threw that tree away."""
+    tree = ((yes or {}).get("after") or {}).get("tree")
+    if not snap or not tree or snap.get("store") or snap.get("began_in") != yes.get("began_in"):
+        return snap
+    try:
+        if subprocess.run([git_exe(Path(snap["repo"])), "cat-file", "-e", f"{tree}^{{tree}}"], cwd=snap["repo"], capture_output=True,
+                          stdin=subprocess.DEVNULL, timeout=60, env=real_objects()).returncode:
+            return snap
+    except _FAILS:
+        return snap
+    return {**snap, "base": tree, "start_tree": tree, "untracked_marks": {**(snap.get("untracked_marks") or {}), **(yes.get("end_marks") or {})}}
+
+
+def noted(cmd: str, cwd: Path, snap: dict | None, earlier: tuple[str, dict, list[str]] | None = None) -> dict:
     """What the record of a check holds before anybody knows what came of it, for a review that starts beside it."""
     try:
-        files = [*map(_written, _since(cmd, cwd, snap, earlier, yes)[1])]
+        files = [*map(_written, _since(cmd, cwd, snap, earlier)[1])]
     except _FAILS:
         return {}
     return {"script_changed": {"files": files[:SHOWN]}} if files else {}
-
-
-def _not_accepted(found: dict[str, bool], snap: dict | None, yes: str | None) -> dict[str, bool]:
-    """Without the files that are as they were when the person said yes: the start of a run may lie before that."""
-    if not (yes and found):
-        return found
-    try:
-        since = _differs(Path(snap["repo"]), yes, [*found])
-    except _FAILS:                                  # Git threw that tree away
-        return found
-    return {n: old for n, old in found.items() if n in since or not old}          # one that Git did not track is in no tree
 
 
 def _written(name: str) -> str:
@@ -320,24 +323,24 @@ def _written(name: str) -> str:
     return name.encode("utf-8", "replace").decode("utf-8")
 
 
-def _since(cmd: str, cwd: Path, snap: dict | None, earlier: tuple[str, dict, list[str]] | None, yes: str | None) -> tuple[dict | None, dict[str, bool], str | None]:
+def _since(cmd: str, cwd: Path, snap: dict | None, earlier: tuple[str, dict, list[str]] | None) -> tuple[dict | None, dict[str, bool], str | None]:
     """(what to compare with, `changed` since then, the earlier run when it is that one's start). See `before`."""
-    found = _not_accepted(changed(cmd, cwd, snap), snap, yes)
+    found = changed(cmd, cwd, snap)
     if earlier:
-        whole = _not_accepted(changed(cmd, cwd, earlier[1]), earlier[1], yes)
+        whole = changed(cmd, cwd, earlier[1])
         if any(_written(n) in earlier[2] for n in whole):
             return earlier[1], {n: old for n, old in whole.items() if n in found or _written(n) in earlier[2]}, earlier[0]
     return snap, found, None
 
 
 def before(checks, cmd: str, cwd: Path, snap: dict | None, task: str = "", *, second: Path | None = None,
-           earlier: tuple[str, dict, list[str]] | None = None, yes: str | None = None) -> Callable[[dict], None] | None:
+           earlier: tuple[str, dict, list[str]] | None = None) -> Callable[[dict], None] | None:
     """To be called before the check runs: None when it is not about this, else what looks at the check once it passed. The folder is
     taken as it is now. `second`: the other folder of a job in two repositories, which lies beside the copy as it is. `earlier`: (the run
     before this one in the job that changed such files and that nobody said yes to, how the folder was before it, those files): where
-    this run began is not where they were right. `yes`: the tree that the person last said yes to."""
+    this run began is not where they were right."""
     try:
-        snap, found, since = _since(cmd, cwd, snap, earlier, yes)
+        snap, found, since = _since(cmd, cwd, snap, earlier)
         if not found:
             return None
     except _FAILS:

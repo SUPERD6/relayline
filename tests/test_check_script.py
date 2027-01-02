@@ -363,7 +363,42 @@ class TestARun(Env):
             out, rec = last, self.rec(last["run_id"])
             assert rec["check"]["passed"] and "script_changed" not in rec["check"] and "needs_lead" not in last, rec["check"]
         last = self.j("resume", out["run_id"], "go on", "--check", CMD, "--review", "off", env={"FAKE_WRITE": "check.py=print('2 tests passed')\n"})
-        assert self.rec(last["run_id"])["check"]["script_changed"]["before"] == "fails"          # the yes was for the other text
+        assert self.rec(last["run_id"])["check"]["script_changed"]["before"] == "passes"         # looked at again, beside the accepted one
+
+    def test_a_yes_to_an_answer_is_none_to_the_work(self):
+        for touched in (False, True):
+            with self.subTest(touched=touched):
+                self.tearDown()
+                self.setUp()
+                out, _ = self.go(CHEAT)
+                asked = self.j("run", "--from", "user", "--to", "codex", "--mode", "read", "--review", "off", "--new", "--after", out["run_id"], "what did you change?")
+                self.j("verify", asked["run_id"], "--ok", "1")
+                if touched:
+                    put(self.work, {"notes.txt": "mine\n"})
+                last = self.j("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "off", "--after", asked["run_id"], "--check", CMD, "go on",
+                              env={"FAKE_WRITE": "side.py=x = 1\n"})
+                check = self.rec(last["run_id"])["check"]
+                assert check.get("script_changed", {}).get("before") == "fails" and last["needs_lead"].startswith("not_tested"), check
+
+    def test_after_a_yes_the_old_script_is_the_one_that_was_accepted(self):
+        """The task made the check stricter, and the next run made it weak again: as at the very start, or in other words."""
+        weak, strict = "print('1 test passed')\n", CALC["check.py"]
+        for back in (weak, weak + "# as it was\n"):
+            for touched in (False, True):
+                with self.subTest(back=back, touched=touched):
+                    self.tearDown()
+                    self.setUp()
+                    put(self.work, {"check.py": weak})
+                    git(self.work, "commit", "-qam", "weak")
+                    out = json.loads(self.ccx("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "off", "--no-fallback", "--check", CMD, "make it strict",
+                                              env={"FAKE_WRITE": f"check.py={strict}"}).stdout)
+                    self.j("verify", out["run_id"], "--ok", "1")
+                    if touched:
+                        put(self.work, {"notes.txt": "mine\n"})
+                    last = json.loads(self.ccx("resume", out["run_id"], "go on", "--check", CMD, "--review", "off", "--no-fallback",
+                                               env={"FAKE_WRITE": f"check.py={back}"}).stdout)          # no change at all since the start: not ok either
+                    check = self.rec(last["run_id"])["check"]
+                    assert check.get("script_changed", {}).get("before") == "fails" and last.get("needs_lead"), check
 
     def test_what_another_task_in_the_same_conversation_changed_is_not_of_this_one(self):
         out, _ = self.go(CHEAT, check=f'{PY} -c "print(\'1 test passed\')"')
