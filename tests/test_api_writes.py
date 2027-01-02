@@ -373,6 +373,30 @@ class TestGoOn(Writes):
             self.assertIn("claude is to take no part", json.dumps(out))       # why nobody stronger went on
         self.assertEqual(self.claude_ran(), [])
 
+    def test_a_rung_added_after_the_plan_still_cannot_start(self):
+        from ccx import delegate
+        from ccx.plan import _rung_spec
+
+        first_plan, rung = delegate.first_plan, "claude:sonnet:high"
+
+        def later(*args):
+            plan, requested, cheap, env, before = first_plan(*args)
+            self.assertEqual([x["agent"] for x in plan], ["deepseek"])
+            plan.append(_rung_spec(rung))    # put it back after the plan left it out
+            return plan, requested, cheap, env, before
+
+        req = delegate.Request(to="deepseek", model="deepseek-flash", effort="max", brief="look at a.py",
+                               cwd=self.work, mode="read", fallback=False, route={"ladder": [rung]}, review="off")
+        with (mock.patch.object(joblimits, "asked", return_value={"not_these": ["claude"]}),
+              mock.patch.object(delegate, "first_plan", later),
+              mock.patch.dict(os.environ, DEEPSEEK_API_KEY="sk-test", FAKE_BLOCK_MODELS="deepseek-flash")):
+            rec = delegate.run(req, self.p)
+        self.assertEqual([a["agent"] for a in rec["attempts"]], ["deepseek"])
+        self.assertEqual(rec["result"]["status"], "blocked")
+        self.assertIn("claude is to take no part", " ".join(rec["rung_why"]["changes"]))
+        self.assertIn("claude is to take no part", rec["not_started"]["why"])
+        self.assertFalse([c for c in self.calls() if c["prompt"] and not c.get("base_url")])
+
     def test_the_reviewer_of_the_job_reviews_what_goes_on_elsewhere(self):
         self.told_first(reviewer={"agent": "claude", "model": "opus", "effort": "high"})
         for go_on in (lambda: self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it"),
