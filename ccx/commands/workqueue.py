@@ -13,6 +13,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from contextvars import copy_context
+from decimal import Decimal
 from pathlib import Path
 
 from .. import agents, cliparts, decisions, diskroom, firstchange, gitconfig, grants, handdown, handon, holds, jobcost, joblimits, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
@@ -361,18 +362,40 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
-def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float, set] | None:
-    """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece
-    without its own cap may, the parts with one of their own); None: that cannot be read. An ended piece too: it can be put back to be done."""
+def _counted(it: dict) -> tuple[bool, bool, tuple, frozenset, bool, float]:
+    """What says how work on a piece counts for its list (ccx/piececost.py, `wq.may_cost`): (has work on it begun, is it open and
+    some of it not to be added, the fields that say whose work it is, the runs that are added already, is some of it not known,
+    what is kept for one at work)."""
+    apart, doing = frozenset(it.get("apart") or ()), it.get("status") == "doing"
+    return (any(it.get(k) for k in ("run", "live", "latest_run", "cost_usd")),
+            it.get("status") not in wq.TERMINAL and bool(it.get("adopted") or apart),
+            (bool(it.get("adopted")), it.get("added"), it.get("run"), it.get("live"), doing), apart,
+            bool(it.get("cost_unknown")), float(doing and it.get("cap_now") or 0))
+
+
+def _counts_less(had: tuple, has: tuple) -> bool:
+    """Of two answers of `_counted`: can work on the piece count for less than before?"""
+    begun, left_out, whose, apart, unknown, kept = had
+    return has[1] and not left_out or begun and (has[2] != whose or bool(has[3] - apart) or unknown and not has[4] or has[5] < kept)
+
+
+def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float, set, dict] | None:
+    """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece without
+    its own cap may, the parts with one of their own, {piece: `_counted`}); None: that cannot be read. An ended piece too: it can be
+    put back to be done."""
     try:
         q, usual = q or wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
                 {i: ((wq.shared_cap(q, it, usual) or math.inf) if it.get("part") else
                      usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
                      math.inf if it.get("budget_usd") is None else float(it["budget_usd"]), float(it.get("cost_usd") or 0))
-                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if it.get("cap_own")})
+                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if it.get("cap_own")},
+                {i: _counted(it) for i, it in q["items"].items()})
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         return None
+
+
+SPENT = "已花 spent"
 
 
 def _rises(was, now) -> dict[tuple[str, str], str]:
@@ -382,8 +405,8 @@ def _rises(was, now) -> dict[tuple[str, str], str]:
         return {("读不出最多能花多少 / ccx cannot read what may be spent then", ""): ""}
 
     def change(had: float, has: float, more: str = "") -> str:
-        return " -> ".join("不限 no limit" if x == math.inf else f"${x:.15g}" for x in (had, has)) + more
-    out, cap_, own_, spent_ = {}, "上限 cap", "预算 budget", "已花 spent"
+        return " -> ".join("不限 no limit" if x == math.inf else f"${Decimal(f'{x:.15g}'):f}" for x in (had, has)) + more
+    out, cap_, own_, spent_ = {}, "上限 cap", "预算 budget", SPENT
     if now[0] > was[0]:
         out[cap_, "queue"] = change(was[0], now[0])
     if was[0] < math.inf and now[1] < was[1]:
@@ -396,6 +419,8 @@ def _rises(was, now) -> dict[tuple[str, str], str]:
             out[own_, i] = change(had[1], own, new)
         if min(cap, own) < math.inf and cost < had[2]:
             out[spent_, i] = change(had[2], cost)
+        if min(was[0], *had[:2]) < math.inf and _counts_less(was[5].get(i) or _counted({}), now[5][i]):
+            out["花费怎么算 how its cost counts", i] = ""
     return out | {("单算上限 a cap of its own", i): "" for i in now[4] - was[4]}
 
 
@@ -468,11 +493,12 @@ def _confirm(a, root: Path) -> int:
         before, after = _money(root, now), _money(root, q)
         was = before if agreed and was else was             # a minute may have gone by with the window open
         rises = _rises(before, after)
-        # agreed: no more than they saw, and nothing that they did not see
-        if not rises or agreed and rises.keys() <= agreed[1].keys() and (after == agreed[0] or after and not _more(agreed[0], after)):
+        # agreed: no more than they saw, and nothing that they did not see, also not more noted as spent that goes away
+        if not rises or agreed and rises.keys() <= agreed[1].keys() and (after == agreed[0] or after and not _more(agreed[0], after)) and not (
+                [x for x in _rises(before, agreed[2]) if x[0] == SPENT and x in rises]):
             return
         if personcheck.asks():
-            raise _AskFirst(after, rises)
+            raise _AskFirst(after, rises, before)
         if who := onlyperson.an_ai():
             raise ValueError(f"nothing was taken over: {onlyperson.NOT_YOURS.format(who)}: `ccx q confirm`")
 
