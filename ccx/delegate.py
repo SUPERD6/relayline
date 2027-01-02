@@ -306,7 +306,7 @@ def _start_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, ru
     from .workspace import _check_doubt
     shadow = dict(record, result=result)
     shadow["check"] = {"cmd": req.check, "passed": True, **_check_doubt(req.check, cwd),
-                       **check_script.noted(req.check, cwd, run_snapshot(p, record), _script_in_doubt(p, prev, req.check, cwd))}
+                       **check_script.noted(req.check, cwd, run_snapshot(p, record), **_scripts_before(p, record, prev, req.check, cwd))}
     cancel, asked = threading.Event(), []
 
     def go() -> None:
@@ -1592,6 +1592,27 @@ def _settled(run: dict) -> bool:
     return decision == "accepted" or decision != "rejected" and review_status(run) == "passed" and record_headline(run) == "DONE"
 
 
+def _scripts_before(p: Paths, record: dict, prev: dict | None, cmd: str, cwd: Path) -> dict:
+    """What check_script.before is told of the runs of this job before this one."""
+    if record.get("continued"):                               # a new task in an old conversation
+        return {}
+    return {"earlier": _script_in_doubt(p, prev, cmd, cwd), "yes": _last_yes(p, prev)}
+
+
+def _last_yes(p: Paths, prev: dict | None) -> str | None:
+    """How the last run of this job that the person accepted left the files: its tree."""
+    for _ in range(20):
+        if not isinstance(prev, dict):
+            return None
+        if assess(prev)["decision"] == "accepted":
+            return ((run_snapshot(p, prev) or {}).get("after") or {}).get("tree")
+        try:
+            prev = ledger.read_record(p.runs / before / "run.json") if is_run_id(before := wholejob.before(prev)) else None
+        except (OSError, ValueError):
+            return None
+    return None
+
+
 def _script_in_doubt(p: Paths, prev: dict | None, cmd: str, cwd: Path) -> tuple[str, dict, list[str]] | None:
     """`earlier` of check_script.before: a run of this job before this one changed what its check runs, and nobody who may has said yes.
     One that did not get as far as this check, or had another, looked at nothing: what it changed is told from its own start."""
@@ -1611,7 +1632,7 @@ def _script_in_doubt(p: Paths, prev: dict | None, cmd: str, cwd: Path) -> tuple[
             return found                                      # that one looked already
         if prev.get("mode") == "write" and (snap := run_snapshot(p, prev)) and (files := check_script.left_by(cmd, cwd, snap)):
             found = (str(prev["run_id"]), snap, sorted({*files, *(found[2] if found else [])}))
-        if not is_run_id(before := prev.get("resumed_from")):
+        if not is_run_id(before := wholejob.before(prev)):
             return found
         try:
             prev = ledger.read_record(p.runs / before / "run.json")
@@ -3013,7 +3034,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None,
                     reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record), second=side.at)) if req.mode == "write" else None,
                     script=(lambda cmd: check_script.before(checks, cmd, cwd, run_snapshot(p, record), task_text(p, record) or req.brief, second=side.at,
-                                                            earlier=None if cont else _script_in_doubt(p, prev, cmd, cwd)))
+                                                            **_scripts_before(p, record, prev, cmd, cwd)))
                     if req.mode == "write" and req.check else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     from .review_tests import trigger

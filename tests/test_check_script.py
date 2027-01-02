@@ -354,6 +354,28 @@ class TestARun(Env):
                 last = self.j("resume", last["run_id"], "go on", "--check", CMD, "--review", "off", env={"FAKE_WRITE": "more.py=x = 2\n"})
                 assert "script_changed" not in self.rec(last["run_id"])["check"]                 # the yes was for it
 
+    def test_a_yes_holds_when_the_work_goes_on_at_once(self):
+        """Nobody was at the folder: the next run counts from the start of the one before."""
+        out, _ = self.go(CHEAT)
+        self.j("verify", out["run_id"], "--ok", "1")
+        for n in (1, 2):
+            last = self.j("resume", out["run_id"], "go on", "--check", CMD, "--review", "off", env={"FAKE_WRITE": f"more.py=x = {n}\n"})
+            out, rec = last, self.rec(last["run_id"])
+            assert rec["check"]["passed"] and "script_changed" not in rec["check"] and "needs_lead" not in last, rec["check"]
+        last = self.j("resume", out["run_id"], "go on", "--check", CMD, "--review", "off", env={"FAKE_WRITE": "check.py=print('2 tests passed')\n"})
+        assert self.rec(last["run_id"])["check"]["script_changed"]["before"] == "fails"          # the yes was for the other text
+
+    def test_what_another_task_in_the_same_conversation_changed_is_not_of_this_one(self):
+        out, _ = self.go(CHEAT, check=f'{PY} -c "print(\'1 test passed\')"')
+        put(self.work, {"notes.txt": "mine\n"})
+        half = json.loads(self.ccx("resume", out["run_id"], "go on", "--check", f'{PY} -c "raise SystemExit(1)"', "--review", "off", "--no-fallback",
+                                   env={"FAKE_WRITE": "side.py=x = 1\n"}).stdout)
+        at = self.p.runs / half["run_id"]
+        ledger.write_record(at, {**self.rec(half["run_id"]), "continued": True})                 # as a list's next piece in an old conversation
+        put(self.work, {"notes.txt": "mine too\n"})
+        last = self.j("resume", half["run_id"], "go on", "--check", CMD, "--review", "off", env={"FAKE_WRITE": "side.py=x = 2\n"})
+        assert "script_changed" not in self.rec(last["run_id"])["check"]
+
     def test_a_review_beside_the_check_is_told_when_the_work_goes_on(self):
         out, _ = self.go(CHEAT)
         put(self.work, {"notes.txt": "mine\n"})
