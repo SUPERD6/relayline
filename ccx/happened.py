@@ -201,7 +201,7 @@ def _words(kind: str, who, d: dict) -> str:
         name = " ".join(str(d[k]) for k in ("agent", "model", "effort") if d.get(k))
         return f"attempt {d.get('n')} by {name}: {d.get('kind') or ('ok' if d.get('ok') else 'not ok')}{took}"
     if kind == "check":
-        said = "stopped" if d.get("stopped") else "does not count" if d.get("broken") else "not confirmed, no test was seen to run" if d.get("unconfirmed") and d.get("passed") else "passed" if d.get("passed") else "failed"
+        said = "stopped" if d.get("stopped") else "does not count" if d.get("broken") else "not confirmed, nothing shows that its tests passed" if d.get("unconfirmed") and d.get("passed") else "passed" if d.get("passed") else "failed"
         return f"check{'' if d.get('counts') else ' ' + str(d.get('n'))}: {said}{took}" + (" (the one that counts)" if d.get("counts") else "")
     if kind == "review" and d.get("verdict") in ("not-run", "skipped"):
         return ("not reviewed yet" if d.get("shown") == "owed" else "not reviewed" if d["verdict"] == "not-run"

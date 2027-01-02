@@ -46,7 +46,7 @@
     undo_partial:["部分撤销","Partly undone","warm","back"], undo_unknown:["撤销待核对","Check undo","bad","warning"],
     undone:["已撤销","Undone","","back"], history:["历史记录","History","","clock"]
   };
-  const checked = v => v==="unconfirmed" ? t("没核实：没看到有测试跑过","Not confirmed: no test was seen to run") : label(v);
+  const checked = v => v==="unconfirmed" ? t("没核实：看不出测试都过了","Not confirmed: nothing shows that the tests passed") : label(v);
   const facts = {
     finished:["运行结束","Finished"], running:["执行中","Running"], unknown:["未知","Unknown"],
     done:["报告完成","Reported done"], partial:["部分完成","Partial"], failed:["未通过","Failed"],

@@ -77,6 +77,14 @@ def test_the_change_is_taken_out_and_the_same_command_runs_again(repo, files, re
     assert len(checks.record["checks"]) == 1
 
 
+def test_a_failure_behind_exit_code_0_is_no_pass_without_the_change(repo):
+    """`pytest | tail` ends with 0 there too, and its report says that the test failed."""
+    says = "import calc\nprint('1 passed in 0.1s' if calc.add(2, 3) == 5 else '1 failed in 0.1s')\n"
+    check, _ = looked(repo, {"calc.py": FIXED, "tests/test_new.py": says})
+    assert (check["passed"], check["reached"]) == (True, "unknown") and not check.get("weak"), check
+    assert "its report says that a test failed" in check["reached_why"]
+
+
 @pytest.mark.parametrize("by", ["mv", "commit"])
 def test_a_rename_git_knows_of_puts_the_old_file_back(repo, by):
     """Renamed and nothing else: the check passes before and after. Without the old file it would fail for that alone."""
