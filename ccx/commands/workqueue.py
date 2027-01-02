@@ -378,28 +378,30 @@ def _counted(it: dict) -> dict:
             "whose": (bool(it.get("adopted")), it.get("added"), it.get("run"), it.get("live"), doing),
             "apart": apart,                                             # the runs that are added already
             "unknown": bool(it.get("cost_unknown")), "kept": float(doing and it.get("cap_now") or 0),
-            "shares": it.get("part") and (it.get("parent"), True), "typed": {(k, it[k]) for k in ("cap_line", "cap_of_line") if it.get(k)}}
+            "shares": it.get("part") and (it.get("parent"), True),
+            "typed": {(k, it[k]) for k in ("cap_line", "cap_of_line") if it.get(k)}}
 
 
 def _counts_less(had: dict, has: dict) -> bool:
     """Of two answers of `_counted`: can work on the piece, or on those it shares a cap with, count for less than before?"""
-    return bool(has["left_out"] and not had["left_out"] or had["shares"] and has["shares"] != had["shares"]
+    return bool(has["left_out"] and not had["left_out"]
+                or had["shares"] and has["shares"] != had["shares"]
                 or has["typed"] - had["typed"]
                 or had["begun"] and (has["whose"] != had["whose"] or has["apart"] - had["apart"]
                                      or had["unknown"] and not has["unknown"] or has["kept"] < had["kept"]))
 
 
 def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float, set, dict] | None:
-    """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece without
-    its own cap may, the parts with one of their own, {piece: `_counted`}); None: that cannot be read. An ended piece too: it can be
-    put back to be done."""
+    """(what the queue may spend, what it has spent, {piece: ({whose cap: how much}, its budget, what it has spent)}, what a piece without
+    its own cap may, the parts that were given more by one of their own, {piece: `_counted`}); None: that cannot be read. An ended
+    piece too: it can be put back to be done."""
     try:
         q, usual = q or wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
-                {i: ((wq.shared_cap(q, it, usual) or math.inf) if it.get("part") else
-                     usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
+                {i: ({who["id"]: float(cap or math.inf) for cap, who in wq.caps_over(q, it, usual)} if it.get("part") else
+                     {i: usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf},
                      math.inf if it.get("budget_usd") is None else float(it["budget_usd"]), float(it.get("cost_usd") or 0))
-                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if it.get("cap_own")},
+                 for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if wq.given_more(it)},
                 {i: _counted(it) for i, it in q["items"].items()})
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         return None
@@ -414,19 +416,29 @@ def _rises(was, now) -> dict[tuple[str, str], str]:
     if was is None or now is None:
         return {("读不出最多能花多少 / ccx cannot read what may be spent then", ""): ""}
 
-    def change(had: float, has: float, more: str = "") -> str:
-        return " -> ".join("不限 no limit" if x == math.inf else f"${Decimal(f'{x:.15g}'):f}" for x in (had, has)) + more
+    def change(*amounts: float, more: str = "") -> str:
+        return " -> ".join("不限 no limit" if x == math.inf else f"${Decimal(f'{x:.15g}'):f}" for x in amounts) + more
     out, cap_, own_, spent_ = {}, "上限 cap", "预算 budget", SPENT
     if now[0] > was[0]:
         out[cap_, "queue"] = change(was[0], now[0])
     if was[0] < math.inf and now[1] < was[1]:
         out[spent_, "queue"] = change(was[1], now[1])
-    for i, (cap, own, cost) in now[2].items():
-        had, new = was[2].get(i, (was[3], math.inf, 0)), "" if i in was[2] else " (新的 new)"
-        if cap > had[0]:
-            out[cap_, i] = change(had[0], cap, new)
+    for i, (caps, own, cost) in now[2].items():
+        had, new, cap = was[2].get(i), "" if i in was[2] else " (新的 new)", min(caps.values())
+        least = min(had[0].values()) if had else was[3]
+        if cap > least:
+            out[cap_, i] = change(least, cap, more=new)
+        if had:                     # each cap by itself: which of them holds a piece back depends on what others have spent of it
+            for who, x in had[0].items():
+                if who not in caps and x < math.inf:
+                    out["少了这份上限 a cap that is gone", i] = change(x)
+                elif caps.get(who, 0) > x and (how := change(x, caps[who])) != out.get((cap_, i)):
+                    out[cap_ if who == i else "合用的上限 shared cap", i] = how          # the last is the one of the piece split first
+            if i in was[4] - now[4]:
+                out[COUNTS, i] = ""
+        had = (least, *(had[1:] if had else (math.inf, 0)))
         if own > had[1]:
-            out[own_, i] = change(had[1], own, new)
+            out[own_, i] = change(had[1], own, more=new)
         if min(cap, own) < math.inf and cost < had[2]:
             out[spent_, i] = change(had[2], cost)
         if min(was[0], *had[:2]) < math.inf and _counts_less(was[5].get(i) or _counted({}), now[5][i]):
@@ -711,7 +723,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             if said:
                 row += f" {said}"
         if wq.not_tested(p, it):
-            row += (" not verified: its check passes without its change too, so look at the change" +
+            row += (f" not verified: {wq.why_not_tested(p, it)}, so look at the change" +
                     ("" if unm or gate and it.get("newer_run") else f"; if it is right: {', then '.join(wq.how_to_take(it))}"))
         if pending := wq.open_question(it):
             row += "; question " + decisions.describe(pending)
@@ -1286,7 +1298,7 @@ def _piece_cap(q, piece, default, typed, since, retry):
                                   + " once that one has ended (`ccx q resume`, when the window that had started it is gone)")
         hit = _cap_hit({"cap": cap, "spent": spent})
         if named == wq.LEAST_CAP:
-            hit["said"] = f"the piece it was split from ({wq.payer(q, piece)['id']}) has used up its spending cap"
+            hit["said"] = f"the piece it was split from ({wq.used_up(q, piece, default)['id']}) has used up its spending cap"
         raise wq.StartBlocked(why=wq.STOPPED, cap_hit=hit)
     return named, cap
 
@@ -1717,7 +1729,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if max_usd is not None:
                 fields["max_usd"] = named
                 if part:
-                    fields["cap_own"] = True
+                    most = wq.may_cost(q, wq.without_own(current), _cap_config()[1])      # a lower cap is no money beside that of the others
+                    fields |= {"cap_own": True, "cap_within": bool(named and (not most or named <= most))}
                 elif cap_since is not None and (current.get("cap_at") or 0) > cap_since:
                     pass                                    # said again: the amount on the piece stays, and so does whose it is
                 elif (current.get("max_usd") is None or current.get("cap_line")) and only_lowers(q, current):
@@ -2668,8 +2681,9 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                            "`ccx q ls` names it, read it first")
     if missed:
         out["not_tested"] = missed
-        actions.append(f"{', '.join(missed)}: done, but not verified: the check passes without that change too, so it says nothing about "
-                       "it (normal for work that only tidies). Look at the change, then " +
+        actions.append(f"{', '.join(missed)}: done, but not verified: " +
+                       "; ".join(dict.fromkeys(wq.why_not_tested(paths(), q["items"][i]) for i in missed)) +
+                       ", so the check says nothing about it. Look at the change, then " +
                        ", ".join(" then ".join(f"`{x}`" for x in wq.how_to_take(q["items"][i])) for i in missed))
     if gone := [r["id"] for r in out["results"] if r.get("refused") == BRANCH]:
         actions.append(f"{', '.join(gone)}: no start without its branch (see `skipped`): put that branch back, or add the piece again with another one and "

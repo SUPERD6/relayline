@@ -254,6 +254,33 @@ def after_routing(monkeypatch, change):
     monkeypatch.setattr(workqueue, "resolve", route)
 
 
+@pytest.mark.parametrize("own, within, rest", [(9, True, 1), (10, True, 0), (12, False, 5), (0, False, 5)])
+def test_a_cap_named_for_one_part_is_money_beside_the_others_only_when_it_is_more(root, own, within, rest):
+    """The first of two parts that come one after the other may use all there is: 10."""
+    settings.set_setting(paths(), "run.max_usd", "10")
+    parent = queue.add(root, "whole", "whole", to="codex", mode="read")
+    a, b = queue.add_split(root, parent, [{"title": "a", "brief": "a", "deps": []}, {"title": "b", "brief": "b", "deps": [0]}])
+    queue.update(root, a, status="blocked", why=queue.STOPPED)
+    cli.main(["q", "run", "--retry", a, "--max-usd", str(own)])
+    it = queue.load(root)["items"][a]
+    assert (it["cap_own"], it["cap_within"], it["max_usd"]) == (True, within, own)
+    queue.update(root, a, status="done", cost_usd=own or 20)
+    q = queue.load(root)
+    assert queue.may_cost(q, q["items"][b], 10) == (rest or queue.LEAST_CAP)
+
+
+def test_a_cap_for_one_part_where_there_was_none_is_paid_from_one_that_is_typed_later(root):
+    parent = queue.add(root, "whole", "whole", to="codex", mode="read")
+    a, b = queue.add_split(root, parent, [{"title": "a", "brief": "a", "deps": []}, {"title": "b", "brief": "b", "deps": [0]}])
+    queue.update(root, a, status="blocked", why=queue.STOPPED)
+    cli.main(["q", "run", "--retry", a, "--max-usd", "9"])
+    assert queue.load(root)["items"][a]["cap_within"] is True
+    queue.update(root, a, status="done", cost_usd=9)
+    queue.update(root, parent["id"], cap_of=10, cap_of_at=time.time() + 1)
+    q = queue.load(root)
+    assert queue.may_cost(q, q["items"][b], None) == 1
+
+
 @pytest.mark.parametrize("own", [0, 10])
 def test_mixed_split_cannot_start_with_more_than_the_refused_list_cap(root, monkeypatch, own):
     settings.set_setting(paths(), "run.max_usd", "10")

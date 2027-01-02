@@ -682,7 +682,7 @@ coverage_rubric = true
 # "downgrade" = 没写的降为 [should]，不判 review_failed、不开修复轮；"confirm" = 全部 [must] 都没写时，先让 also 列表里一位更强的审查员
 # 确认一次（多花一次审查钱），之后仍没写的同样降级。false = 关。离线估算（verdict-audit 记录里找得到的 27 个"check 过 +
 # review_failed"单元，按宽口径判断有没有复现）：downgrade 最多去掉假阳性 13/25（上限：当时没要求写复现），
-# 真阳性只有 2 个、保住 1 个，结论未定，所以 confirm 一起测。改过既有测试、check 被标 weak、(d) 安全类和改断言的 [must] 不套这条。
+# 真阳性只有 2 个、保住 1 个，结论未定，所以 confirm 一起测。改过既有测试、改过检查自己要跑的脚本、check 被标 weak、(d) 安全类和改断言的 [must] 不套这条。
 must_needs_repro = false
 max_diff_chars = 12000
 # true：审查简报在 diff 后附“改动附近的代码”（改动的函数全文、它们调用的定义、点名它们的测试），占 diff 用剩的 max_diff_chars。

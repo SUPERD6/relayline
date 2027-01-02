@@ -98,6 +98,7 @@ from __future__ import annotations
 import re
 
 from .gitpaths import worktree_repo
+from .printed import file_name, is_run_id
 
 # ccx/review.py and ccx/review_tests.py write this when no usable reviewer from another vendor exists (only one
 # vendor's CLI installed, or the others have no usable rung configured): no review was possible, which is the
@@ -209,25 +210,82 @@ def misses_the_change(check: object) -> bool:
     return isinstance(check, dict) and check.get("passed") is True and check.get("reached") == "no"
 
 
+def scripts_changed(check: object) -> list[str]:
+    """The files the check itself runs that the run changed (ccx/check_script.py), as they are shown; whatever came of it."""
+    said = check.get("script_changed") if isinstance(check, dict) else None
+    files = said.get("files") if isinstance(said, dict) else None
+    return [file_name(f) for f in files] if isinstance(files, list) else []
+
+
+def script_in_doubt(check: object) -> bool:
+    """Did the run change what the check runs, without it being known that the old version passes too?"""
+    return bool(scripts_changed(check)) and check["script_changed"].get("before") != "passes"
+
+
+def script_changed(check: object) -> str:
+    """What to say of a check that passed after the run changed what it runs. "" when it did not, or when it passes with the old
+    script too."""
+    files = scripts_changed(check)
+    if not files or check.get("passed") is not True or (said := check["script_changed"]).get("before") not in ("fails", "unknown"):
+        return ""
+    old, names = "the old one" if len(files) == 1 else "the old ones", ", ".join(files[:3]) + (f" and {len(files) - 3} more" if len(files) > 3 else "")
+    asked = f" (the task names {', '.join(map(file_name, said['asked'][:3]))}: this may be what was asked for)" if isinstance(said.get("asked"), list) and said["asked"] else ""
+    who = f"an earlier run of this job, {since}," if is_run_id(since := said.get("since")) else "the run"
+    return f"{who} changed {names}, which the check itself runs, and " + (
+        f"with {old} the check does not pass" if said["before"] == "fails" else f"it could not be run again with {old}: {said.get('why')}") + asked
+
+
+def unproven(check: object) -> str:
+    """Why a check that passed says nothing for the work, whoever reviewed it, "" when that is not so: it passes without the change too
+    (#2380), or only since the run changed what the check runs. Only a person who looked makes up for it."""
+    if misses_the_change(check):
+        return "it passes without this change too"
+    return script_changed(check) if isinstance(check, dict) and (check.get("script_changed") or {}).get("before") == "fails" else ""
+
+
 def missed(record: dict) -> bool:
-    """misses_the_change of a run or its receipt, or of a piece in it: in `ccx batch --merge` each has a check of its own, and
-    `pieces_not_tested` names those whose check misses what they changed (merge.finish)."""
-    return misses_the_change(record.get("check")) or bool(record.get("pieces_not_tested"))
+    """`unproven` of a run or its receipt, or of a piece in it: in `ccx batch --merge` each has a check of its own, and
+    `pieces_not_tested` names those whose check says nothing for what they changed (merge.finish)."""
+    return bool(unproven(record.get("check")) or record.get("pieces_not_tested"))
+
+
+def missed_by_script(record: dict) -> str:
+    """Of a `missed` one: what to say when it is for a changed check script, its own or that of a piece; "" when it is for the other reason."""
+    check = record.get("check")
+    return script_changed(check) if unproven(check) and not misses_the_change(check) else script_changed(_of_a_piece(record))
+
+
+def scripts_of(record: dict) -> list[str]:
+    """The files that `missed_by_script` is about."""
+    return scripts_changed(record.get("check") if unproven(record.get("check")) else _of_a_piece(record))
+
+
+def _of_a_piece(record: dict) -> dict:
+    said = record.get("pieces_script_changed")
+    return {"passed": True, "script_changed": said} if isinstance(said, dict) else {}
 
 
 NOT_TESTED = ("not verified: the check passes without this change too, so it says nothing about it, whoever reviewed it. That is "
               "normal when the change is not meant to alter what the program does. Look at the change, then accept it with "
               "`ccx verify {run} --ok 1`, or add a test that fails without it")
+SCRIPT_CHANGED = ("not verified: {why}. No review makes up for that. Look at that file: when the change to it is right, accept the work with "
+                  "`ccx verify {run} --ok 1`, else put the old one back and have the work done again")
+
+
+def what_it_lacks(record: dict, run: str) -> str:
+    """What to say of a `missed` record."""
+    why = missed_by_script(record)
+    return SCRIPT_CHANGED.format(why=why, run=run) if why else NOT_TESTED.format(run=run)
 
 
 def not_verified(record: dict) -> str:
-    """What to say of work that ended well and whose check misses the change, "" for any other: it is no failure and nobody is
+    """What to say of work that ended well and whose check says nothing for it (`unproven`), "" for any other: it is no failure and nobody is
     sent to do it again, but it counts as done only once somebody who looked accepts it."""
     said = assess(record)
     if (not missed(record) or record.get("ok") is not True or said["delivery"] != "done"
             or said["review"] == "issues" or said["decision"] in ("accepted", "rejected")):
         return ""
-    return NOT_TESTED.format(run=record.get("run_id"))
+    return what_it_lacks(record, record.get("run_id"))
 
 
 def task_program(check: dict) -> str:

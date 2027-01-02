@@ -128,7 +128,7 @@ works through them without asking again, also when it is started again after a r
 with a note of what was tried: with a yes or without, an AI is called for it at most `defaults.queue_failure_limit` times (3), and not again after
 the same error twice running. Each round of an AI counts, also that of a stronger model or of another company's inside one run, and one that had
 ended when ccx was gone (its check is then run before anyone is called again, and when it passes, only the review that was due is still made:
-no AI writes the piece a second time. That needs the files to be as that AI left them, and a project in git). One stopped by a limit or a login
+no AI writes the piece a second time. That needs the files to be as that AI left them, a project in git, and a check whose script that AI did not change). One stopped by a limit or a login
 does not (one that failed before it in the same run does), nor one that was cut off or stopped in the middle or that asks you something, nor one whose model is not to be had when another one then took over in the same run, and the round that answers a review belongs to the try it corrects. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
 and once you answered (on the page or with `ccx q decide`) it goes on in the same conversation; no stronger model is asked to finish it instead.
 Work that goes on in its conversation, and the last try, never fall back to a weaker model than the one it had climbed to.

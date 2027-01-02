@@ -1,0 +1,1 @@
+- Tests: three tests no longer have a limit in seconds that a busy machine goes over: reading a very long command and a very long line is measured in the time of its own process, and as growth; the fetch that times out is asked whether its helpers are gone, not how long it took (#2365).

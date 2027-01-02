@@ -122,7 +122,7 @@
     "unknown": {"en": "the records do not say", "zh": "记录里看不出来"},
     "unfinished": {"en": "it ended without being finished: stopped, broke off, blocked, partial or failed", "zh": "没做完就结束了：被停、断了、卡住、只做了一部分、没做成"},
     "failed": {"en": "a check or a review found a problem that is not corrected", "zh": "检查或审查查出问题，还没改好"},
-    "not_tested": {"en": "not verified: the check that passed passes without the change too, whoever reviewed it (`reached` is `no`). Not a failure, and normal when the change is not meant to alter what the program does: look at it, then accept it", "zh": "没核实：过了的检查，拿掉这次改动照样过（`reached` 是 `no`），别家审过也算这个。这不是失败，只整理代码时很正常：看过没问题就收下"},
+    "not_tested": {"en": "not verified: the check that passed passes without the change too (`reached` is `no`), or only since the job changed what the check itself runs, whoever reviewed it. Not a failure, and normal when the change is not meant to alter what the program does: look at it, then accept it", "zh": "没核实：过了的检查，拿掉这次改动照样过（`reached` 是 `no`），或者是这件活改了检查自己要跑的文件才过的，别家审过也算这个。这不是失败，只整理代码时很正常：看过没问题就收下"},
     "not_reviewed": {"en": "a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says", "zh": "这样的改动该由别家审，还没有算数的审查；检查过了、或者是你说不用审的，也算这个"},
     "reviewed": {"en": "another company reviewed it and passed it. That says nothing of tests: `check` says whether any ran", "zh": "别家审过并通过。测试跑没跑过它不管，看 `check`"},
     "own_word": {"en": "no other company reviewed it: the AI that did it says so. `check` says whether a check passed, `reached` whether that ran what was changed", "zh": "没有别家审过，是它自己说做完。检查过没过看 `check`，有没有测到改的地方看 `reached`"}

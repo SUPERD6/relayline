@@ -459,7 +459,7 @@ MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "v
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest", "cap_line", "cap_of_line", "no_start", "from_branch", "from_ref"), str),
        **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "files": [str], "uses": [str], "apart": [str], "added": float,
-       **dict.fromkeys(("verdict", "cap_own", "adopted", "cost_unknown", "part"), bool),
+       **dict.fromkeys(("verdict", "cap_own", "cap_within", "adopted", "cost_unknown", "part"), bool),
        "cuts": int, "tries": [{"why": str}], "tries_incomplete": bool,
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
@@ -1068,6 +1068,18 @@ def run_that_counts(it: dict) -> str | None:
     """The run whose evidence speaks for a piece: after a rejection the newer one, and where nobody said yes or no yet, the
     one in which its work went on last."""
     return it.get("latest_run") or it.get("verdict") is None and it.get("newer_run") or it.get("run")
+
+
+def why_not_tested(p, it: dict) -> str:
+    """The same in a few words, for one that `not_tested` names."""
+    from . import ledger
+    from .assessment import missed_by_script
+    from .wholejob import whole
+    try:
+        why = missed_by_script(whole(p, ledger.load_run(p, run_that_counts(it))))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        why = ""
+    return why or "its check passes without its change too"
 
 
 def not_tested(p, it: dict) -> str:
@@ -2052,12 +2064,23 @@ def shared_cap(q: dict, it: dict, usual: float | None, typed: float | None = Non
     return min(filter(None, caps), default=0) if caps else usual
 
 
+def given_more(it: dict) -> bool:
+    """A person gave this part a cap of its own that is money beside what the parts share (`cap_within`: it is no more than it
+    could have had of that anyway, and it is paid from there)."""
+    return bool(it.get("cap_own") and not it.get("cap_within"))
+
+
+def without_own(it: dict) -> dict:
+    """This part as if nobody had given it a cap of its own."""
+    return {**it, "cap_own": False, "cap_within": False, "max_usd": None}
+
+
 def _paid_with(q: dict, payer: dict):
     """The parts that use the cap of this piece, also the parts of parts."""
     for k in children(q, payer["id"]):
         if k.get("part"):
             yield k
-            if not k.get("cap_own"):
+            if not given_more(k):
                 yield from _paid_with(q, k)
 
 
@@ -2066,21 +2089,44 @@ def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float
     cost is gone, one that is at work keeps what it was started with (not with `held` False), and what is left is divided
     among this one and those that can come to work beside it. One that comes after it, or waits for the same file, gets
     what this one leaves."""
-    whole, who = shared_cap(q, it, usual), payer(q, it)
-    if not whole or who["id"] == it["id"]:
-        return whole
+    caps = [x for x, _ in _left_over(q, it, usual, held)]
+    return min(filter(None, caps), default=caps[0])
+
+
+def used_up(q: dict, it: dict, usual: float | None) -> dict:
+    """The piece whose cap leaves the least for this part."""
+    both = zip(_left_over(q, it, usual, True), _left_over(q, it, usual, False))        # held by a part at work is not used up
+    return min(((x, free, who) for (x, who), (free, _) in both if x), key=lambda x: x[:2], default=(0, 0, payer(q, it)))[2]
+
+
+def _left_over(q: dict, it: dict, usual: float | None, held: bool) -> list[tuple[float | None, dict]]:
+    """`caps_over` with what of each is there for this piece."""
+    return [(whole if not whole or who["id"] == it["id"] else _rest(q, it, who, whole, held), who) for whole, who in caps_over(q, it, usual)]
+
+
+def caps_over(q: dict, it: dict, usual: float | None):
+    """Every cap that holds for this piece, the nearest first: (`shared_cap`, the piece whose cap that is)."""
+    while True:
+        yield shared_cap(q, it, usual), (who := payer(q, it))
+        it = without_own(who)                                          # its own cap gave it nothing more: the one above holds too
+        if not who.get("cap_within") or payer(q, it)["id"] == who["id"]:
+            return
+
+
+def _rest(q: dict, it: dict, who: dict, whole: float, held: bool) -> float:
+    """What of `whole`, the cap of `who`, is there for this part, with what it has cost."""
     parts = list(_paid_with(q, who))
     split, own, others = {k["parent"] for k in parts}, float(it.get("cost_usd") or 0), [k for k in parts if k["id"] != it["id"]]
     ends = [k for k in others if k["id"] not in split]
     left = whole - float(who.get("cost_usd") or 0)
     even = max(0.0, left) / (len(ends) + sum(bool(k.get("cost_unknown")) for k in others if k["id"] in split) + 1)
     for k in others:
-        used = _cost(q, k) if k.get("cap_own") else float(k.get("cost_usd") or 0)
+        used = _cost(q, k) if given_more(k) else float(k.get("cost_usd") or 0)
         if k["status"] == "doing":
             used = max(used, held and k.get("cap_now") or 0)
-        elif _unknown(q, k) if k.get("cap_own") else k.get("cost_unknown"):       # no less than its equal share
+        elif _unknown(q, k) if given_more(k) else k.get("cost_unknown"):       # no less than its equal share
             used = max(used, even)
-        left -= min(used, even) if k.get("cap_own") else used          # it was given more by a person: not from the others'
+        left -= min(used, even) if given_more(k) else used       # a person gave it more: not from the others'
     beside = [k for k in ends if k["status"] in ("todo", "dep_blocked") and not clash(k, it, q.get("root"))
               and it["id"] not in prerequisites(q, k["id"]) and k["id"] not in prerequisites(q, it["id"])]
     return max(LEAST_CAP, own + max(0.0, left - own) / (len(beside) + 1))

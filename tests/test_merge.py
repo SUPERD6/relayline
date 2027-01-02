@@ -406,6 +406,8 @@ class _Fake:
         import ccx.workspace as ws
         self.checks, self.runs, self.started, self.records = list(checks), list(runs), [], {}
         monkeypatch.setattr(ws, "run_check", lambda cmd, cwd, timeout=900, **k: self._check(cmd))
+        begun = ws.run_snapshot                       # these runs took none, and most tests here have no hub to look in
+        monkeypatch.setattr(ws, "run_snapshot", lambda p, *a, **k: begun(p, *a, **k) if hasattr(p, "runs") else None)
         monkeypatch.setattr(d, "run", self._run)
         monkeypatch.setattr(led, "load_run", lambda p, rid: dict(self.records.get(rid, {"run_id": rid})))
         monkeypatch.setattr(led, "write_record", lambda path, rec: None)

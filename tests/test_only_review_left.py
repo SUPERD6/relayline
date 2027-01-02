@@ -132,6 +132,14 @@ class TestTheReview(OnlyReviewLeft):
     def test_the_receipt_says_what_nobody_looked_at_again(self):
         self.says_what_nobody_looked_at(self.cut_in_the_review)
 
+    def test_a_check_that_the_piece_changed_stays_told(self):
+        self.steps("codex", {"files": {"one.py": ONE, "two.py": "x = 1\n", "chk.py": CHECK.replace("'def two' in", "'x = 1' in")}})
+        self.piece()
+        self.cut_in_the_review()
+        self.resume()
+        self.assertEqual((self.it()["status"], self.wrote()), ("done", 1))
+        self.assertIn("chk.py", wq.not_tested(self.p, wq.judged(self.p, wq.load(self.repo))["items"][self.id]))
+
     def test_closed_by_another_command_first_and_under_a_yes(self):
         self.steps("codex", WRITES, WRITES)
         self.piece()
@@ -494,6 +502,19 @@ class TestTheCheck(OnlyReviewLeft):
         self.cut_in_the_check()
         self.resume()
         self.assertEqual((self.it()["status"], self.wrote(), self.reviews(), "review" in self.runs()[0]), ("done", 1, [], False))
+
+    def test_a_check_that_the_piece_changed_is_not_all_that_was_left(self):
+        """It is to run with the old script, too (ccx/check_script.py)."""
+        self.conf(mode="off")
+        wrong = {"files": {"one.py": ONE, "two.py": "x = 1\n", "chk.py": CHECK.replace("'def two' in", "'x = 1' in")}}
+        self.steps("codex", wrong, {"files": {"one.py": ONE}})
+        self.piece()
+        self.cut_in_the_check()
+        self.assertEqual(self.kept(), {})
+        self.resume()
+        rec = self.runs()[-1]
+        self.assertEqual((rec["check"]["passed"], rec["check"]["script_changed"]["before"]), (True, "fails"), rec)
+        self.assertIn("chk.py", wq.not_tested(self.p, wq.judged(self.p, wq.load(self.repo))["items"][self.id]))
 
     def test_a_check_that_does_not_pass_is_told_to_the_ai(self):
         self.conf(mode="off")

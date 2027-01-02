@@ -364,10 +364,21 @@ def test_the_other_places_that_keep_what_was_printed(tmp_path, monkeypatch):
     assert BODY[-8:] not in page.log.read_text(encoding="utf-8")
 
 
+def grows_with_its_length(reading):
+    """Four times as long takes about four times the time; sixteen times would be a reading that goes back over what it read. In
+    time of this process: a clock on the wall also counts what else the machine does."""
+    def spent(n):
+        work = reading(n)
+        began = time.process_time()
+        work()
+        return time.process_time() - began
+    spent(1)            # the patterns are made the first time
+    few, many = spent(250), spent(1000)
+    return many < 9 * few + 0.2
+
+
 def test_a_long_line_is_read_quickly():
-    began = time.monotonic()
-    without_keys("rt_" * 80_000)
-    assert time.monotonic() - began < 20
+    assert grows_with_its_length(lambda n: lambda: without_keys("rt_" * 80 * n))
 
 
 def test_a_key_that_the_cut_would_go_through(tmp_path):
@@ -516,14 +527,20 @@ def test_two_commands_that_differ_in_a_key_are_two(tmp_path):
     assert repofiles.in_words(tmp_path / ".mcp.json") == [("srv", "--key", "a x"), ("srv", "--key", "a y")]
 
 
-def test_a_very_long_command_is_read_quickly(tmp_path):
-    began = time.monotonic()
-    for program, words in (("srv", ["--header", "Token: b", "--key", "a b"] * 20_000), ("srv", ["--key", "a " * 200_000 + "a"]),
-                           ("s" * 1_000_000, ["a b"] * 100_000), ("srv", ["--header=" * 100_000 + "a b"])):
+@pytest.mark.parametrize("command", [
+    lambda n: ("srv", ["--header", "Token: b", "--key", "a b"] * 20 * n), lambda n: ("srv", ["--key", "a " * 200 * n + "a"]),
+    lambda n: ("s" * 1000 * n, ["a b"] * 100 * n), lambda n: ("srv", ["--header=" * 100 * n + "a b"])],
+    ids=["many_keys", "a_long_key", "a_long_program", "a_long_option"])
+def test_a_very_long_command_is_read_quickly(tmp_path, command):
+    def reading(n):
+        program, words = command(n)
         put(tmp_path, ".mcp.json", json.dumps({"mcpServers": {"x": {"command": program, "args": words}}}))
-        assert repofiles.in_words(tmp_path / ".mcp.json") == [(program, *words)]
-        assert len(repofiles.shown_command((program, *words))) in (60, len("srv --key [redacted]"))
-    assert time.monotonic() - began < 20
+
+        def read():
+            assert repofiles.in_words(tmp_path / ".mcp.json") == [(program, *words)]
+            assert len(repofiles.shown_command((program, *words))) in (60, len("srv --key [redacted]"))
+        return read
+    assert grows_with_its_length(reading)
 
 
 # --- kinds of keys --------------------------------------------------------------------------------------------------

@@ -20,7 +20,7 @@ from .happened import UNDO_LISTS
 OF_THE_WORK = ("mode", "ok", "kind", "error", "review", "review_skip", "review_mode", "reviewer", "risk", "fix_round_not_started",
                "max_usd", "git_held", "files_before", "files_before_error", "open_before", "stop_requested", "namecheck", "edited_tests", "verdict",
                "remote_main", "outside", "main_moved_from", "also")
-OF_THE_CHECK = ("check", "pieces_not_tested", "check_not_run", "check_baseline", "checked_tree")
+OF_THE_CHECK = ("check", "pieces_not_tested", "pieces_script_changed", "check_not_run", "check_baseline", "checked_tree")
 CHECK_KINDS = (None, "ok", "ok_self_checked", "check_failed", "check_broken", "check_baseline_failed")
 SPENT = ("usd", "used", "usd_unknown", "used_unknown")
 

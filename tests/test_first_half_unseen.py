@@ -212,7 +212,8 @@ class TestFirstHalf(Late):
         good = {"run_id": "r", "mode": "write", "state": "finished", "ok": True, "result": {"status": "done"}, "check": {"cmd": "pytest -q", "passed": True, "exit": 0}}
         self.assertTrue(delegate._needs_none(good))
         for more in ({"ok": False, "kind": "env"}, {"state": "stopped"}, {"result": {"status": "partial"}}, {"check": None}, {"review_mode": "on"}, {"review_off": True},
-                     {"review_mode": "off"}, {"review": {"verdict": "not-run", "error": "x"}}, {"check": {"cmd": "pytest -q", "passed": False, "exit": 1}}):
+                     {"review_mode": "off"}, {"review": {"verdict": "not-run", "error": "x"}}, {"check": {"cmd": "pytest -q", "passed": False, "exit": 1}},
+                     {"check": {**good["check"], "script_changed": {"files": ["check.py"], "before": "fails", "why": "x"}}}):
             with self.subTest(more=more):
                 self.assertFalse(delegate._needs_none({**good, **more}))
 

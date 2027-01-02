@@ -241,11 +241,48 @@ def _clone(start: dict, tree: Path, hooks: Path) -> None:
         _git(tree, "config", key, value)
 
 
+_FULL = re.compile(r'''"((?:[A-Za-z]:)?[\\/][^"]*)"|'((?:[A-Za-z]:)?[\\/][^']*)'|(?<![\w.:~$}%)\\/-])((?:[A-Za-z]:)?[\\/][^\s"';|&<>()]*)''')
+
+
+def below(name: str, top: Path) -> str | None:
+    """A full path as `top` names it, however its folder is spelled: by a link, by a short name of Windows. None when it is not in there."""
+    if name.replace("\\", "/").startswith("//"):           # another machine: not asked
+        return None
+    path = Path(name)
+    if not path.root:                                      # \\d and C:/x are no full path but on Windows
+        return None
+    for real in (lambda: path.parent.resolve() / path.name, path.resolve):       # a link in the folder by its own name, a link to it by where it goes
+        try:
+            return real().relative_to(top.resolve()).as_posix()
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return None
+
+
+_HOME = re.compile(r'''(?<![^\s"'=(;&|])~(?=[\\/\s"';&|)]|$)|\$\{HOME\}|\$HOME\b|\$env:USERPROFILE\b|%USERPROFILE%''', re.I)
+
+
+def at_home(cmd: str) -> str:
+    """The command with the person's own folder written out."""
+    try:
+        return _HOME.sub(lambda _: Path.home().as_posix(), cmd)
+    except RuntimeError:                                   # nobody knows where it is
+        return cmd
+
+
+def names_folder(cmd: str, repo: str) -> bool:
+    """Does the command name this folder, or what is in it, by a full path?"""
+    cmd = at_home(cmd)
+    return (repo.replace("\\", "/").casefold() in cmd.replace("\\", "/").casefold()
+            or any(below(next(filter(None, m.groups())), Path(repo)) for m in _FULL.finditer(cmd)))
+
+
 def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, name: str = "check.baseline",
                  stop_file: Path | None = None, put_back: tuple[str, dict[str, bool]] | None = None,
-                 beside: tuple[dict, tuple[str, dict[str, bool]] | None] | None = None) -> dict:
+                 beside: tuple[dict, tuple[str, dict[str, bool]] | None] | None = None, texts: dict[str, str] | None = None) -> dict:
     """An independent local clone: no source worktree registration, index, branch or checkout is changed.
     `put_back`: (a commit or tree, files as `differing` gives them) that are to be there as that one has them.
+    `texts`: what these files hold there.
     `beside`: (what `pinned` gives, its own `put_back`) of a second repository, whose copy lies beside this one as it does itself.
     `start["include"]`: the list of what it gets besides (the second one has its own), `start["not_there"]`: what its folder has not got of that."""
     began = time.monotonic()
@@ -258,7 +295,7 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
             out["reason"] = "stopped by ccx stop: not run"
             return out
         # Absolute references into the source would test the modified tree instead of the clone.
-        if any(x["repo"].replace("\\", "/").casefold() in cmd.replace("\\", "/").casefold() for x in (start, *(beside or ())[:1])):
+        if any(names_folder(cmd, x["repo"]) for x in (start, *(beside or ())[:1])):
             out["reason"] = "command references the source tree by absolute path"
             return out
         temporary = Path(tempfile.mkdtemp(prefix="baseline-tree-", dir=run_dir)).resolve()
@@ -292,6 +329,8 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
             _git(tree, "checkout", "--detach", start["head"])
         if put_back:
             _put_back(tree, *put_back)
+        for path, text in (texts or {}).items():
+            (tree / path).write_text(text, encoding="utf-8", newline="")
         source = Path(start["repo"])
         copies = [(source, tree, start), *([(Path(beside[0]["repo"]), other, beside[0])] if beside else [])]
         brought = []
@@ -375,13 +414,15 @@ class Checks:
     """One baseline per distinct command; each actual attempt retains its own check and log paths."""
     def __init__(self, cfg: dict, cwd: Path, run_dir: Path, record: dict, runner, enabled: bool, *,
                  start: dict | None = None, mark_attempt: bool = True, stop_file: Path | None = None,
-                 snapshot=None, reach=None, beside=None):
+                 snapshot=None, reach=None, beside=None, script=None):
         self.cwd, self.run_dir, self.record, self.runner = cwd, run_dir, record, runner
         self.snapshot, self.tree = snapshot, None   # #1054: snapshot(cwd) as the latest check left it
         self.timeout = int(cfg["defaults"].get("check_timeout_sec", 900))
         self.sensitivity = (cfg.get("check") or {}).get("sensitivity", "off")
         self.reach = reach if self.sensitivity == "reach" else None      # check_reach.before
         self.beside = beside                 # alongside.Second.before_check
+        self.script = script                 # check_script.before: did the run change what the check runs
+        self.include = worktree_files.listed(cwd) if script else None
         if self.sensitivity == "reach":      # it asks another question than the comparison with the dispatch tree below
             self.sensitivity = "off"
         self.on_fail = (cfg.get("check") or {}).get("baseline") == "on_fail"
@@ -404,7 +445,7 @@ class Checks:
         """`run_baseline` for this run: what the command did to ccx's own files counts here too."""
         if there := kwargs.get("beside"):
             kwargs["beside"] = ({**there[0], "include": self.record["also"].get("check_include")}, there[1])
-        out = run_baseline({**start, "include": self.record["check_include"]}, cmd, self.run_dir, self.timeout, self._as_agreed, name, self.stop_file, **kwargs)
+        out = run_baseline({**start, "include": self.record.get("check_include", self.include)}, cmd, self.run_dir, self.timeout, self._as_agreed, name, self.stop_file, **kwargs)
         self._added(out.get("check") or {})
         return out
 
@@ -425,6 +466,7 @@ class Checks:
             return not_run
         look = self.reach() if self.reach else None        # before the check writes anything
         look_beside = self.beside(self) if self.beside else None
+        look_script = self.script(cmd) if self.script else None
         if self.stop_file is not None:
             kwargs["stop_file"] = self.stop_file
         check = self.runner(cmd, self.cwd, self.timeout, log_dir=self.run_dir,
@@ -449,6 +491,8 @@ class Checks:
             look(check)
         if look_beside and check.get("passed") is True and not self.record.get("git_held"):
             look_beside(check)
+        if look_script and check.get("passed") is True and not check.get("broken") and not self.record.get("git_held"):
+            look_script(check)
         if (self.start is None or check.get("broken") or check.get("stopped")
                 or (check["passed"] and self.sensitivity == "off")):
             return check
@@ -507,5 +551,5 @@ def log_fields(check: dict) -> dict:
     return {k: check[k] for k in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                                 "baseline_comparison", "new_failures", "sensitivity", "fixed_cases",
                                 "sensitivity_seconds", "sensitivity_hint", "reached", "reached_why", "reached_beside", "reached_beside_why", "tests_beside",
-                                "program_from_task_dir", "programs_passed_over", "none_ran", "unconfirmed", "weak", "note", "login_hint",
+                                "program_from_task_dir", "programs_passed_over", "none_ran", "unconfirmed", "weak", "note", "login_hint", "script_changed",
                                 "own_files_changed", "own_files_longer") if k in check}

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import beside, childenv, gitconfig, learn, ledger, livecap, owed, own_files, pictures, printed, remotemain, staging, wholejob, worktree_files
-from .assessment import assess, files_before, not_seen_to_run, not_verified, open_issues, receipt_ok, review_of, review_word
+from .assessment import assess, files_before, missed_by_script, not_seen_to_run, not_verified, open_issues, receipt_ok, review_of, review_word, scripts_changed, scripts_of, unproven
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
 from .config import load_config
@@ -545,7 +545,7 @@ def _check(out: dict, record: dict) -> None:
         out["check_baseline"] = record["check_baseline"]
     if "check_sensitivity_mode" in record and "check_baseline_seconds" in record:
         out["check_baseline_seconds"] = record["check_baseline_seconds"]
-    for key in ("check_sensitivity", "check_sensitivity_mode", "pieces_not_tested"):
+    for key in ("check_sensitivity", "check_sensitivity_mode", "pieces_not_tested", "pieces_script_changed"):
         if key in record:
             out[key] = record[key]
     if record.get("check"):
@@ -556,7 +556,7 @@ def _check(out: dict, record: dict) -> None:
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
                     "program_from_task_dir", "programs_passed_over", "stopped", "started", "login_hint",
-                    "own_files_changed", "own_files_longer", "reached", "reached_why", "reached_beside", "reached_beside_why", "tests_beside"):
+                    "own_files_changed", "own_files_longer", "reached", "reached_why", "reached_beside", "reached_beside_why", "tests_beside", "script_changed"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":
@@ -803,6 +803,8 @@ def recap(record: dict, res: dict) -> str:
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
     if c and c.get("passed") and c.get("reached"):
         check += f" (did it test the change: {c['reached']})"
+    if (own := scripts_changed(c)) and unproven(c):
+        check += f" (only since the run changed {', '.join(own[:3])})"
     review = review_word(review_of(record))
     cc = record.get("cost_chain") or {}
     lead = f" needs_lead={res['needs_lead'].split(':')[0]}" if res.get("needs_lead") else ""
@@ -872,7 +874,8 @@ def human_summary(record: dict, res: dict) -> list[str]:
         head = ("done, but" if status == "done" else head + ";") + (
             " its check is not independent: every test it ran was written or changed by the sub-agent")
     if not_verified(record):
-        head += (";" if head != "done" else ", but") + " not verified: its check passes without this change too"
+        head += (";" if head != "done" else ", but") + " not verified: " + (f"its check passes only since the run changed {', '.join(scripts_of(record)[:3]) or 'what it runs'}" if missed_by_script(record) else
+                                                                     "its check passes without this change too")
     if notes:
         head += "; " + "; ".join(notes)
     cost = f"Cost: {cost_text(record, res)} on {res.get('agent')} {res.get('model')}"
