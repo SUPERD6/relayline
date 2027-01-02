@@ -366,12 +366,12 @@ def _counted(it: dict) -> dict:
     """What says how work on a piece counts for its list (ccx/piececost.py, `wq.may_cost`, `wq.before_typed`)."""
     apart, doing = frozenset(it.get("apart") or ()), it.get("status") == "doing"
     return {"begun": any(it.get(k) for k in ("run", "live", "latest_run", "cost_usd")),
-            "left_out": it.get("status") not in wq.TERMINAL and bool(     # open, and some of it would not be added
-                it.get("adopted") or apart or (it.get("added") or 0) > time.time() + 5),
+            # some of what work on it costs would not be added; a run that was accepted into the list is done, and nothing of it is
+            "left_out": wq.from_later(it) or it.get("status") != "done" and bool(it.get("adopted") or apart),
             "whose": (bool(it.get("adopted")), it.get("added"), it.get("run"), it.get("live"), doing),
             "apart": apart,                                             # the runs that are added already
             "unknown": bool(it.get("cost_unknown")), "kept": float(doing and it.get("cap_now") or 0),
-            "shares": it.get("part") and (it.get("parent"), True), "typed": {it.get("cap_line"), it.get("cap_of_line")} - {None, ""}}
+            "shares": it.get("part") and (it.get("parent"), True), "typed": {(k, it[k]) for k in ("cap_line", "cap_of_line") if it.get(k)}}
 
 
 def _counts_less(had: dict, has: dict) -> bool:

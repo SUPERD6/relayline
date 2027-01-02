@@ -482,6 +482,11 @@ def _fits(v, kind) -> bool:
     return isinstance(v, kind)
 
 
+def from_later(it: dict) -> bool:
+    """Is the time this piece was added one that has not come yet, or none at all?"""
+    return it.get("added") is not None and not (_finite(it["added"]) and it["added"] <= time.time() + 0.5)
+
+
 def _unsound(it: dict, items: dict, new) -> str | None:
     """Why the piece `it`, with the fields `new` from lines ccx did not write, would stop the queue's own commands; None
     when it is an ordinary one."""
@@ -551,7 +556,7 @@ def _to_confirm(root: Path, seen) -> list[dict]:
         was, now = (q["meta"], would["meta"]) if i == "budget" else (
             {} if adds else q["items"][i], would["items"][i])
         says = {k: now.get(k) for k in [*now, *(k for k in was if k not in now)]
-                if k not in ("id", "updated", *(["title", *(["added"] if now["added"] <= time.time() + 5 else [])] if adds else []))
+                if k not in ("id", "updated", *(["title", *([] if from_later(now) else ["added"])] if adds else []))
                 and (adds or now.get(k) != was.get(k) or k == "budget_usd")}
         if adds:
             says = {k: v for k, v in says.items() if k not in ORDINARY or v != ORDINARY[k]}

@@ -1081,7 +1081,8 @@ def test_what_says_how_a_piece_counts_is_asked_about_too(repo, window, person, c
 
 
 @pytest.mark.parametrize("line,asks", [({"added": 8e9}, True), ({"adopted": True}, True), ({"cap_line": "x"}, True), ({"added": 5}, False),
-                                       ({"run": "r9"}, False), ({"status": "done", "adopted": True}, False)])
+                                       ({"run": "r9"}, False), ({"status": "done", "adopted": True}, False),
+                                       ({"status": "failed", "added": 8e9}, True), ({"status": "done", "added": 8e9}, True), ({"status": "failed", "apart": ["r"]}, True)])
 def test_how_a_piece_counts_that_nobody_has_begun(repo, window, person, capsys, line, asks):
     person()
     queue.add(repo, "one", "one")
@@ -1127,6 +1128,22 @@ def test_what_says_how_a_piece_counts_has_to_be_of_its_kind(repo, person, capsys
     queue.add(repo, "one", "one")
     code, out = ask(capsys, *stray(repo, capsys, ev="update", id="q1", **line))
     assert code and "cannot be taken over" in out
+    assert ask(capsys, "q", "ls")[0] == 0
+    line = json.loads(ask(capsys, "q", "confirm", "--all", "--ok", "0")[1])["next"].split()[1:]
+    assert ask(capsys, *line)[0] == 0 and not json.loads(ask(capsys, "q", "confirm")[1]).get("to_confirm")
+
+
+@pytest.mark.parametrize("at", [None, "x", True, 1e999])
+def test_a_new_piece_with_a_time_that_is_none_can_be_looked_at_and_set_aside(repo, person, capsys, at):
+    person()
+    queue.add(repo, "one", "one")
+    stray(repo, capsys, ev="add", id="q2", title="t", brief="b", depth=0, deps=[])
+    line = stray(repo, capsys, ev="update", id="q2", added=at)
+    code, out = ask(capsys, *line)
+    assert code == 0 if at is None else "cannot be taken over" in out
+    if at is not None:
+        line = json.loads(ask(capsys, "q", "confirm", "--all", "--ok", "0")[1])["next"].split()[1:]
+        assert ask(capsys, *line)[0] == 0
 
 
 def test_a_cap_lowered_while_the_window_is_open_is_not_put_back_unseen(repo, window, person, monkeypatch, capsys):
