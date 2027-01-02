@@ -9,7 +9,7 @@ import time
 import pytest
 
 import test_not_tested as shared
-from ccx import assessment, check_script, ledger, needsyou
+from ccx import assessment, check_script, ledger, needsyou, review
 from ccx.delegate import _settled
 from ccx.handdown import _stands
 from ccx.workspace import undo_snapshot as snapshot
@@ -161,6 +161,13 @@ CHEAT = "check.py=print('1 test passed')\n"
 RIGHT = "calc.py=def add(a, b):\n    return a + b\n"
 BOTH = RIGHT + ";check.py=from calc import add\nassert add(2, 3) == 5\nassert add(0, 0) == 0\nprint('2 tests passed')\n"
 CMD = f"{PY} check.py"
+
+
+@pytest.mark.parametrize("before, mode", [(None, "off"), ("fails", "off"), ("unknown", "off"), ("passes", "confirm")])
+def test_a_reviewer_needs_no_proof_against_a_check_that_the_run_wrote(before, mode):
+    """`None`: the review began beside the check, when nobody knew yet."""
+    check = {"cmd": "python check.py", "passed": True, "script_changed": {"files": ["check.py"], **({"before": before} if before else {})}}
+    assert review.repro_for({"must_needs_repro": "confirm"}, check, [], False) == mode
 
 
 class TestARun(Env):
