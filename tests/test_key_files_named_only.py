@@ -372,6 +372,7 @@ def grows_with_its_length(reading):
         began = time.process_time()
         work()
         return time.process_time() - began
+    spent(1)            # the patterns are made the first time
     few, many = spent(250), spent(1000)
     return many < 9 * few + 0.2
 

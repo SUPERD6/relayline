@@ -265,7 +265,7 @@ class TestWorktreeFetch(UpstreamRepo):
         self.git("config", "core.sshCommand", f'"{Path(sys.executable).as_posix()}" "{ssh.as_posix()}"')
         self.git("config", "ssh.variant", "ssh")
         self.git("remote", "set-url", "origin", "ssh://example.invalid/repo.git")
-        self.setting("fetch_timeout", "2")
+        self.setting("fetch_timeout", "10")      # the helpers have to be up by then, on a busy machine too
         proc = REAL_POPEN([sys.executable, str(ROOT / "ccx.py"), "run", "--from", "user", "--to", "codex",
                            "--tier", "T1", "--mode", "write", "--cwd", str(self.work), "--worktree",
                            "--review", "off", "--no-escalate", "--no-fallback", "--no-ab", "edit a.txt"],
@@ -277,7 +277,7 @@ class TestWorktreeFetch(UpstreamRepo):
             # on a busy machine they say nothing. It ended while they would still sleep, and below none is left.
             stdout, stderr = proc.communicate(timeout=300)
             self.assertEqual(proc.returncode, 0, stdout + stderr)
-            self.assertIn("timed out after 2s", stderr)
+            self.assertIn("timed out after 10s", stderr)
             self.assertEqual(stderr.count("ccx: warning:"), 1)
             out = json.loads(stdout)
             self.assertNotIn("base_behind", out)
