@@ -1,6 +1,7 @@
 """The run changed what its own check runs (ccx/check_script.py): the check runs again with the old script, and the work is done only
 when that passes too. Real Git and commands in disposable folders, fake agent CLIs."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -230,6 +231,19 @@ class TestARun(Env):
         assert assessment.evidence_source(rec) is None
         _, rec = self.go(CHEAT, check=cmd, review="on")
         assert assessment.evidence_source(rec) == "review" and not assessment.missed(rec)
+
+    def test_the_folder_by_another_name(self):
+        """As when Windows names it in short: C:/Users/RUNNER~1."""
+        if os.name == "nt":
+            self.skipTest("the test above has such a name on Windows")
+        other = self.work.parent / "other"
+        other.symlink_to(self.work, target_is_directory=True)
+        for cmd in (f'{PY} "{other}/check.py"', f"{PY} {other}/check.py"):
+            put(self.work, CALC)
+            self.fresh()
+            _, rec = self.go(CHEAT, check=cmd)
+            assert (rec["check"]["script_changed"]["before"], rec["check"]["script_changed"]["files"]) == ("unknown", ["check.py"]), rec["check"]
+            assert "by absolute path" in rec["check"]["script_changed"]["why"]
 
     def test_a_fixture_for_new_tests_is_no_change_of_the_old_ones(self):
         more = "conftest.py=" + CALC["conftest.py"] + "@pytest.fixture\ndef three():\n    return 3\n"

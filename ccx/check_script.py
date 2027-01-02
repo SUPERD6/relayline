@@ -33,7 +33,7 @@ from pathlib import Path
 from . import own_files
 from .assessment import script_changed
 from .changed import changes, diff_base
-from .check_baseline import pinned, show_file
+from .check_baseline import below, pinned, show_file
 from .coverage import _runner, parts_of
 from .printed import file_name
 from .runners import git_exe, real_objects
@@ -99,7 +99,9 @@ def _asked(cmd: str, top: Path, cwd: Path) -> tuple[dict[str, None], dict[str, l
         for one in tops:
             if name.lower().startswith(one.lower() + "/"):
                 return _joined("", name[len(one) + 1:])
-        return None if name.startswith(("/", "~", "$", "%")) or name[1:2] == ":" else _joined(base, name)
+        if name.startswith("/") or name[1:2] == ":":
+            return below(name, top)
+        return None if name.startswith(("~", "$", "%")) else _joined(base, name)
     base = cwd.resolve().relative_to(top.resolve()).as_posix()
     named, recipes, pytest, outside = {}, {}, None, []
     for raw in _commands(cmd):

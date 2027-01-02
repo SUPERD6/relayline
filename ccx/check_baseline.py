@@ -241,6 +241,26 @@ def _clone(start: dict, tree: Path, hooks: Path) -> None:
         _git(tree, "config", key, value)
 
 
+_FULL = re.compile(r'''"((?:[A-Za-z]:)?[\\/][^"]*)"|'((?:[A-Za-z]:)?[\\/][^']*)'|(?<![\w.:~$}%)\\/-])((?:[A-Za-z]:)?[\\/][^\s"';|&<>()]*)''')
+
+
+def below(name: str, top: Path) -> str | None:
+    """A full path as `top` names it, however its folder is spelled: by a link, by a short name of Windows. None when it is not in there."""
+    if name.replace("\\", "/").startswith("//"):           # another machine: not asked
+        return None
+    try:
+        path = Path(name)
+        return (path.parent.resolve() / path.name).relative_to(top.resolve()).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def names_folder(cmd: str, repo: str) -> bool:
+    """Does the command name this folder, or what is in it, by a full path?"""
+    return (repo.replace("\\", "/").casefold() in cmd.replace("\\", "/").casefold()
+            or any(below(next(filter(None, m.groups())), Path(repo)) for m in _FULL.finditer(cmd)))
+
+
 def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, name: str = "check.baseline",
                  stop_file: Path | None = None, put_back: tuple[str, dict[str, bool]] | None = None,
                  beside: tuple[dict, tuple[str, dict[str, bool]] | None] | None = None, texts: dict[str, str] | None = None) -> dict:
@@ -259,7 +279,7 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
             out["reason"] = "stopped by ccx stop: not run"
             return out
         # Absolute references into the source would test the modified tree instead of the clone.
-        if any(x["repo"].replace("\\", "/").casefold() in cmd.replace("\\", "/").casefold() for x in (start, *(beside or ())[:1])):
+        if any(names_folder(cmd, x["repo"]) for x in (start, *(beside or ())[:1])):
             out["reason"] = "command references the source tree by absolute path"
             return out
         temporary = Path(tempfile.mkdtemp(prefix="baseline-tree-", dir=run_dir)).resolve()
