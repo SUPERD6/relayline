@@ -29,6 +29,7 @@ from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
 from .metering import own_usd
+from . import checkerrors
 from .printed import folder as typed_folder
 from .stop import NOT_RUNNING
 from .takeover_run import last_move, went_through
@@ -1580,7 +1581,8 @@ class Jobs:
             text = f"command: {check.get('cmd')}\nexit: {check.get('exit')}\npassed: {check.get('passed')}\n" if check else ""
             text += f"unconfirmed: {why}\n" if (why := not_seen_to_run(check)) else ""
             text += "tested the change: %s, %s\n" % reached if (reached := check_reach.of(check)) else ""
-            text += check.get("tail") or ""
+            what, said = checkerrors.said({**check, "retry_tail": None}, PART)
+            text += f"{what}:\n{said}" if what == checkerrors.LABEL else said
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""

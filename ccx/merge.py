@@ -37,12 +37,13 @@ import os
 import re
 from pathlib import Path
 
-from . import check_reach, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
+from . import check_reach, checkerrors, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
 from .assessment import NOT_TESTED, assess, misses_the_change
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .config import LimitWrong
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
 from .plan import NoRungLeft
+from .testsran import hides_a_failure
 from .verdicts import NOT_COUNTED, evidence, shows_nothing
 
 DEFAULTS = {"default": False, "max_pieces": 5, "piece_minutes": 5.0, "total_minutes": 15.0}
@@ -293,12 +294,16 @@ def _still_to_do(todo: list[dict], told: dict) -> str:
     lines = []
     for x in todo:
         if x.get("check") and x["check"]["passed"] and x["state"] in ("partial", "failed"):
-            lines.append(f"- [{x['id']}] you reported it as {x['state']}; its check `{told.get(x['id']) or x['check_cmd']}` "
-                         "passed, but shows nothing about it")
+            said = f"- [{x['id']}] you reported it as {x['state']}; its check `{told.get(x['id']) or x['check_cmd']}` "
+            if hides_a_failure(x["check"]):
+                what, tail = checkerrors.said(x["check"], TAIL_CHARS)
+                lines.append(f"{said}does not count: {x['check'].get('unconfirmed')}. {what}:\n```\n{tail}\n```")
+            else:
+                lines.append(said + "passed, but shows nothing about it")
         elif x.get("check"):
-            tail = str(x["check"].get("retry_tail", x["check"].get("tail")) or "")[-TAIL_CHARS:]
+            what, tail = checkerrors.said(x["check"], TAIL_CHARS)
             lines.append(f"- [{x['id']}] `{told.get(x['id']) or x['check_cmd']}` failed (exit "
-                         f"{x['check'].get('exit')}):\n```\n{tail}\n```")
+                         f"{x['check'].get('exit')}). {what}:\n```\n{tail}\n```")
         elif x["state"] == "unconfirmed":
             lines.append(f"- [{x['id']}] your summary had no line for it: do it if it is not done, then report it")
         else:

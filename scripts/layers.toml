@@ -190,6 +190,7 @@ work = [
     "check_programs",
     "check_reach",
     "check_shell",
+    "checkerrors",
     "context_share",
     "contract_semantic",
     "coverage",
