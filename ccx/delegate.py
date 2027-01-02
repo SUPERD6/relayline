@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import agents, allowlist, alongside, beside, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
-from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, pictures, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
+from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, outside, owed, own_files, pictures, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
                recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob, worktree_files)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
@@ -51,7 +51,7 @@ from .piececost import count_apart
 from .printed import is_run_id
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
-from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, deny_write_tools, named_write_tools, no_shell,
+from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_main_guard, ask_read_guard, claude_slim_flags, deny_write_tools, named_write_tools, no_shell,
                                   repo_settings_state, setting_sources_check, settle_read_guard)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw, reads_own_config  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
@@ -264,9 +264,11 @@ def _mark_stopped(oc: Outcome, record: dict) -> Outcome:
 
 
 def _main_stop(oc: Outcome, record: dict) -> Outcome:
-    """The remote's main branch was pushed to from here (remotemain.py): the person looks, and nothing does the work again."""
-    record.update(ok=False, main_moved_from=record.get("kind") or "ok", kind=remotemain.MOVED, error=remotemain.said(record))
-    return Outcome(**{**oc.__dict__, "ok": False, "kind": remotemain.MOVED, "error": record["error"]})
+    """The remote's main branch was pushed to from here (remotemain.py), or what only the person or ccx changes is another one
+    (outside.py): the person looks, and nothing does the work again."""
+    kind = remotemain.MOVED if remotemain.from_here(record) else outside.CHANGED
+    record.update(ok=False, main_moved_from=record.get("kind") or "ok", kind=kind, error=remotemain.stopped(record))
+    return Outcome(**{**oc.__dict__, "ok": False, "kind": kind, "error": record["error"]})
 
 
 def _nothing_changed(record: dict) -> None:
@@ -278,7 +280,7 @@ def _nothing_changed(record: dict) -> None:
         record["check"]["unchanged_tree"] = True
     if record.get("kind") in (None, "ok"):
         record["kind"] = "no_changes"
-    elif record["kind"] == remotemain.MOVED and record["main_moved_from"] == "ok":
+    elif record["kind"] in (remotemain.MOVED, outside.CHANGED) and record["main_moved_from"] == "ok":
         record["main_moved_from"] = "no_changes"
 
 
@@ -2295,7 +2297,7 @@ def _learn(p: Paths, record: dict, oc: Outcome, status: str | None, check_passed
                                          and not record.get("max_usd")
                                          and review_status(record) in ("passed", "missing", "skipped", "not-independent", "part"))
     if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
-                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "main_moved") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
+                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "main_moved", "changed_outside") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
                                                         or (status == "done" and verified)):
         try:
             learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
@@ -3193,6 +3195,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         kw.update(stayin.begin(record, cfg, to, cli, perm, cwd, [p.memory_index, run_dir / GUIDANCE_FILE, *([ctx] if ctx else [])],
                                lambda own: _loads_repo_settings(cfg, cli, req.mode, own) or not setting_sources_check()[0]))
         side.let_in(cli, perm, kw, record)
+        if cli == "claude" and req.mode == "write":
+            kw.update(ask_main_guard(perm, record, outside.guard(cfg, [cwd, side.at])))
         from .timeouts import deadline_prompt
         sent = _worded_for(prompt, req, cfg, cli, own_cli=not foreign, settings=kw.get("repo_settings"), no_shell=shell_off, slim=slim, reviewer=reviewer)
         sent += showing.attempt(to, None if forking else resume_id, resume_id)

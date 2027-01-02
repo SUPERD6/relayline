@@ -12,7 +12,7 @@ import contextlib
 from itertools import chain
 from pathlib import Path
 
-from . import firstchange, holds, intake, onlyperson, printed, putoff, queue, queuecopy, remotemain, runroot, viewdata
+from . import firstchange, holds, intake, onlyperson, outside, printed, putoff, queue, queuecopy, remotemain, runroot, viewdata
 from .gitpaths import _group
 from .hookbudget import check
 from .safely import mtime
@@ -129,6 +129,10 @@ def _hold(h):
         return (_row("held", h["file"].stem[:16], f"commits were pushed from here to {holds.listed(h['names'])} while an AI worked", h["why"],
                      f"look at them in {look}; when you know of them, type `{cmd}` in a terminal", "held_main", mtime(h["file"]),
                      of=h["kind"], cmd=cmd, look_at=look), h["cwd"], h["file"])
+    if h["kind"] == outside.KIND and cmd:
+        return (_row("held", h.get("run_id") or h["file"].stem[:16], f"while an AI worked, this changed and ccx has no note of a command for it: {holds.listed(h['names'])}",
+                     h["why"], f"look at {look}, put back what you do not want; when you know of it, type `{cmd}` in a terminal", "held_outside",
+                     mtime(h["file"]), of=h["kind"], cmd=cmd, look_at=look), h["cwd"], h["file"])
     do = f"look at {look}, put right what is not wanted, then " + (f"type `{cmd}` in a terminal" if cmd else "start ccx again")
     return (_row("held", h.get("run_id") or h["file"].stem[:16], h["why"] + names, h["why"], do, "held" if cmd else "held_unwritten",
                  mtime(h["file"]), of=h["kind"], cmd=cmd, look_at=look), h["cwd"], h["file"])

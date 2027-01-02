@@ -121,8 +121,23 @@ class TestStarts(Env):
                      "change x to 2 in a.py", env={"FAKE_WRITE": write, "FAKE_REVIEW": "issues"})
         out = json.loads(r.stdout)
         rec = json.loads((Paths(self.hub).runs / out["run_id"] / "run.json").read_text(encoding="utf-8"))
-        self.assertIn("[run] max_usd", rec["fix_round_not_started"])
-        self.assertEqual((out["kind"], rec["state"]), ("review_issues", "finished"))
+        # whoever wrote it, ccx cannot tell: the person looks first, and no fix round starts
+        self.assertEqual((out["kind"], out["files_changed"], rec["state"]), ("changed_outside", ["a.py"], "finished"))
+        self.assertEqual(rec["review"]["verdict"], "issues")
+        self.assertEqual([x["name"] for x in rec["outside"]["changed"]], [str(Paths(self.hub).user_tiers)])
+        self.assertNotIn("fix_round_not_started", rec)                       # it was not even tried
+
+    def test_made_wrong_just_before_the_fix_round_the_review_stands(self):
+        from unittest import mock
+        from ccx import delegate
+        self.settings("[run]\nmax_usd = '$5'\n")
+        p, record, side = Paths(self.hub), {"kind": "review_issues", "review": {"verdict": "issues"}}, mock.Mock()
+        side.again.return_value = Request(to="codex", brief="fix it", mode="write", cwd=str(self.work))
+        with mock.patch.multiple(delegate, fix_request=mock.Mock(), _write_record=mock.DEFAULT) as done:
+            got = delegate._fix_round(mock.Mock(), p, load_config(p), record, self.work, self.work, side, mock.Mock(), None, mock.Mock())
+        self.assertEqual(got["kind"], "review_issues")
+        self.assertIn("[run] max_usd", got["fix_round_not_started"])
+        done["_write_record"].assert_called_once_with(self.work, record)
 
     def test_made_wrong_between_two_of_a_batch_the_first_one_is_told(self):
         plan = self.work / "plan.json"

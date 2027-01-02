@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import hookbudget
+from . import hookbudget, ownwrites
 from .logfile import replace, to_disk
 
 
@@ -52,6 +52,7 @@ def atomic_text(path: Path, text: str, until: float | None = None, *, cache: boo
             f.write(text)
             if not cache:
                 to_disk(f)
+        ownwrites.about(path, text.encode())
         if until is None:
             replace(tmp, path)      # waits up to 3 s for a reader: Windows refuses to replace a file that is open
         else:
