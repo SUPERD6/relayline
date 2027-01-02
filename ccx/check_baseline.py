@@ -264,7 +264,10 @@ _HOME = re.compile(r'''(?<![^\s"'=(;&|])~(?=[\\/\s"';&|)]|$)|\$\{HOME\}|\$HOME\b
 
 def at_home(cmd: str) -> str:
     """The command with the person's own folder written out."""
-    return _HOME.sub(lambda _: Path.home().as_posix(), cmd) if _HOME.search(cmd) else cmd
+    try:
+        return _HOME.sub(lambda _: Path.home().as_posix(), cmd)
+    except RuntimeError:                                   # nobody knows where it is
+        return cmd
 
 
 def names_folder(cmd: str, repo: str) -> bool:

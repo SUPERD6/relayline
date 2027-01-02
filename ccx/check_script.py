@@ -104,7 +104,7 @@ def _asked(cmd: str, top: Path, cwd: Path) -> tuple[dict[str, None], dict[str, l
         return None if name.startswith(("~", "$", "%")) else _joined(base, name)
     base = cwd.resolve().relative_to(top.resolve()).as_posix()
     named, recipes, pytest, outside = {}, {}, None, []
-    for raw in _commands(at_home(cmd)):
+    for raw in ([at_home(t) for t in one] for one in _commands(cmd)):       # by word: that folder's name may have a space
         if raw[0].startswith("("):                                 # what is in brackets leaves the folder as it was
             outside.append(base)
         toks, started = [x for t in raw if (x := t.strip("()") if not _HERE.match(t) else t.rstrip(")"))], bare(raw)

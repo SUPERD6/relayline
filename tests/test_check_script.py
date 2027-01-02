@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -249,6 +251,15 @@ class TestARun(Env):
             _, rec = self.go(CHEAT, check=cmd, HOME=str(self.work.parent))
             assert (rec["check"]["script_changed"]["before"], rec["check"]["script_changed"]["files"]) == ("unknown", ["check.py"]), rec["check"]
             assert "by absolute path" in rec["check"]["script_changed"]["why"]
+
+    def test_a_home_with_a_space_and_none_at_all(self):
+        top = self.work.parent / "John Smith" / "work"
+        top.mkdir(parents=True)
+        with mock.patch.object(Path, "home", return_value=top.parent):
+            for cmd in ("cd ~/work && python check.py", 'python "$HOME/work/check.py"', "python %USERPROFILE%/work/check.py"):
+                assert "check.py" in check_script._asked(cmd, top, top)[0] and names_folder(cmd, str(top)), cmd
+        with mock.patch.object(Path, "home", side_effect=RuntimeError):
+            assert "check.py" in check_script._asked("cat ~/x; python check.py", top, top)[0] and not names_folder("cat ~/x", str(top))
 
     def test_a_word_with_a_backslash_is_no_path(self):
         here = os.getcwd()
