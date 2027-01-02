@@ -569,7 +569,7 @@ def write_value(path: Path, key: str | tuple[str, ...], val) -> None:
     cur = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     *at, name = key.split(".", 1) if isinstance(key, str) else key
     if at and at[0] == "run" and not isinstance(cur.get("run", {}), dict):
-        raise LimitWrong(f"Nothing was written. Repair [run] in {path.name} with the intended paid_daily_usd")
+        raise LimitWrong(f"Nothing was written. Repair [run] in {path.name} with the intended max_usd and paid_daily_usd")
     into = cur
     for part in at:
         into = into.setdefault(part, {})

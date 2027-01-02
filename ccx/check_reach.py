@@ -175,6 +175,8 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
             return None, "the command did not run to its end", {}
         if ran.get("broken"):
             return None, "there the command could not test anything", {}
+        if ran["passed"] and one_failed(_printed(ran)) and not one_failed(_printed(check)):       # `pytest | tail`
+            return None, "there it ended with exit code 0, but its report says that a test failed", {}
         if (home or along) and ran["passed"] and not_seen_to_run(ran) and not not_seen_to_run(check):
             return None, "there no test was seen to run", {}
         if home and ran["passed"] and _count(ran) < _count(check):

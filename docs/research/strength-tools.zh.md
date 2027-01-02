@@ -39,7 +39,7 @@ AGENTS.md/rules/plugins）。不给时，有 Codex 单元的运行在第一个�
 
 **单元里的 agent 不能打开什么（#454）。** 每个单元都禁读：本人的各个 home、hub 和配置（同 `p4_long_session.py`，
 即 preflight 的 `forbidden()`）、运行所在的检出及其 git worktree、该检出的 `scripts/eval/`（题目生成器和隐藏测试，
-如 `round2_a/`）和 `docs/research/data/`（冻结的题目文件，如 `round2-tasks/`）、`--tasks` 文件本身，以及每个
+如挪进 tag 之前的 `round2_a/`）和 `docs/research/data/`（冻结的题目文件，如 `round2-tasks/`）、`--tasks` 文件本身，以及每个
 `--hide PATH`（可重复，例如正式运行用独立 clone 时的日常开发检出；按启动目录转成绝对路径并去重，git 检出会把它的
 其他 git worktree 一起加进来，不存在的路径或包含运行单元所用 Python 的路径会被拒绝）。这是默认行为，不带 `--tasks`
 也生效：#454 之前单元能读到上面全部内容。每个路径按已知的所有写法列入：原样（保留 junction 或符号链接）、resolve

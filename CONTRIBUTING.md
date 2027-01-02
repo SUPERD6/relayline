@@ -101,7 +101,7 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    tool names (#1199; each has a default, and an empty one makes ccx skip that item): `label` (the name people
    read), `login_argv` (the login-status command) and `login_how` (how to log in, for `ccx doctor` and `ccx setup`),
    `login_files` / `login_env` (what shows it is logged in, stat'ed or checked for presence, never read),
-   `lead_env` / `session_env` (the variables it sets for the commands it runs, if it can lead). The template says
+   `lead_env` / `session_env` (the variables it sets for the commands it runs, also when it cannot lead). The template says
    what each empty value means. What it can do is said by its capability fields, never by its name in the core:
    `can_work` (takes sub-tasks), `can_lead` (sits in the lead's chair: start hook, memory, `ccx turn --as`),
    `quota_readable` (ccx reads its quota: only then does `--to auto` pick it by itself, unless no such tool is

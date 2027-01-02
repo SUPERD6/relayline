@@ -39,7 +39,7 @@ from . import (firstchange, folders, handover, happened, jobcost, joblimits, led
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
-from .config import (DELEGATE_AGENTS, MODULES, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
+from .config import (DELEGATE_AGENTS, MODULES, LimitWrong, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
@@ -47,6 +47,7 @@ from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
 from .metering import of_reviews
+from .piececost import count_apart
 from .printed import is_run_id
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
@@ -782,10 +783,8 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
         scrubbed = "provider", before, dict(env)
     env.update(extra or {})
     env = without_launcher_vars(env)
-    for k in ("CCX_LEAD", "DSH_SESSION_ID"):    # who the lead is must not pass for the sub-agent's identity
-        env.pop(k, None)
-    # the lead's Claude Code inbox (ccx/wake.py): a sub-agent holding it could post into the lead's conversation
-    for k in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):
+    # who the lead is, and the way into its conversation: a sub-agent holding that could post there
+    for k in ("CCX_LEAD", "DSH_SESSION_ID", *childenv.FROM_AGY, *childenv.INBOX):
         env.pop(k, None)
     off_names = set((MODULES.get(to) or {}).get("env_off") or ())     # they would undo the permissions ccx starts it with
     env = {k: v for k, v in env.items() if k.upper() not in off_names}
@@ -1459,6 +1458,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
             _write_record(run_dir, record)
     except Exception:  # noqa: BLE001 — git may fail on it too; the receipt matters more
         pass
+    count_apart(record)
     try:
         ledger.append(p, record)
     except OSError as x:
@@ -2353,7 +2353,7 @@ def _fix_round(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                   "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
         _write_record(run_dir, record)
         return record
-    except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy, alongside.Refused) as e:
+    except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy, alongside.Refused, jobcost.JobSpent, LimitWrong) as e:
         # #1687, today's budget, no space (#1876), or its agent itself is still at work: nothing started, the issues go to the lead
         record["fix_round_not_started"] = str(e)
         _write_record(run_dir, record)
@@ -3405,8 +3405,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 cli, so, session, t0, bool(resume_id), child_env)
         try:                           # how many requests, how big each one's input (ccx/reqstats.py): display only
             from . import reqstats
-            record["attempts"][-1].update(reqstats.fields(reqstats.attempt_inputs(cli, so, oc.session_id or session,
-                                                                                   t0), fresh_session=not resume_id))
+            record["attempts"][-1].update(reqstats.measure(cli, so, oc.session_id or session, t0, not resume_id,
+                                                           inv.cwd or cwd, own_home))
         except Exception:  # noqa: BLE001 — a ruler, never a reason to fail the run
             pass
         if oc.started_at and owed.on(cfg):          # who wrote which part, for a review of the parts (ccx/owed.py)
@@ -3898,6 +3898,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["stop_requested"] = True
     dispatch.receipt(record)
     _write_record(run_dir, record)
+    count_apart(record)
     ledger.append(p, {**record, "agent_over": agent_over})  # only the ledger needs this if run.json is later damaged
     beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another

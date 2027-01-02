@@ -723,7 +723,6 @@ def _settings_and_copies(out: dict, record: dict) -> None:
 def _why_it_did_not_finish(out: dict, record: dict, atts: list, cfg: dict | None) -> None:
     """#907 / #909: a variable this run no longer gets may be why it did not finish."""
     if not out["ok"] and record.get("state") != "running" and record.get("kind") not in ("check_failed", BASELINE_FAILED):
-        # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):
             try:
                 cfg = load_config()
@@ -732,6 +731,7 @@ def _why_it_did_not_finish(out: dict, record: dict, atts: list, cfg: dict | None
         said = childenv.hint({**record, "attempts": atts}, cfg)
         if said:
             _also(out, "hint", said)
+
 
 def _midway(rid: str, m: dict, edited: bool) -> dict:
     """The hint for an agent whose program ended without a result, and in `next` the command that lets another go on."""

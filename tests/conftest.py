@@ -225,6 +225,7 @@ def _own_hub(tmp_path, monkeypatch):
     for var in LOGIN_VARS:                             # nor its logins and the addresses they go to
         monkeypatch.delenv(var, raising=False)
     for var in ("CCX_LEAD", "DSH_SESSION_ID", "CLAUDE_CODE_SIMPLE",   # nor a lead's identity
+                "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN",
                 "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):   # nor its inbox (ccx/wake.py)
         monkeypatch.delenv(var, raising=False)
     for var in [k for k in os.environ if k.endswith(("_API_KEY", "_AUTH_TOKEN"))]:

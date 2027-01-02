@@ -160,11 +160,11 @@ def _above(a) -> bool:
 
 def _usual(a) -> bool:
     """Does `ccx config set` lift a cap that every job here has? Pieces of a queue, and jobs that never had one named, go on with it."""
-    from .config import load_config, paid_total, paths
+    from .config import load_config, paid_total, paths, usual_cap
     try:
         cfg = load_config(paths())
-        # An invalid total blocks paid work. Restoring it needs the same agreement as raising a cap.
-        have = paid_total(cfg) if a.key == "run.paid_daily_usd" else (cfg.get("run") or {}).get(a.key[4:])
+        # One that cannot be read blocks the work it holds. Restoring it needs the same agreement as raising a cap.
+        have = paid_total(cfg) if a.key == "run.paid_daily_usd" else usual_cap(cfg, a.key[4:])
         return bool(have) and not 0 < float(a.value) <= have
     except (OSError, ValueError, TypeError, AttributeError):
         return True                                         # as above
@@ -196,13 +196,15 @@ def _over(a) -> bool:
     if not typed or getattr(a, "dry_run", False):
         return False
     from . import ledger
-    from .config import load_config, paths
+    from .config import LimitWrong, load_config, paths, usual_cap
     on = getattr(a, "run_id", None) or getattr(a, "after", None)
     job_caps = a.job_caps if on else None                   # jobcost.caps_now, from where the command's options are
     try:
         p = paths()
-        have = job_caps(p, ledger.load_run(p, on))[2] if on else load_config(p).get("run") or {}
+        have = job_caps(p, ledger.load_run(p, on))[2] if on else {k: usual_cap(load_config(p), k) for k in typed}
         return any((cap := have.get(k)) and not 0 < v <= cap for k, v in typed.items())
+    except LimitWrong:
+        return not on                                       # nobody can tell; a job that goes on does not start with it
     except (OSError, ValueError, TypeError, AttributeError):
         return False                                        # the command itself says what is wrong there
 
@@ -222,7 +224,8 @@ def _later(a) -> bool:
 def lifts(q: dict, items: list[dict], usd: float, cfg: dict, since: float | None = None, alone: bool = False) -> bool:
     """Is the cap `usd` (0: none), said at `since` if not now, above the one that one of these pieces of `q` has?"""
     from . import queue
-    usual = (cfg.get("run") or {}).get("max_usd")
+    from .config import usual_cap
+    usual = usual_cap(cfg, "max_usd")
 
     def caps(it: dict) -> tuple:
         if it.get("part"):                                  # typed for the list: for all that use the same cap

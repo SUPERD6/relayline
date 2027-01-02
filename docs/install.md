@@ -9,18 +9,19 @@ extractor. Keep the original trusted ZIP and the partial copy. Extract the ZIP a
 folder near the drive root. Allow room for the folder name inside the ZIP. No system settings need to change.
 
 Open PowerShell in the extracted folder containing `ccx.py`. This read-only check looks for the entry point,
-the package and a deep file that was missing in [#1444](https://github.com/SUPERD6/relayline/issues/1444).
+the package and the file with the longest path (extraction failed on a long path in
+[#1444](https://github.com/SUPERD6/relayline/issues/1444)).
 
 ```powershell
 $files = @(
     'ccx.py'
     'ccx/__init__.py'
-    'scripts/eval/round2_bc/cronlite/tasks/r2b-cronlite-4/hidden/tests/test_flapping_and_calendars.py'
+    'docs/research/data/round2-bc/selection-env/top-pypi-packages-30-days.min.json'
 )
 Get-Item -LiteralPath $files -ErrorAction Stop | Select-Object -ExpandProperty Name
 ```
 
-Expect three names. The last should be `test_flapping_and_calendars.py`. This is a spot check for this
+Expect three names. The last should be `top-pypi-packages-30-days.min.json`. This is a spot check for this
 revision. If a file is missing, check the folder and ZIP version before running setup. If extraction reported
 any errors, wait for a clean extraction before running setup, even if all three files are present.
 This check does not apply to a wheel installation.
@@ -456,7 +457,9 @@ ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # land worktree pie
                                       # never pushes, never into main without --into-protected (the person's yes);
                                       # refuses a run you rejected (verify --ok 0); stops the batch when a rollback
                                       # fails or the check leaves edits in tracked files; merges the branch the
-                                      # worktree has checked out, refuses a detached / moved one (features.md, Safety)
+                                      # worktree has checked out, refuses a detached / moved one (features.md, Safety);
+                                      # several at once: each check runs again on the final code when something landed
+                                      # after it; `broken_together` (exit 2) names the pieces that do not go together
 ccx route --files 3 --coupling cross ... [--lead claude:opus:high --ctx-files log.txt]  # recommendation; + self vs delegate
 ccx plan size --minutes 240 --rung codex:gpt-6.1-sol:medium # how many pieces for a big task (task-split)
 ccx show <run_id> [--full]            # compact result by default

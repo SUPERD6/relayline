@@ -121,15 +121,20 @@ def _usd_unknown(rows) -> dict:
 
 def _request_stats(rows: list[tuple]) -> dict:
     """Over the runs that recorded their requests: how many there are, the mean requests a run, the median over
-    runs of the input per request, and of the first request's input. {} when none did, so the page shows nothing
-    rather than zeros."""
+    runs of the input per request, and of the first request's input; what was paid for twice. {} when none did, so the
+    page shows nothing rather than zeros."""
     if not rows:
         return {}
-    pre = [int(p) for _, p, _ in rows if p]
-    first = [int(x) for _, _, x in rows if x]
-    return {"measured_runs": len(rows), "requests_per_run": round(sum(n for n, _, _ in rows) / len(rows), 1),
+    pre = [int(p) for _, p, _, _ in rows if p]
+    first = [int(x) for _, _, x, _ in rows if x]
+    paid = [(int(n) * int(p or 0), int(again)) for n, p, _, again in rows if again is not None]
+    sent, twice = sum(s for s, _ in paid), sum(a for _, a in paid)
+    return {"measured_runs": len(rows), "requests_per_run": round(sum(r[0] for r in rows) / len(rows), 1),
             "prefix_median": int(statistics.median(pre)) if pre else None,
-            "first_input_median": int(statistics.median(first)) if first else None}
+            "first_input_median": int(statistics.median(first)) if first else None,
+            # of the runs that recorded it only: tokens paid in full a second time, and their share of what was sent
+            "repaid_runs": len(paid), "repaid_tokens": twice if paid else None,
+            "repaid_share": round(twice / sent, 4) if sent else None}
 
 
 def _is_review(row: dict) -> str | None:
@@ -252,7 +257,7 @@ class Flow:
 
         # 2: totals across vendors, every run in the filter
         totals = {"runs": len(runs), "tokens": _zero(), "usd": 0.0, "usage_unread": 0, "by_agent": {}, **_usd_unknown(runs)}
-        reqs: dict[str, list[tuple]] = {}        # agent -> (requests, input a request, first input) of the runs that have them
+        reqs: dict[str, list[tuple]] = {}   # agent -> (requests, input a request, first input, paid again) where recorded
         for r in runs:
             t = tokens_of(r)
             _add(totals["tokens"], t)
@@ -267,7 +272,7 @@ class Flow:
             _add(a["tokens"], t)
             if r.get("requests"):
                 reqs.setdefault(str(r.get("to") or "?"), []).append((int(r["requests"]), r.get("prefix_tokens"),
-                                                                     r.get("first_input")))
+                                                                     r.get("first_input"), r.get("repaid_tokens")))
             by = r.get("ae_by_agent") or {}
             if by:
                 for ag, v in by.items():
@@ -447,6 +452,7 @@ class Flow:
                 "requests": int(r["requests"]) if r.get("requests") else None,
                 "prefix_tokens": int(r["prefix_tokens"]) if r.get("prefix_tokens") else None,
                 "first_input": int(r["first_input"]) if r.get("first_input") else None,
+                "repaid_tokens": None if r.get("repaid_tokens") is None else int(r["repaid_tokens"]),
                 "usd": None if r.get("ae_usd") is None else round(float(r["ae_usd"]), 5), **_usd_unknown([r]),
                 "children_unknown": unknown,
                 "children": shown, "children_more": max(0, len(kids) - KIDS_MAX), "children_tokens": ct,

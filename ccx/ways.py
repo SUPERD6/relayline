@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import diskroom, gitconfig, jobcost, own_files, remotemain, runlinks
+from .config import LimitWrong
 from .assessment import misses_the_change, not_seen_to_run
 from .jsonfile import atomic_json
 from .ledger import OWN_LABELS
@@ -452,7 +453,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         """One step. No space, no copy, or no budget or quota left, for a later one: what the ones before it did is still told."""
         try:
             return ask(**kw)
-        except (diskroom.NotStarted, NoRungLeft) as e:
+        except (diskroom.NotStarted, NoRungLeft, LimitWrong) as e:
             if not out["steps"] or kw.get("resume_run"):
                 raise
             return {"run_id": None, "to": kw["to"], "ok": False, "kind": NOT_STARTED, "error": str(e), "attempts": []}
@@ -576,7 +577,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                 out.update(state="failed", error=f"the plan's builder has used up its cap, so what the planner found is not fixed: {e.used}",
                            next=f"ccx resume {build['run_id']} {' '.join(jobcost.raised(build)) or e.flag + ' N'} --brief-file FILE")
                 break
-            except (diskroom.NotStarted, NoRungLeft, SessionBusy) as e:           # the same: no space or copy, no budget or quota left, or the builder is still at work
+            except (diskroom.NotStarted, NoRungLeft, SessionBusy, LimitWrong) as e:       # the same: no space or copy, no budget (or none that can be read) or quota left, or the builder is still at work
                 out.update(state="failed", error=f"what the planner found is not fixed: {e}",
                            next=f"ccx resume {build['run_id']} --brief-file FILE")
                 break

@@ -138,7 +138,7 @@ def _stands(it: dict, rec: dict | None, rid: str | None, undone: str = "") -> st
     ended = (f"ended as {kind if a['delivery'] == 'unknown' and rec.get('kind') else _line(a['delivery'], 20)}, not as done"
              if a["delivery"] != "done" else "" if rec.get("ok") else f"ended as {kind}")
     checked = ("NOT CHECKED: the check ran on an unchanged tree" if isinstance(check, dict) and check.get("unchanged_tree") else
-               f"NOT CHECKED: {'the check ran no test' if check.get('none_ran') else 'nothing shows that the check ran a test'}" if a["check"] == "unconfirmed" else
+               f"NOT CHECKED: {'the check ran no test' if check.get('none_ran') else 'nothing shows that the tests of the check passed'}" if a["check"] == "unconfirmed" else
                "NOT VERIFIED: the check passed, and passes without this change too" if missed(rec) and a["check"] in ("weak", "missing") else
                CHECKS.get(a["check"], f"check: {_line(a['check'], 30)}, not known to have passed"))
     return "; ".join(x for x in (
