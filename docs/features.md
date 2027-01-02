@@ -249,6 +249,10 @@ candidate summaries; the pick, ladder and other fields remain unchanged. Roles a
 combined with this evidence later. The authenticated, read-only `/api/ability?vendor=codex&task=fix` endpoint
 provides the same data for UI work; this change adds no page or frontend controls.
 
+`ccx route` prints the answer: the pick (`rung`, `ladder`), why, the odds, about what it costs, and `choice` with `--lead`. In `ability`
+it lists only the models this machine has a record of or you said something about. What is empty or said
+twice, and the sums behind the pick, are left out; `ccx route --full`, or `output.lead full`, prints every field. What stays has the same name and kind of value.
+
 ## Open work in this project: `ccx now` (experimental)
 
 After `ccx run --bg` or `ccx resume --bg` returns an ID, a task may still be preparing its worktree.
@@ -588,7 +592,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    in `changed_not_said` (up to 30, then a count in `changed_not_said_more`; for merged pieces that count is in `merged`), and the recap names five: "also changed, not in the
    agent's list: b.py". In a shared folder somebody else may have written them, or the check; caches such as `__pycache__/`, what git
    ignores and the old name of a file whose new one is in the list do not count. It changes no `ok` and no label.
-   The whole one leaves out what is empty, what only repeats another field and how the model was picked (#1852); a
+   The whole one, and each of `ccx batch`, leaves out what is empty, what only repeats another field and how the model was picked (#1852); a
    failed or missing check, a missing review, something pending in git and every hint stay. `ccx show <run_id> --full`
    prints the record with all of it, and `output.lead full` leaves nothing out either.
    By default, serialized one-line JSON starts with the new additive `headline` field, for example

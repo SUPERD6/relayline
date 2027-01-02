@@ -144,7 +144,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `send` | 一般用 `say --to codex --now`；也可以这样用：推进指定的某个 Codex 对话：`--to codex`、`--thread`、`--list`、`--wait`、`--force`。`say --now` 的内容进对话板、按对话板消息包装（接收方当数据看），agent 写的受机器轮数上限约束；`send` 原样推送、不进对话板。`say --now` 在 Codex 桌面应用里实验性（没验证）：要推到桌面应用窗口用 `send` | 普通功能 |
 | `plan` | 拆任务：`size`、`check`、`template`、`record`、`show` | 普通功能 |
 | `batch` | 跑一个计划文件：`--lanes N`、`--merge`、`--no-merge`、`--force`、`--approved`（L0 下你点头之后）、`--from` | 普通功能；`--merge` 实验性，`--lanes` 已测不推荐当默认 |
-| `route` | 哪个智能体、模型、强度来做，要不要派 | 普通功能 |
+| `route` | 哪个智能体、模型、强度来做，要不要派：只印用谁、为什么、大约多少钱；`--full` 印全部字段 | 普通功能 |
 | `propose` | 同上，做成一个让人点头的提议（`--no`、`--stats`、`--days`） | 普通功能 |
 | `way` | 一件事，一到两个做的人：`--with`、`--check`、`--yes`（约两倍花费）、`--dry-run`、`--stats`、`--days`、`--include-evals`、`--risk`、`--kind`、`--label`、`--brief-file`、`--cwd`、`--from`、`--force`。结果里：`usd` 是列出的各步之和；ccx 另起了不算步骤的运行时（审查、审查返修前的那一轮），`cost_chain.ae_usd` 是整条任务的总花费（里面的 `missing_cost_n` 是用了 token、或跑过但没报用量、且没有价格的尝试笔数，这时金额只是下限；没启动的、或服务方当场拒绝（额度、认证）且没用量的尝试不算；`ae_usd` 为 null 时计数至少是 1；没有运行记录时按账本行数：行上没有价格的按它的全部尝试数，可能数到没启动的；行上有价格的按它的 `ae_unknown` 数没价格的尝试；这时 `cost_chain.cost_from_rows_only` 写明有几次运行是这样数的）。`cost_chain` 这项输出是实验性的，还没用真实 CLI 跑过 | 普通功能；`--risk visible` 已测不推荐（[数字](features.zh.md#实验性已测不推荐)；改用 `run --review on`） |
 | `discuss` | 多个模型的简短讨论：`--with`、`--rounds`、`--tier`、`--dry-run`、`--confirmed`、`--bg`、`--show`、`--list`、`--context-file`、`--question-file`、`--cwd`、`--from` | 普通功能 |
@@ -280,7 +280,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |
 | `handoff.auto_wake`（`false`） | `ccx handoff` 投递时写入目标端下一轮定向唤醒提示（默认关闭；拒绝广播 `--to any`、自唤醒与回执循环；#1499） | 实验性（仅自动化测试，真实两端会话实测待补） |
 | `tidy.auto`（`false`） | 打开 AI 开工后，后台一天一次，把旧交接、旧报告和打印的东西收进能取回的压缩包（[收拾旧文件](tidy.zh.md)）；环境变量 `CCX_NO_START_ARCHIVE=1` 也会停掉它 | 实验性（只跑过测试，没在真实电脑上跑） |
-| `output.lead`（`line`） | 主导拿到什么：一行 JSON，或完整结果 | 普通功能 |
+| `output.lead`（`line`） | 主导拿到什么：一行 JSON，或完整结果；`full` 时 `ccx route` 和 `ccx batch` 也印全部字段 | 普通功能 |
 | `backup.before_upgrade`（`true`） | ccx 换了版本后，第一条命令先把 ccx 自己的数据打一包再写东西；ccx 从不自动删这些包（[backup.zh.md](backup.zh.md)） | 实验性（从一个真的旧版本试过，Linux、假 Claude；没在真电脑上试） |
 | `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 实验性（真实钩子超时未验证） |
 | `hooks.antigravity_start`（`false`） | `ccx sync` 往 Antigravity 的 `~/.gemini/config/hooks.json` 里加 ccx 自己的开工钩子组，新开的 Antigravity 对话会被告知哪里的活停在半路（设回 `false` 再同步或 `ccx uninstall` 就拿掉；#610） | 实验性（没在真的 Antigravity 上跑过） |

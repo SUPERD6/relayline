@@ -82,6 +82,29 @@ def pruned(res: dict) -> dict:
     return out
 
 
+MODEL = ("vendor", "model", "task", "insufficient_data", "seed")       # of a row of `ability`: whom it is about, not what is known here
+
+
+def route(out: dict) -> dict:
+    """What `ccx route` prints. Left out is what is empty, the models with no record here, what says again that nobody was
+    held back, and the sums behind the pick (`score`, `policy.signals`); `ccx route --full` has it. What stays has its name and its kind of value."""
+    kept = {k: x for k, v in out.items() if k != "score" and (x := _filled(v)) not in ("", [], {})}
+    if isinstance(policy := kept.get("policy"), dict):
+        kept["policy"] = {k: v for k, v in policy.items() if v is not False and k not in ("signals", "mode", "provisional")
+                          and (k != "rung_tradeoff" or v != policy.get("tier"))}
+    ranked = out.get("quota_routing")
+    if isinstance(ranked, dict) and not any(ranked.get(k) for k in ("tight", "unready", "all_tight", "all_unready")) \
+            and ranked.get("eligible") == ranked.get("candidates"):
+        kept["quota_routing"] = {k: v for k, v in ranked.items() if k not in ("readiness", "unknown", "unready", "all_unready")}     # `why` has it
+    if isinstance(able := kept.get("ability"), dict):
+        rows = [{k: v for k, v in r.items() if v is not None} for r in able.get("rows") or [] if any(v for k, v in r.items() if k not in MODEL)]
+        said = {k: v for k, v in able.items() if k in ("error", "unreadable")}
+        kept["ability"] = {**{k: able[k] for k in ("task", "min_n") if rows and k in able}, **({"rows": rows} if rows else {}), **said}
+        if not kept["ability"]:
+            del kept["ability"]
+    return {**kept, "more": "`ccx route --full`: every field, and the models with no record here"}
+
+
 def mode(cfg: dict) -> str:
     env = (os.environ.get("CCX_LEAD_VIEW") or "").strip().lower()
     if env in ("full", "line"):
