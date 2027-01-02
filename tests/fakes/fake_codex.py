@@ -235,10 +235,13 @@ if mode == "hang":
                                              "input_tokens": 19245, "cached_input_tokens": 0,
                                              "output_tokens": 207}}}) + "\n")
                 else:
-                    fh.write(json.dumps({"timestamp": stamp,
-                                         "type": "event_msg", "payload": {"type": "token_count", "info": {
-                                             "total_token_usage": {"input_tokens": 3000 * n, "cached_input_tokens": 1000 * n,
-                                                                   LIVE_OUTPUT: 120 * n}}}}) + "\n")
+                    so_far = {"input_tokens": 3000 * n, "cached_input_tokens": 1000 * n, "output_tokens": 120 * n}
+                    if log:             # a resume's total goes on from here (below): a session's total never goes down
+                        with open(os.path.join(os.path.dirname(log), f"codex-total-{tid}.json"), "w", encoding="utf-8") as tf:
+                            json.dump(so_far, tf)
+                    so_far[LIVE_OUTPUT] = so_far.pop("output_tokens")
+                    fh.write(json.dumps({"timestamp": stamp, "type": "event_msg", "payload": {
+                        "type": "token_count", "info": {"total_token_usage": so_far}}}) + "\n")
         time.sleep(min(2.0, max(0.0, end - time.time())))
 if mode == "blocked_then_auth":     # a blocked result is out, then the login fails (FAKE_QUESTION asks)
     print(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": json.dumps({
