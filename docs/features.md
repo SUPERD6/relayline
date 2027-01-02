@@ -2393,7 +2393,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
     same minutes counts the same (ccx cannot tell who it was), once for every run at work there then, also for one that
     ends after a person said it is all right; and so does a change in a file the config includes (not one
-    behind `includeIf`). Not compared: your global git config, a script
+    behind `includeIf`). A settings file that ccx may not find in the same place as git counts as one it cannot read, as a
+    hook does. Not compared: your global git config, a script
     outside the hooks folder itself that a hook calls, the hooks folder `core.hooksPath` names in a repository around the
     one a run starts in, in another worktree of a submodule, in the main folder of a bare repository or of one with its
     git folder elsewhere when the run starts in a linked worktree, in a worktree moved by hand (its entry in `.git/worktrees`
