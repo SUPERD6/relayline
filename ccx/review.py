@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import allowlist, alongside, checkerrors, fence, learn, ledger, owed, pictures, review_seen
-from .assessment import KEPT_OUT, files_before, not_seen_to_run, task_program
+from .assessment import KEPT_OUT, files_before, not_seen_to_run, script_in_doubt, scripts_changed, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, beside, changes, cut_note, noted_lines,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
 from .config import provider_of
@@ -449,7 +449,7 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     elif before:
         why = "tests changed before this run took over: " + ", ".join(before[:3])
     elif check.get("weak"):
-        why = "weak check: " + (check["weak"] if check.get("reached") == "no" or not_seen_to_run(check) else
+        why = "weak check: " + (check["weak"] if check.get("reached") == "no" or script_in_doubt(check) or not_seen_to_run(check) else
                                 "this acceptance command let wrong work through before")
     elif task_program(check):
         why = "weak check: " + task_program(check)
@@ -783,6 +783,12 @@ SAME_VENDOR_NOTE = ("reviewed by a fresh read-only session of the same vendor as
                     "(cross-vendor) review; look at the change yourself if it matters")
 
 
+OLD_SCRIPT = {"passes": "With the old version it passes too", "fails": "With the old version it does not pass",
+              None: "Nobody has seen it pass with the old version"}
+SCRIPT_LINE = ("\nThe agent changed {files}, which that command runs, so the command may pass because of that. {old}. "
+               "Look at that change first: a check that asks for less than before, or for nothing, is a [must], unless the task asks for it.")
+
+
 def _named(files, most: int = 8) -> str:
     """The first of these file names for a brief: a name is whatever somebody called a file."""
     return ", ".join(map(file_name, files[:most]))
@@ -1044,6 +1050,7 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
         covers = {**covers, "edited": [f for f in covers["edited"] if f not in edited]}   # named just above
     ed += _covers_line(covers) if rubric else ""
     ed += SELF_CHECKED_LINE if self_checked else ""
+    ed += SCRIPT_LINE.format(files=", ".join(own[:8]), old=OLD_SCRIPT.get(check["script_changed"].get("before"), OLD_SCRIPT[None])) if (own := scripts_changed(check)) else ""
     cut = f"; cut to {max_chars} characters, open the files for the rest" if len(diff) > max_chars else ""
     from .transcript import COMMAND_SECRETS, redact, redact_words, without_keys       # what the command says and prints is for this machine
     cmd = redact(str((check or {}).get("cmd") or ""), *COMMAND_SECRETS)
@@ -1208,7 +1215,7 @@ def must_needs_repro(rc: dict) -> str:
 
 def repro_for(rc: dict, check: dict, edited, self_checked) -> str:
     """must_needs_repro for this run: "off" where ccx's own check is no strong evidence."""
-    strong = check.get("passed") and not check.get("weak") and not edited and not self_checked and not task_program(check)
+    strong = check.get("passed") and not check.get("weak") and not edited and not self_checked and not task_program(check) and not script_in_doubt(check)
     return must_needs_repro(rc) if strong else "off"
 
 
@@ -1935,7 +1942,7 @@ def clean_skip(rc: dict, *, mode: str, risk: str | None, result: dict, check: di
         miss.append("no check")
     elif chk.get("passed") is not True:
         miss.append("check not passed")
-    elif chk.get("weak") or chk.get("broken") or task_program(chk):
+    elif chk.get("weak") or chk.get("broken") or task_program(chk) or script_in_doubt(chk):
         miss.append("check weak")
     if chk and chk.get("sensitivity") != "sensitive":
         miss.append(f"check sensitivity {chk.get('sensitivity') or 'off'} (not shown to fail before the change)")

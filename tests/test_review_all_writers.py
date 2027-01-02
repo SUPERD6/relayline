@@ -48,7 +48,7 @@ def _run(tmp_path, monkeypatch, first, *, wrote=True, last_wrote=True, third=Fal
     if third:
         env["CCX_GEMINI_BIN"] = _wrap(tmp_path, "gemini", "from fake_test_review import answer\nanswer(prompt)\n")
     code, out = run_ccx(env, "run", "--from", "user", "--to", first, "--tier", "T2", "--mode", "write",
-                        "--worktree", "--no-escalate", "--review", "on", "--check", "python a.py",
+                        "--worktree", "--no-escalate", "--review", "on", "--check", 'python -c "import a"',      # a.py is the work, not the check
                         "change x to 2 in a.py")
     assert code == 0, out
     rec = ledger.load_run(p, out["run_id"])

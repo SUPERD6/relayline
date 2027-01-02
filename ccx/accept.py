@@ -1000,7 +1000,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         out["running"] = running                     # not refused: they are simply not finished yet
     if all_ready:                                    # left out, not refused; said, or they would wait unseen
         out["left_unverified"] = [
-            {"id": i, "why": ("its check passes without its change too" if i in not_tested else not_seen.get(i) or
+            {"id": i, "why": (wq.why_not_tested(p, items[i]) if i in not_tested else not_seen.get(i) or
                               check_not_counted(_rec(p, items[i].get("run"))) or begins_later(p, items[i]) or "it is not verified yet")
              + "; read its changes, then " + ", then ".join(f"`{x}`" for x in (wq.how_to_take(items[i]) if i in not_tested or i in not_seen else [f"ccx q accept {i}"]))} for i in q["order"] if items[i]["status"] == "unverified" or i in not_tested or i in not_seen]
     if put_aside:

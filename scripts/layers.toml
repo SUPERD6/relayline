@@ -189,6 +189,7 @@ work = [
     "check_baseline",
     "check_programs",
     "check_reach",
+    "check_script",
     "check_shell",
     "checkerrors",
     "context_share",

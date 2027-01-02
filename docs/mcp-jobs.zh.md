@@ -137,7 +137,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（这时 `cost_cap` 写明哪一步没做） |
 | `interrupted` | 做到一半，它的 ccx 进程没了 |
 | `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次。带 `same_as` 时，这个请求已经换了新编号，用 `ccx_show` 问那个编号 |
-| `not verified` | 只有 `check.sensitivity = "reach"` 时才会出现：AI 做完了，也没查出问题，但拿掉这次改动，检查照样过（`check_reached` 是 `no`），所以它说明不了什么，别家审过也一样。`not_verified` 写着接下来怎么办。这不是失败，只整理代码时很正常：不用再派，也不能说成做完了。有人看过、收下以后，同一个编号就写 `done` |
+| `not verified` | AI 做完了，也没查出问题，但检查说明不了什么，别家审过也一样：AI 改了检查自己要跑的文件，换回原来的就没过（[说明](check-counts.zh.md#活里改了检查本身)）；或者拿掉这次改动，检查照样过（`check_reached` 是 `no`，只有 `check.sensitivity = "reach"` 时才会看）。`not_verified` 写着接下来怎么办。这不是失败，只整理代码时很正常：不用再派，也不能说成做完了。有人看过、收下以后，同一个编号就写 `done` |
 | `not reviewed yet` | 只有打开 `review.late` 才会出现（[补审](late-review.zh.md)）：AI 做完了，但别家没有一个能审。`waiting_for` 是在等谁，`since`、`until` 是时间（秒），`being_reviewed` 表示正有人在补审；这时 `stop` 只停补审，活还是原来那样；补审刚查出问题时，回复会说返工还可能开始，`next` 让你过一会儿再停一次。这不是终点：等有人能审，ccx 会补上，同一个编号随后变成 `done`、又回到 `running`（在改审出来的问题）或 `review found problems`，用带 `since` 的 `ccx_show` 能看到。带 `wait` 不会等它。不能说成做完了。之后 `review` 也可能写 `reviewed by each other`：两家都写过，各审了对方那段，所以只有你本人点头才放进主线 |
 
 要你定的活从那时起就有编号：`ccx_show` 的清单里看得到；用编号问 `ccx_show`，带不带 `wait` 都马上回答，没有东西拦着了就说 `not started`；这时同样的请求再发一次，就用这个

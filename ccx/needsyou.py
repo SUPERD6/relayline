@@ -6,7 +6,8 @@ import time
 from pathlib import Path
 
 from . import holds, jobcost, leadview, ledger, livecap, notin, owed, own_files, wholejob
-from .assessment import asks, files_before, late_problems, not_verified, open_issues, review_of, review_shown
+from .assessment import (asks, files_before, late_problems, missed_by_script, not_verified, open_issues, review_of, review_shown,
+                         scripts_of)
 from .config import Paths
 from .jobcost import answer_line, raised_for_answer as raised_cap  # also used through needsyou by earlier callers
 from .ledger import is_eval
@@ -287,6 +288,7 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         waits = str(review.get("error") or "").removeprefix("not reviewed yet: ")
         why = (["w_owed_by_hand" if owed.left_to_you(rec) else "w_owed", {"s": waits}] if seen == "owed" else
                ["w_mutual", {}] if seen == "mutual" else ["w_part", {"files": _names(files_before(rec))}] if seen == "part" else
+               ["w_script_changed", {"files": ", ".join(scripts_of(rec)[:5]) or "?"}] if not_verified(rec) and missed_by_script(rec) else
                ["w_not_tested", {}] if not_verified(rec) else ["w_self_checked", {}] if kind == "ok_self_checked" else None)
         ok = _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good")
         # a run in a copy of its own: accepting it is putting it into the project. A piece of a queue has its own order

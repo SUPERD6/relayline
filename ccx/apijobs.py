@@ -17,7 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import beside, check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, outside, own_files, projects, recover, remotemain, viewdata
-from .assessment import asks, check_status, files_before, missed, open_issues, own_review, review_gap, review_of, review_status
+from .assessment import asks, check_status, files_before, missed, missed_by_script, open_issues, own_review, review_gap, review_of, review_status, scripts_of
 from .fixrounds import NOTHING_RAN
 from .folders import in_git
 from .gitpaths import _group, worktree_repo
@@ -379,7 +379,7 @@ class Facts:
     @property
     def reached(self) -> str | None:
         """Did the check that passed run what was changed? None when nobody looked (`[check] sensitivity`), or it did not pass."""
-        if missed(self.of) and not self.running:            # also of one piece among several done as one run
+        if missed(self.of) and not self.running and not missed_by_script(self.of):            # also of one piece among several done as one run
             return "no"
         looked = check_reach.of(as_dict(self.of.get("check"))) if as_dict(self.of.get("check")).get("reached") else None
         return None if looked is None or self.running else looked[0] if looked[0] in ("yes", "no") else "unknown"
@@ -409,7 +409,7 @@ class Facts:
             return "unfinished"
         if self.state in ("check_failed", "review_found_problems") or self.check == "failed" or self.review == "issues" or open_issues(self.of):
             return "failed"
-        if self.reached == "no" and not (self.verdict and self.verdict["ok"]):        # accepted: somebody looked
+        if missed(self.of) and not (self.verdict and self.verdict["ok"]):        # accepted: somebody looked
             return "not_tested"
         if self.review in ("not_yet", "not_run", "not_independent", "missing", "part"):
             return "not_reviewed"
@@ -435,6 +435,8 @@ class Facts:
             names = [clean(x) for x in left.get("files") or []]
             return self.say("why_review_" + self.review.replace("-", "_"), who=by, files=line(", ".join(names[:5]), 300) + (
                 " …" if len(names) > 5 or left.get("more") else "") or "?")
+        if proof == "not_tested" and missed_by_script(self.of):
+            return self.say("why_script_changed", files=line(", ".join(scripts_of(self.of)[:5]), 300) or "?")
         if proof == "not_tested":
             return self.say("why_not_tested_" + ("reviewed" if self.review == "passed" else "unseen" if self.unseen else "alone"), who=by)
         if proof == "reviewed":

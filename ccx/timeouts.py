@@ -83,10 +83,18 @@ def _names(snap: dict, *args: str) -> list[str]:
 def changed_by(snap: dict | None) -> set[str] | None:
     """What a run (or the chain its snapshot is of) had changed when it ended and nobody committed as it left it; None
     when its end was not written down, as when its ccx was killed."""
+    names = touched_by(snap)
     try:
-        names = _changed(snap)
         return names - _committed(snap, snap["after"]["tree"], snap.get("end_blobs") or {}) if names else names
     except Exception:  # noqa: BLE001 — a missing git, a tree git cleaned up, an odd old record
+        return None
+
+
+def touched_by(snap: dict | None) -> set[str] | None:
+    """The same with what was committed since."""
+    try:
+        return _changed(snap)
+    except Exception:  # noqa: BLE001 — as above
         return None
 
 
