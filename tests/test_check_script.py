@@ -400,6 +400,23 @@ class TestARun(Env):
                     check = self.rec(last["run_id"])["check"]
                     assert check.get("script_changed", {}).get("before") == "fails" and last.get("needs_lead"), check
 
+    def test_after_a_yes_a_script_that_git_does_not_track(self):
+        for whose in ("nobody's", "the person's", "the run's"):
+            with self.subTest(whose=whose):
+                self.tearDown()
+                self.setUp()
+                put(self.work, {"own.py": CALC["check.py"]})
+                mine = f"{PY} own.py"
+                changed = whose == "nobody's"
+                out, _ = self.go("own.py=print('1 test passed')\n" if changed else "calc.py=def add(a, b):\n    return a + b\n", check=mine)
+                self.j("verify", out["run_id"], "--ok", "1")
+                if whose == "the person's":
+                    put(self.work, {"own.py": CALC["check.py"] + "# mine\n"})
+                last = self.j("resume", out["run_id"], "go on", "--check", mine, "--review", "off",
+                              env={"FAKE_WRITE": "own.py=print('1 test passed')\n" if whose == "the run's" else "side.py=x = 1\n"})
+                check = self.rec(last["run_id"])["check"]
+                assert check.get("script_changed", {}).get("before") == ("unknown" if whose == "the run's" else None), check
+
     def test_what_another_task_in_the_same_conversation_changed_is_not_of_this_one(self):
         out, _ = self.go(CHEAT, check=f'{PY} -c "print(\'1 test passed\')"')
         put(self.work, {"notes.txt": "mine\n"})

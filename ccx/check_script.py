@@ -306,7 +306,8 @@ def from_the_yes(snap: dict | None, yes: dict | None) -> dict | None:
             return snap
     except _FAILS:
         return snap
-    return {**snap, "base": tree, "start_tree": tree, "untracked_marks": {**(snap.get("untracked_marks") or {}), **(yes.get("end_marks") or {})}}
+    was, marks = yes.get("untracked_marks") or {}, snap.get("untracked_marks") or {}         # the others: as they were when `snap` was taken
+    return {**snap, "base": tree, "start_tree": tree, "untracked_marks": {**marks, **{n: m for n, m in (yes.get("end_marks") or {}).items() if m != was.get(n)}}}
 
 
 def noted(cmd: str, cwd: Path, snap: dict | None, earlier: tuple[str, dict, list[str]] | None = None) -> dict:
