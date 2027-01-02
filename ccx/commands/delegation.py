@@ -1157,6 +1157,26 @@ def _level_stops(p, a, auto: dict, mode: dict, approved: bool, kw: dict, route: 
     return False
 
 
+def _someone_kept_out(p, before: dict | None, carried: dict | None) -> bool:
+    """Only a job with exclusions needs its ladder checked before --bg detaches."""
+    from .. import joblimits
+    if carried and (last := jobcost.last_id(p, carried["session"])):
+        before = joblimits.last_of(p, last)
+    return bool(before and (joblimits.of(p, before) or {}).get("not_these"))
+
+
+def _for_plan(p, cfg, req: Request, before: dict | None) -> tuple[Request, dict]:
+    """Look with the job's limits before detaching or spending a yes. The run takes them up for itself."""
+    from copy import deepcopy
+    from dataclasses import replace
+    from ..delegate import carried_on, hold_limits
+    # carried_on writes into the route; the run still needs its own copy and the original earlier record.
+    look = replace(req, route=deepcopy(req.route))
+    if before:
+        return look, hold_limits(p, look, deepcopy(before), cfg)
+    return look, cfg if look.resume_run else carried_on(p, look, cfg)[1]
+
+
 def _tier_yes_used(p, a, cfg, req: Request, caller: str, cwd: Path) -> None:
     """The run of a proposal that the picked tier agreed to starts now: its one yes is used up."""
     from .. import proposals
@@ -1342,7 +1362,7 @@ def _run_task(a, admission, held) -> int:
         a.review = "on"                              # named now: it wins over the role's default
     _check_reviewer(p, a, cfg, _caller(a.caller), apply_mode(_run_spec(a, _brief(a)))["mode"],
                     a.provider or (a.to if a.to != "auto" else None), a.reviewer, a.review)
-    if a.bg and not auto and a.grant is None:
+    if a.bg and not auto and a.grant is None and not _someone_kept_out(p, before, carried):
         _user_task(a)                            # a file that is not there fails here, not in the detached child (#1670)
         _look_at_words(a)
         if a.proposal:
@@ -1390,9 +1410,11 @@ def _run_task(a, admission, held) -> int:
             to = kw.get("provider") or kw["to"]
             require_installed(cfg, to)       # #1658: also before a yes is used up
             require_space(cfg, p, Path(a.cwd or os.getcwd()))
-            first = Request(brief=text, also=a.also and Path(a.also), images=tuple(a.image or ()), **asked)
-            can_start(first, to, cfg)
-            check_left(first, p, cfg, spends_yes=not admission and bool(a.grant is not None or a.approved or person_proposal))
+            first = Request(brief=text, also=a.also and Path(a.also), images=tuple(a.image or ()),
+                            resume_run=before["run_id"] if before else None, **asked)
+            first, settings = _for_plan(p, cfg, first, before)
+            can_start(first, to, settings)
+            check_left(first, p, settings, spends_yes=not admission and bool(a.grant is not None or a.approved or person_proposal))
     approved = bool(admission or a.approved or person_proposal)
     if not admission and kw is not None and not dry_run and (a.grant is not None or (auto and approved)):
         if not _yes_taken(p, a, cfg, proj, kw, mode, text, caller, person_proposal):
@@ -1452,12 +1474,12 @@ def _run_task(a, admission, held) -> int:
                   also=a.also and Path(a.also),
                   images=tuple(a.image or ()), pictures=pictures.named(a),
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
-    if dry_run:
-        from ..delegate import carried_on, hold_limits
-        req.pictures = pictures.gathered(p, req, before)
-        return _dry_run(p, hold_limits(p, req, before, cfg) if before else cfg if prev else carried_on(p, req, cfg)[1], req, route)
-    if preauth:
-        _tier_yes_used(p, a, cfg, req, caller, cwd)
+    if dry_run or preauth:
+        look, settings = _for_plan(p, cfg, req, before)
+        if dry_run:
+            look.pictures = pictures.gathered(p, look, before)
+            return _dry_run(p, settings, look, look.route)
+        _tier_yes_used(p, a, settings, look, caller, cwd)
     req.run_id = own_id
     rec = _go(p, a, req, caller, cwd, background_id)
     _say_what_came(p, a, cfg, rec, role=role, route=route, prev=prev, before=before, proj=proj, auto=auto)

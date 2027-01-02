@@ -988,6 +988,11 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         # a note only when the list concerns an agent this plan uses: a Claude run under a list for Codex says nothing
         if note["removed"] or any(x["agent"] in note["limited"] for x in plan):
             req.allowlist_note = note
+    if left_out := [why for x in plan if (why := joblimits.kept_out(req, cfg, x))]:
+        plan = [x for x in plan if not joblimits.kept_out(req, cfg, x)]
+        if not plan:
+            raise NoRungLeft("; ".join(left_out))
+        requested = {**requested, "left_out": left_out}
     if req.reviewed_by:                      # #1687: a fix round never climbs onto the one that asked for the fix
         from .takeover_run import may_climb
         kept = [x for x in plan if may_climb(x["agent"], req.fix_writer or req.to, req.reviewed_by, cfg)]
@@ -1012,7 +1017,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     except NoRungLeft as e:
         if other_one := _start_elsewhere(req, p, cfg, before_budget):
             return [other_one], requested, False, _provider_envs(cfg, [other_one]), before_budget
-        e.args = ("; ".join(filter(None, (str(e), req.reviewer_rungs and _reviewer_rungs_text(req), req.only_there))),)
+        e.args = ("; ".join(filter(None, (str(e), *left_out, req.reviewer_rungs and _reviewer_rungs_text(req), req.only_there))),)
         raise
     # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
     gone = [x for x in plan if x["agent"] != (req.provider or req.to) and not_installed(cfg, x["agent"])]
@@ -1022,6 +1027,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget "
                            f"or quota, or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
                            f"{not_installed(cfg, gone[0]['agent'])}"
+                           + "".join(f"; {why}" for why in left_out)
                            + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
     if req.mode == "read":        # one whose read-only limit does not hold is no later rung either
         unsafe = {ag: line for ag in {x["agent"] for x in plan} if (line := agents.unsafe_to_read(p, cfg, ag))}
@@ -1081,6 +1087,9 @@ def _not_to_start(req: Request, p: Paths, cfg: dict, spec: dict, record: dict) -
     #1059: first_plan has already left out the ones ccx adds that are not in the list, so that does not fire in practice;
     it holds for a step added later. Read-only: a self-check that ended after this run began, or a switch that asked
     nobody's readiness."""
+    if why := joblimits.kept_out(req, cfg, spec):
+        record["not_started"] = {"agent": spec["agent"], "why": why}
+        return why
     gate = allowlist.verdict(cfg, spec["agent"], spec["model"])
     if not gate["allowed"]:
         step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
@@ -1218,6 +1227,7 @@ def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
     if req.resume_run and not req.continued and not req.handover:
         why["model"] += "; resumed: keeps the last attempt's model"
     changes = plan_changes(planned, plan, cheap, requested, before_budget) + _allowlist_changes(req.allowlist_note)
+    changes.extend(requested.get("left_out", ()))
     if req.reviewer_rungs:
         changes.append(_reviewer_rungs_text(req))
     if changes:
@@ -2023,9 +2033,11 @@ def hold_limits(p: Paths, req: Request, prev: dict, cfg: dict) -> dict:
 def begun_at_page(p: Paths, req: Request, carried: dict | None, cfg: dict) -> tuple[dict | None, dict]:
     """`carried_on`, with what was said at the page of a job that this run begins: there is no earlier run to inherit it from. It
     holds whatever the review mode is by now, which may have been changed since the plan was shown."""
-    if req.job_limits is None and req.mode == "write":
-        req.job_limits = joblimits.asked(p, req.run_id or os.environ.get("CCX_RUN_ID") or "")
-        cfg = joblimits.within(cfg, req.job_limits)
+    if req.job_limits is None:
+        limits = joblimits.asked(p, req.run_id or os.environ.get("CCX_RUN_ID") or "")
+        if req.mode == "write":              # a first read leaves the page as the source for the next run
+            req.job_limits = limits
+        cfg = joblimits.within(cfg, limits)
     return carried, cfg
 
 

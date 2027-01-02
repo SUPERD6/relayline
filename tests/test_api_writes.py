@@ -360,6 +360,106 @@ class TestGoOn(Writes):
             self.ask("go_on", job=row["id"], seen=row["rev"], say="more", request_id="h")
         self.assertEqual(self.ended(row["id"])["by"]["agent"], "claude")
 
+    def test_who_takes_no_part_is_no_later_rung_either(self):
+        """DeepSeek's ladder goes on on Claude: not where Claude is to take no part, in this round or the next."""
+        self.told_first(not_these=["claude"])
+        fails = {"DEEPSEEK_API_KEY": "sk-test", "FAKE_BLOCK_MODELS": "deepseek-flash"}
+        for args in (("run", "--after", self.rounds()[-1], "--to", "deepseek", "--model", "deepseek-flash", "--effort", "max",
+                      "--mode", "write", "--review", "off", "--force", "do it"), ("resume", None, "--review", "off", "and once more")):
+            out = self.terminal(*(a or self.rounds()[-1] for a in args), **fails)
+            rec = ledger.load_run(self.p, self.rounds()[-1])
+            self.assertEqual({a["agent"] for a in rec["attempts"]}, {"deepseek"}, rec["attempts"])
+            self.assertEqual((rec["agent"], rec["job_limits"]["not_these"]), ("deepseek", ["claude"]))
+            self.assertIn("claude is to take no part", json.dumps(out))       # why nobody stronger went on
+        self.assertEqual(self.claude_ran(), [])
+
+    def test_a_rung_added_after_the_plan_still_cannot_start(self):
+        from ccx import delegate
+        from ccx.plan import _rung_spec
+
+        first_plan, rung = delegate.first_plan, "claude:sonnet:high"
+
+        def later(*args):
+            plan, requested, cheap, env, before = first_plan(*args)
+            self.assertEqual([x["agent"] for x in plan], ["deepseek"])
+            plan.append(_rung_spec(rung))    # put it back after the plan left it out
+            return plan, requested, cheap, env, before
+
+        req = delegate.Request(to="deepseek", model="deepseek-flash", effort="max", brief="look at a.py",
+                               cwd=self.work, mode="read", fallback=False, route={"ladder": [rung]}, review="off")
+        with (mock.patch.object(joblimits, "asked", return_value={"not_these": ["claude"]}),
+              mock.patch.object(delegate, "first_plan", later),
+              mock.patch.dict(os.environ, DEEPSEEK_API_KEY="sk-test", FAKE_BLOCK_MODELS="deepseek-flash")):
+            rec = delegate.run(req, self.p)
+        self.assertEqual([a["agent"] for a in rec["attempts"]], ["deepseek"])
+        self.assertEqual(rec["result"]["status"], "blocked")
+        self.assertIn("claude is to take no part", " ".join(rec["rung_why"]["changes"]))
+        self.assertIn("claude is to take no part", rec["not_started"]["why"])
+        self.assertFalse([c for c in self.calls() if c["prompt"] and not c.get("base_url")])
+
+    def spend_deepseek_budget(self):
+        ledger.append_event(self.p, {"run_id": "other", "ts": time.time(), "to": "deepseek", "ok": True,
+                                     "ae_by_agent": {"deepseek": 5.0}})
+
+    def after_deepseek(self, **wish):
+        self.told_first(**wish)
+        args = ("--to", "deepseek", "--model", "deepseek-flash", "--effort", "max", "--mode", "write",
+                "--review", "off", "--force")
+        out = self.terminal("run", "--after", self.rounds()[-1], *args, "add x", DEEPSEEK_API_KEY="sk-test")
+        self.assertEqual(out["agent"], "deepseek")
+        self.spend_deepseek_budget()
+        return ("run", "--after", out["run_id"], *args)
+
+    def test_after_keeps_the_proposal_when_nobody_can_start(self):
+        from ccx import proposals
+        args = self.after_deepseek(not_these=["claude"])
+        self.terminal("config", "set", "policy.picked", "balanced")
+        size = ("--minutes", "60", "--files", "4")
+        prop = self.terminal("propose", *size, "--to", "codex", "--lead", "claude:opus:high", "--lead-ctx", "0",
+                             "rework the parser")["proposal"]
+        self.assertTrue(proposals.preauthorized(self.p, prop))
+        out = self.terminal(*args, "--proposal", prop, *size, "rework the parser", code=3, DEEPSEEK_API_KEY="sk-test")
+        self.assertIn("budget is used up", out["error"])
+        self.assertIn("claude is to take no part", out["error"])
+        self.assertFalse(proposals.claimed(self.p, prop))
+        self.assertFalse(proposals.answered(self.p, prop))
+
+    def test_after_stays_in_the_foreground_when_nobody_can_start(self):
+        args = self.after_deepseek(not_these=["claude"])
+        before = self.runs()
+        out = self.terminal(*args, "--bg", "--wait", "30", "add y", code=3, DEEPSEEK_API_KEY="sk-test")
+        self.assertIn("budget is used up", out["error"])
+        self.assertIn("claude is to take no part", out["error"])
+        self.assertEqual(self.runs(), before)
+
+    def test_after_can_still_start_on_claude_when_nobody_was_excluded(self):
+        args = self.after_deepseek()
+        out = self.terminal(*args, "--bg", "--wait", "30", "add y", DEEPSEEK_API_KEY="sk-test")
+        self.assertEqual(out["agent"], "claude")
+
+    def test_after_leaves_a_missing_program_to_the_background_when_nobody_was_excluded(self):
+        self.told_first(no_review=True)
+        out = self.terminal("run", "--after", self.rounds()[-1], "--bg", "--wait", "30", "--to", "codex",
+                            "--mode", "read", "read notes", CCX_CODEX_BIN="none", code=2)
+        rec = ledger.load_run(self.p, out["run_id"])
+        self.assertEqual((rec["state"], rec["kind"], rec["attempts"]), ("finished", "refused", []))
+        self.assertIn("codex CLI not found", rec["error"])
+
+    def test_not_installed_also_says_who_was_left_out(self):
+        from ccx import delegate
+        from ccx.config import load_config
+        from ccx.plan import _rung_spec
+
+        self.spend_deepseek_budget()
+        req = delegate.Request(to="deepseek", brief="add x", cwd=self.work, job_limits={"not_these": ["claude"]})
+        plan = [_rung_spec(r) for r in ("deepseek:deepseek-flash:max", "claude:sonnet:high", "gemini:pro:high")]
+        with (mock.patch.dict(os.environ, DEEPSEEK_API_KEY="sk-test", CCX_GEMINI_BIN="none"),
+              mock.patch.object(delegate, "_plan", return_value=plan),
+              self.assertRaises(delegate.NotInstalled) as seen):
+            delegate.first_plan(req, self.p, load_config(self.p), 2)
+        self.assertIn("gemini:pro:high", str(seen.exception))
+        self.assertIn("claude is to take no part", str(seen.exception))
+
     def test_the_reviewer_of_the_job_reviews_what_goes_on_elsewhere(self):
         self.told_first(reviewer={"agent": "claude", "model": "opus", "effort": "high"})
         for go_on in (lambda: self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it"),

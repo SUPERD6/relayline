@@ -194,7 +194,15 @@ def reviewer_of(cfg: dict, rec: dict, limits: dict | None = None) -> str | None:
     return None if picked and (cfg.get("review") or {}).get("mode") == "tests" else name
 
 
+def kept_out(req, cfg: dict, spec: dict) -> str | None:
+    """Why this rung cannot take the job. A first read at the page has the limits only in the settings for this run."""
+    barred = req.job_limits.get("not_these") if req.job_limits is not None else (cfg.get("review") or {}).get("takes_no_part")
+    if spec["agent"] in (barred or ()):
+        return f"{spec['rung']} left out of the plan ({spec['agent']} is to take no part in this job)"
+    return None
+
+
 def within(cfg: dict, limits: dict | None) -> dict:
-    """The settings, by which nobody reviews who is to take no part in the job (review.reviewers and same_vendor_reviewers)."""
+    """The settings for this job: who may neither review it nor take over on a later rung."""
     barred = (limits or {}).get("not_these")
     return {**cfg, "review": {**(cfg.get("review") or {}), "takes_no_part": barred}} if barred else cfg
