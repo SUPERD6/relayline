@@ -980,6 +980,218 @@ def test_a_queue_limit_lowered_after_the_look_counts(repo, person, monkeypatch, 
     assert ask(capsys, *line)[0] == 3 and queue.load(repo)["budget_usd"] == 3
 
 
+@pytest.fixture
+def window(repo, monkeypatch):
+    """The person check is on: `window.answer` is what they do, `window.shown` what it said, `window.meanwhile` runs while it is open."""
+    from ccx import hello, personcheck
+    w = SimpleNamespace(answer=hello.VERIFIED, shown=[], meanwhile=lambda: None)
+
+    def ask_them(self, text):
+        w.shown.append(text)
+        w.meanwhile()
+        return w.answer
+    monkeypatch.setattr(hello.HelloVerifier, "__call__", ask_them)
+    monkeypatch.setattr(personcheck, "_too_old", lambda *a: "")
+    paths().user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    paths().user_tiers.write_text("[security]\nhello_verifier = true\n", encoding="utf-8")
+    return w
+
+
+def stray(repo, capsys, **line) -> list[str]:
+    """A line ccx did not write is in the queue's file: what `ccx q confirm` says to type to take it over."""
+    with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+        out.write(json.dumps({**line, "ts": 1}) + "\n")
+    return json.loads(ask(capsys, "q", "confirm", "--all")[1])["next"].split()[1:]
+
+
+@pytest.mark.parametrize("who", ["", "claude"])
+def test_the_window_asks_before_lines_that_let_more_be_spent_are_taken_over(repo, window, person, monkeypatch, capsys, who):
+    """Whoever types it, and only for that."""
+    person()
+    if who:
+        monkeypatch.setenv("CCX_LEAD", who)
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    queue.set_budget(repo, 10.0)
+    assert ask(capsys, *stray(repo, capsys, ev="meta", budget_usd=8))[0] == 0 and not window.shown          # less than before
+    assert ask(capsys, *stray(repo, capsys, ev="add", id="q2", title="t", brief="b", depth=0, deps=[]))[0] == 0 and not window.shown
+    line = stray(repo, capsys, ev="meta", budget_usd=50)
+    assert not window.shown                                                  # a look asks nobody
+    for no in ("hello:Canceled", "error:timeout"):
+        window.answer = no
+        code, out = ask(capsys, *line)
+        assert code == 2 and json.loads(out)["refused"] == "person check" and queue.current_budget(repo) == 8
+    window.answer = "verified"
+    assert ask(capsys, *line)[0] == 0 and queue.current_budget(repo) == 50
+    assert "上限 cap queue $8 -> $50" in window.shown[-1] and "ccx q confirm --all --ok 1" in window.shown[-1] and repo.name in window.shown[-1]
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q1", max_usd=0))[0] == 0
+    assert "上限 cap q1 $2 -> 不限 no limit" in window.shown[-1] and len(window.shown) == 4
+    line = stray(repo, capsys, ev="meta", budget_usd=90)
+    assert ask(capsys, *line[:-3], "0", "--code", json.loads(ask(capsys, *line[:-3], "0")[1])["next"].split()[-1])[0] == 0
+    assert len(window.shown) == 4 and queue.current_budget(repo) == 50       # set aside: nothing to ask
+
+
+def test_a_yes_in_the_window_is_for_what_it_said(repo, window, person, capsys):
+    """The queue is not locked while it is open."""
+    person()
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    line = stray(repo, capsys, ev="meta", budget_usd=50)
+    window.meanwhile = lambda: queue.set_budget(repo, 3.0)
+    assert ask(capsys, *line)[0] == 0 and queue.current_budget(repo) == 50    # what it would be is what they saw
+    queue.update(repo, "q1", cost_usd=5)
+    line = stray(repo, capsys, ev="meta", budget_usd=60)
+    window.meanwhile = lambda: queue.update(repo, "q1", cost_usd=1)
+    code, out = ask(capsys, *line)
+    assert code == 3 and "changed while the window was open" in out and queue.current_budget(repo) == 50
+
+
+def test_more_spent_while_the_window_is_open_is_not_taken_off_unseen(repo, window, person, capsys):
+    person()
+    queue.add(repo, "one", "one")
+    queue.add(repo, "two", "two")
+    queue.set_budget(repo, 10.0)
+    queue.update(repo, "q1", cost_usd=5)
+    line = stray(repo, capsys, ev="update", id="q1", cost_usd=1)
+    window.meanwhile = lambda: queue.update(repo, "q1", cost_usd=9)
+    code, out = ask(capsys, *line)
+    assert "$5 -> $1" in window.shown[-1] and code == 3 and "changed while" in out
+    assert queue.load(repo)["items"]["q1"]["cost_usd"] == 9
+    window.meanwhile = lambda: None
+    assert ask(capsys, *line)[0] == 0 and "$9 -> $1" in window.shown[-1]
+
+
+@pytest.mark.parametrize("line,asks", [
+    ({"adopted": True}, True), ({"apart": ["r1", "r2"]}, True), ({"added": 9e9}, True), ({"live": "r9"}, True), ({"run": "r9"}, True),
+    ({"cost_unknown": False}, True), ({"apart": ["r1"]}, False), ({"title": "other"}, False), ({"cost_usd": 3}, False)])
+def test_what_says_how_a_piece_counts_is_asked_about_too(repo, window, person, capsys, line, asks):
+    """`ccx/piececost.py` goes by it for whoever goes on with the piece."""
+    person()
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", run="r0", cost_usd=2, cost_unknown=True, apart=["r1"])
+    window.answer = "hello:Canceled"
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q1", **line))[0] == 0 and not window.shown      # no limit: nothing is more
+    queue.set_budget(repo, 10.0)
+    queue.update(repo, "q1", run="r0", live=None, title="one", cost_usd=2, cost_unknown=True, apart=["r1"], adopted=False, added=None)
+    was = queue.load(repo)
+    line = {k: 8e9 if k == "added" else v for k, v in line.items()}
+    code, _ = ask(capsys, *stray(repo, capsys, ev="update", id="q1", **line))
+    assert (code, len(window.shown)) == ((2, 1) if asks else (0, 0))
+    assert not asks or queue.load(repo) == was and "花费怎么算 how its cost counts q1" in window.shown[0]
+
+
+@pytest.mark.parametrize("line,asks", [({"added": 8e9}, True), ({"adopted": True}, True), ({"cap_line": "x"}, True), ({"added": 5}, False),
+                                       ({"run": "r9"}, False), ({"status": "done", "adopted": True}, False),
+                                       ({"status": "failed", "added": 8e9}, True), ({"status": "done", "added": 8e9}, True), ({"status": "failed", "apart": ["r"]}, True)])
+def test_how_a_piece_counts_that_nobody_has_begun(repo, window, person, capsys, line, asks):
+    person()
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q1", **line))[0] == 0 and len(window.shown) == asks
+
+
+def test_a_new_piece_from_a_time_to_come(repo, window, person, capsys):
+    person()
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+        out.write(json.dumps({"ev": "add", "id": "q2", "title": "t", "brief": "b", "depth": 0, "deps": [], "ts": 8e9}) + "\n")
+    said = json.loads(ask(capsys, "q", "confirm", "--all")[1])
+    assert said["to_confirm"][0]["says"]["added"] == 8e9
+    assert ask(capsys, *said["next"].split()[1:])[0] == 0 and "counts q2" in window.shown[0]
+
+
+@pytest.mark.parametrize("line,asks", [({"part": False, "max_usd": 2}, True), ({"parent": "q2"}, True), ({"cap_now": 0}, True), ({"cap_now": 2}, False)])
+def test_a_part_that_no_longer_pays_from_the_cap_it_shares(repo, window, person, capsys, line, asks):
+    person()
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    queue.add_split(repo, queue.load(repo)["items"]["q1"], [{"title": f"t{n}", "brief": f"b{n}", "deps": []} for n in range(2)])
+    queue.update(repo, "q2", max_usd=2)
+    queue.update(repo, "q3", status="doing", live="r3", cap_now=1)
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q3", **line))[0] == 0 and len(window.shown) == asks
+
+
+def test_a_piece_that_ends_while_the_window_is_open_takes_no_yes_away(repo, window, person, capsys):
+    person()
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", status="doing", live="r1", cap_now=3, max_usd=3)
+    queue.set_budget(repo, 10.0)
+    line = stray(repo, capsys, ev="meta", budget_usd=50)
+    window.meanwhile = lambda: queue.update(repo, "q1", status="done", run="r1", live=None, cap_now=None, cost_usd=2)
+    assert ask(capsys, *line)[0] == 0 and queue.current_budget(repo) == 50 and len(window.shown) == 1
+
+
+@pytest.mark.parametrize("line", [{"apart": 5}, {"apart": [5]}, {"adopted": "yes"}, {"cost_unknown": 1}, {"added": "x"}, {"part": "no"}])
+def test_what_says_how_a_piece_counts_has_to_be_of_its_kind(repo, person, capsys, line):
+    person()
+    queue.add(repo, "one", "one")
+    code, out = ask(capsys, *stray(repo, capsys, ev="update", id="q1", **line))
+    assert code and "cannot be taken over" in out
+    assert ask(capsys, "q", "ls")[0] == 0
+    line = json.loads(ask(capsys, "q", "confirm", "--all", "--ok", "0")[1])["next"].split()[1:]
+    assert ask(capsys, *line)[0] == 0 and not json.loads(ask(capsys, "q", "confirm")[1]).get("to_confirm")
+
+
+@pytest.mark.parametrize("at", [None, "x", True, 1e999])
+def test_a_new_piece_with_a_time_that_is_none_can_be_looked_at_and_set_aside(repo, person, capsys, at):
+    person()
+    queue.add(repo, "one", "one")
+    stray(repo, capsys, ev="add", id="q2", title="t", brief="b", depth=0, deps=[])
+    line = stray(repo, capsys, ev="update", id="q2", added=at)
+    code, out = ask(capsys, *line)
+    assert code == 0 if at is None else "cannot be taken over" in out
+    if at is not None:
+        line = json.loads(ask(capsys, "q", "confirm", "--all", "--ok", "0")[1])["next"].split()[1:]
+        assert ask(capsys, *line)[0] == 0
+
+
+def test_a_cap_lowered_while_the_window_is_open_is_not_put_back_unseen(repo, window, person, monkeypatch, capsys):
+    """A line that raised nothing when the window came up does by the time they agree."""
+    person()
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=5)
+    queue.set_budget(repo, 10.0)
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    stray(repo, capsys, ev="update", id="q1", max_usd=5)
+    line = stray(repo, capsys, ev="meta", budget_usd=50)
+    window.meanwhile = lambda: queue.update(repo, "q1", max_usd=3)
+    code, out = ask(capsys, *line)
+    assert "q1" not in window.shown[0] and code == 3 and "changed while" in out
+    assert queue.load(repo)["items"]["q1"]["max_usd"] == 3 and queue.current_budget(repo) == 10
+    assert onlyperson.to_tell(paths()) == []                                  # nothing was done
+
+
+def test_many_pieces_and_a_queue_begun_anew_in_one_window(repo, window, person, capsys):
+    person()
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    queue.add_split(repo, queue.load(repo)["items"]["q1"], [{"title": f"t{n}", "brief": f"b{n}", "deps": []} for n in range(30)])
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q1", max_usd=20))[0] == 0      # one cap, which 30 parts share
+    assert "q1-q31 $2 -> $20" in window.shown[-1]
+    for n in range(40, 90, 2):
+        line = stray(repo, capsys, ev="add", id=f"q{n}", title="t", brief="b", depth=0, deps=[], max_usd=n * 1000)
+    assert cli.main(["config", "set", "run.max_usd", "1"]) == 0
+    capsys.readouterr()
+    code, out = ask(capsys, *line)
+    assert code == 2 and "fewer pieces at a time" in out and len(window.shown) == 2    # (the setting asked too) never a part of it
+    line = json.loads(ask(capsys, "q", "confirm", "q40", "q42")[1])["next"].split()[1:]
+    assert ask(capsys, *line)[0] == 0 and "q40 $1 -> $40000 (新的 new)" in window.shown[-1]
+    stray(repo, capsys, ev="add", id="q042", title="t", brief="b", depth=0, deps=[], max_usd=7)
+    line = json.loads(ask(capsys, "q", "confirm", "q042")[1])["next"].split()[1:]
+    assert ask(capsys, *line)[0] == 0 and "cap q042 $1 -> $7" in window.shown[-1]          # not q42
+    stray(repo, capsys, ev="add", id="q90", title="t", brief="b", depth=0, deps=[], max_usd=1e15)
+    line = stray(repo, capsys, ev="add", id="q92", title="t", brief="b", depth=0, deps=[], max_usd=7)
+    line = json.loads(ask(capsys, "q", "confirm", "q90", "q92")[1])["next"].split()[1:]
+    window.answer = "hello:Canceled"                                          # the way out is for a text that is too long
+    assert "fewer" not in ask(capsys, *line)[1] and "q90 $1 -> $1000000000000000 (" in window.shown[-1]
+    window.answer = "verified"
+    queue.set_budget(repo, 10.0)
+    (repo / ".ccx" / "queue" / "queue.jsonl").unlink()
+    line = json.loads(ask(capsys, "q", "confirm", "deleted")[1])["next"].split()[1:]
+    assert ask(capsys, *line)[0] == 0 and "上限 cap queue $10 -> 不限 no limit" in window.shown[-1]
+
+
 @pytest.mark.parametrize("stopped", [False, True])
 def test_whose_queue_a_moved_folder_has_is_told(repo, monkeypatch, capsys, stopped):
     from ccx import queuecopy

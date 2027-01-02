@@ -158,8 +158,8 @@ desktop.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped, but
   for a first change (above) and for a higher cap for work that goes on: `ccx resume`, `ccx run --after`, `ccx run --carry-on`, `ccx resume w-...`, the pieces and the
   limit of a queue (`ccx q run`, `ccx q resume`, `ccx q budget`, and `ccx q confirm` when more could be spent after it), and a higher `run.max_usd`, `run.max_tokens` or
-  `run.paid_daily_usd`; `--budget` of a job that goes on is such a cap, for that job's own sub-agents. Nothing of that is done or started, whether the person check is on or off, unless you agree in its window; with it off, and for `ccx q confirm`
-  always, you type the line yourself. What waits is listed under "waiting for you" as above, but for a queue file that was deleted: `ccx q ls` and `ccx q confirm` say that. A lower or a first cap is not held back. On a page that this AI opened, the same.
+  `run.paid_daily_usd`; `--budget` of a job that goes on is such a cap, for that job's own sub-agents. Nothing of that is done or started, whether the person check is on or off, unless you agree in its window; with it off,
+  you type the line yourself. What waits is listed under "waiting for you" as above, but for a queue file that was deleted: `ccx q ls` and `ccx q confirm` say that. A lower or a first cap is not held back. On a page that this AI opened, the same.
   On a resume or hand-over, ccx checks dollars and tokens separately. For each, the last cap named for the whole job
   counts, including 0 for no limit. A cap inherited from `[run]` follows the current setting. If you lower the default
   from $10 to $2, an AI needs your agreement to resume such a job at $9. If you raise it from $2 to $10, $9 fits.
