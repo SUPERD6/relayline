@@ -25,6 +25,8 @@ from .runners import git_exe
 
 KIND = "outside"                # of the hold
 CHANGED = "changed_outside"     # how such a run ends
+SETTINGS, RECORDS_OF = "ccx's settings and the yeses", "the records of earlier runs"        # what is looked at, beside the branches
+GONE = "(ccx was gone when the run ended)"
 # what git notes for the commands people use on a branch; not `git branch -f`, `git update-ref`, a push to this same folder
 USUAL = re.compile(r"(commit|merge|pull|rebase|cherry-pick|revert|reset|am|fetch|ccx q accept)\b")
 HERE = {"commit", "merge", "pull", "rebase", "cherry-pick", "revert", "reset", "am", "checkout", "switch"}     # move what is checked out where they run
@@ -185,11 +187,11 @@ class Watch:
         try:
             self.own, self.raw = own_files.look(p), self._raw()
         except Exception:  # noqa: BLE001
-            self.failed.append("ccx's settings and the yeses")
+            self.failed.append(SETTINGS)
         try:
             self.runs, self.rows = _records(p.runs), ledger.first_part(p)
         except Exception:  # noqa: BLE001
-            self.failed.append("the records of earlier runs")
+            self.failed.append(RECORDS_OF)
         if self.runs and not self.rows:
             self.failed.append("the ledger, which is very long")
         done = set()
@@ -215,7 +217,7 @@ class Watch:
         """Write down what changed. True: something waits for the person, so the run is no ordinary "done"."""
         changed, seen, unknown = [], [], list(self.failed)
         log = ownwrites.rows(self.p.state, self.begun - 5)       # a write that was said just before this, and done just after
-        for what, look in (("ccx's settings and the yeses", self._own), ("the records of earlier runs", self._old)):
+        for what, look in ((SETTINGS, self._own), (RECORDS_OF, self._old)):
             if what not in unknown:
                 try:
                     changed += look(log)
@@ -242,6 +244,11 @@ class Watch:
         except OSError:                      # the receipt says it all the same
             record["outside"]["not_kept"] = True
         return True
+
+    def unseen(self, record: dict) -> None:
+        """In place of `settle`, for a run whose ccx was gone when it ended: what it was compared with was only in memory."""
+        what = dict.fromkeys([*self.failed, SETTINGS, RECORDS_OF, *(f"the main branch in {b.cwd}" for b in self.branches)])
+        record["outside"] = {"changed": [], "not_checked": [f"{', '.join(what)} {GONE}"]}
 
     def _look_at(self, row: dict) -> Path:
         if row["what"] == "branch":
@@ -362,3 +369,7 @@ class Both:
 
     def settle(self, run_id: str, record: dict) -> bool:
         return any([x.settle(run_id, record) for x in self.watches])
+
+    def unseen(self, record: dict) -> None:
+        for x in self.watches:
+            x.unseen(record)

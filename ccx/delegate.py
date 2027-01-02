@@ -47,6 +47,7 @@ from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_st
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
+from . import endkept
 from .metering import of_reviews
 from .piececost import count_apart
 from .printed import is_run_id
@@ -2347,6 +2348,88 @@ def _note_changes(req: Request, p: Paths, cfg: dict, record: dict, prev: dict | 
         owed.keep(p, record, cwd, prev, req)
 
 
+KEPT_KINDS = (None, "ok", "ok_self_checked")
+
+
+def _keep_end(req: Request, p: Paths, record: dict, oc: Outcome, status: str | None, cwd: Path, run_dir: Path, watch, review: bool, *,
+              checked: bool = False, tree: str | None = None, look=lambda: None, **more) -> None:
+    """For a piece of the queue: should ccx be gone from here on, only what follows is left to do (finish_cut_off). `look`: for what
+    the check changed of the settings that start programs."""
+    if not (str(req.label or "").startswith("q:") and req.mode == "write" and oc.ok and status in ("done", "partial")) or look() or any(
+            record.get(k) for k in ("git_held", "repo_settings_not_compared", "disk_full", "also")) or (
+            not checked and _left_unchanged(p, record) is True):        # told before the check runs, as in a run that came to its end
+        endkept.drop(run_dir)
+        return
+    was, unseen = dict(record), {}
+    _keep_result(was, oc)
+    if watch:
+        watch.unseen(unseen)
+    endkept.write(run_dir, was, req, cwd, tree=tree, review=review, checked=checked, kind=(was.get("kind") if checked else None) or oc.kind,
+                  unseen=unseen, how={k: getattr(req, k) for k in ("review", "reviewer", "risk", "check")}, **more)
+
+
+def finish_cut_off(p: Paths, cfg: dict, rec: dict, kept: dict) -> dict | None:
+    """The run `rec` was cut off once its AI had ended (`kept`: endkept.of): write down that it ended, as it would have itself. Its
+    check has passed. The review it was due is owed: latereview.pay makes it. None: it is not as it was, so it stays cut off."""
+    from .review import due
+    from .review_tests import mode as review_mode
+    run_id, cwd, was = rec["run_id"], Path(rec["cwd"]), kept["record"]
+    run_dir, chk = p.runs / run_id, (was if kept.get("checked") else rec).get("check") or {}
+    if was.get("check_cmd") and not chk.get("passed") or review_mode(cfg.get("review") or {}) == "tests":      # no later review writes tests
+        return None
+    with ledger.verdict_lock(p, run_id):
+        now = ledger.load_run(p, run_id)
+        if not endkept.of(run_dir, now, look=bool(kept.get("checked"))):       # a check that ran since may have left files
+            return None
+        rec = {**{k: v for k, v in was.items() if k != "day_part"},      # what closing it settled stays settled
+               **{k: now[k] for k in now if k not in was or k in ("day_part", "agent", "model", "effort")},
+               **({"check": chk} if chk else {}), "ok": True, "error": None, "kind": kept.get("kind"), "state": "finished",
+               "cut_off_after": "check" if kept.get("checked") else "work"}
+        rec.pop("current", None)
+        prev = ledger.look_record(p.runs / rec["resumed_from"] / "run.json")[0] if rec.get("resumed_from") else None
+        both, first = bool((cfg.get("snapshots") or {}).get("end")), snapshots.copies(run_dir)
+        snap = _what_changed(p, rec, prev, cwd)
+        mark_run_end(run_dir, cwd)
+        rec["copies"] = folders.finish(p, run_dir, cwd, both and not first[1], first[0])
+        rec["checked_tree"] = (tree := kept.get("checked_tree")) and (tree if _seen_tree(cwd) == tree else None)
+        rec.update(kept.get("unseen") or {})   # what was there when it began was only in memory: nobody can say whether it changed
+        _tests_touched(rec, cwd, snap)
+        req = Request(to=rec["to"], brief="", cwd=Path(kept["asked"]), **kept["how"], **kept["again"])
+        begun = review_runs(p, rec)
+        if kept.get("review") and (why := "it had begun when ccx was gone" if begun else due(req, p, cfg, rec, cwd)):
+            rec["review"] = owed.mark(why, "ccx was gone before its review was over", [], **cost_of(begun, req))
+        settle_plain_reply(rec)
+        if owed.is_owed(rec) or owed.on(cfg):
+            owed.keep(p, rec, cwd, prev, req)
+        _write_record(run_dir, rec)
+    endkept.drop(run_dir)
+    return rec
+
+
+def review_runs(p: Paths, record: dict) -> list[dict]:
+    """The runs of the reviewers that were asked about what the last attempt of this run left. What those of an earlier one cost is in
+    `review_dropped`."""
+    from datetime import datetime
+    run_id, out = record["run_id"], []
+    since = datetime.fromisoformat(record["attempts"][-1]["started_at"]).timestamp()
+    for name in sorted(os.listdir(p.runs)):
+        if name[:15] >= run_id[:15]:
+            rec, _ = ledger.look_record(p.runs / name / "run.json")
+            out += [rec] if rec and rec.get("label") == f"review:{run_id}" and (rec.get("ts") or 0) >= since else []
+    return out
+
+
+def count_reviews(p: Paths, run_id: str) -> None:
+    """ccx was gone again while the review of a run that was cut off (finish_cut_off) was made up for: that one counts, too."""
+    note = owed.read(p, run_id)
+    with ledger.verdict_lock(p, run_id):
+        rec = ledger.load_run(p, run_id)
+        if owed.is_owed(rec) and not note.get("parts_done"):        # those are counted from there
+            caps = note.get("again") or {}
+            rec["review"].update(cost_of(review_runs(p, rec), Request(to=rec["to"], brief="", max_usd=caps.get("max_usd"), max_tokens=caps.get("max_tokens"))))
+            ledger.write_record(p.runs / run_id, rec)
+
+
 def _fix_round(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, side, walking: _Walking,
                git_config: dict | None, look_at_git_config) -> dict:
     """Hand the problems a review found back to the same sub-session once; its fix is reviewed again, against the same task."""
@@ -3630,6 +3713,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = Outcome(**{**oc.__dict__, "error": why})
                 record["attempts"][-1]["error"] = record["model_refusal"] = oc.error
                 _write_record(run_dir, record)
+        if req.check and not (cheap_dispatch or walking or checks.reach or checks.sensitivity != "off" or req.namecheck == "fail"):
+            _keep_end(req, p, record, oc, status, cwd, run_dir, main_watch, want_review)          # the check alone would be left to do
         if (req.check and (oc.ok and status in ("done", "partial") or
                           cheap_dispatch and status in ("blocked", "failed"))
                 and i + 1 < len(plan) and not oc.auth_problem and not _for_the_person(req, oc)):
@@ -3870,6 +3955,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         oc, check_passed = _git_stop(oc, record), None
     if req.mode == "write" and owed.on(cfg):
         record["written_end"] = _seen_tree(cwd, timeout=60)      # before the review that follows: somebody may edit during it
+    if want_review and record.get("kind") in KEPT_KINDS and not no_change and not stop_file.exists():
+        _keep_end(req, p, record, oc, status, cwd, run_dir, main_watch, True, checked=True, tree=record.get("written_end"),
+                  checked_tree=checks.tree, look=look_at_repo_settings)
+    else:
+        endkept.drop(run_dir)
     if (run_dir / "final.lock").exists():
         if bg_review is not None:
             _finish_review(bg_review, record, p, keep=False)
@@ -3923,6 +4013,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     _write_record(run_dir, record)
     count_apart(record)
     ledger.append(p, {**record, "agent_over": agent_over})  # only the ledger needs this if run.json is later damaged
+    endkept.drop(run_dir)
     beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
     # machine is not taken for a dead closer (recover._holder_gone); a way out before here stops it too (_with_beat)
