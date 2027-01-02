@@ -62,7 +62,12 @@ def _cli_changes(rows: list[dict]) -> list[dict]:
 def _cmd_q(a) -> int:
     if a.q_cmd in ("budget", "done", "accept") and a.grant is not None:
         from ..grant_actions import run_action
-        return run_action(paths(), a)
+        code = run_action(p := paths(), a)
+        if code == 0 and a.q_cmd == "done" and not a.ok:       # as below; not before, the yes was given for the copy as it was
+            items = wq.load(root_of(a))["items"]
+            for i in a.id:
+                _commit_left(p, items.get(wq.norm_id(i, items)) or {})
+        return code
     root = root_of(a)
     if a.q_cmd == "add":
         if a.plan:
@@ -177,6 +182,8 @@ def _cmd_q(a) -> int:
             refuse_at_work(root, q["items"][i])      # before the first one is written down
         for i in ids:
             it = q["items"][i]
+            if not a.ok:
+                _commit_left(p, it)
             fields = settlement(root, it, bool(a.ok), loose)  # do the Git checks outside the locks
             why = _record_done(p, root, it, known.get(i), notes[i], fields)
             if why:
@@ -716,10 +723,12 @@ def _unfinished_next(u: dict) -> str:
     branch = str(u.get("branch") or "?")
     name = printed.shown(branch)     # this line also has commands to copy
     if u.get("previous"):
-        return f'{name}: inspect first, then if no longer needed `git worktree remove {printed.folder(u["worktree"])}`'
+        return f'{name} (worktree {u["worktree"]}): inspect first, then if no longer needed `git worktree remove {printed.folder(u["worktree"])}`'
     masked = "" if name == branch else " (other characters show as ?, the worktree has the exact name)"
     where = f"its work is on branch {name}{masked} (worktree {u['worktree']})"
-    if u.get("why") in (PARTIAL, wq.STOPPED):
+    if u.get("why") == wq.STOPPED:                          # not committed while it can go on there (_commit)
+        return f"its work is in the worktree {u['worktree']} (branch {name}{masked})"
+    if u.get("why") == PARTIAL:
         return where
     wt = printed.folder(u["worktree"])
     if u.get("status") in ("todo", "dep_blocked"):
@@ -892,9 +901,9 @@ def _tree_fields(rec: dict, root: Path) -> dict:
 
 def _commit(rec: dict, fields: dict) -> str | None:
     """The one commit of a piece in its copy. Not yet when ccx goes on with it there, in the same session, by what `fields` say
-    (after a limit, an answer, or with the rest of it): the review and the undo of the whole piece begin where it began, which a
-    commit in between would end (workspace.chain_snapshot)."""
-    if fields.get("status") == "todo" and fields.get("resume"):
+    (after a limit, an answer, or with the rest of it; once somebody asks for that, if it was stopped): the review, whether one is
+    due, and the undo count the whole piece from where it began, which a commit in between would end (workspace.chain_snapshot)."""
+    if fields.get("status") in ("todo", "blocked") and fields.get("resume"):
         rec["goes_on_here"] = True                        # for a lane, which commits after each piece (lanes.commit_block)
         return None
     return lanes.commit_block(rec) if fields.get("worktree") else None
@@ -919,7 +928,7 @@ def restored(old_run: str, rec: dict) -> str:
     """How an interrupted piece came back (OpenRig's taxonomy): resumed | fresh | decide | failed."""
     if rec.get("kind") in ("quota", "capacity", "auth", "env", "needs_write", "over_budget", "max_usd", "user_stopped",
                                "interrupted",
-                               "check_broken", "check_baseline_failed", "no_changes", "no_answer", "main_moved"):
+                               "check_broken", "check_baseline_failed", "no_changes", "no_answer", "main_moved", "changed_outside"):
         return "decide"                 # something only the user or the lead can settle
     if not rec.get("ok") or rec.get("kind") in ("check_failed", "timeout", "error"):
         return "failed"
@@ -2381,6 +2390,7 @@ def _tell_lead(a, root: Path, out: dict | None, crash: BaseException | None = No
 def _background(a, root: Path) -> int:
     """`ccx q run --bg`: the same command detached (hidden console on Windows), its output in the queue folder.
     detach() drops --bg from the child's arguments, so the child runs in the foreground of its hidden console."""
+    from .. import wake
     from .common import detach
     held = runner(root)
     if held:
@@ -2390,8 +2400,8 @@ def _background(a, root: Path) -> int:
     args = a._queue_line
     detach(args, log, {BG: personcheck.hand_on(paths(), args)})
     _out({"state": "started", "log": str(log),
-          "next": "when the batch ends, ccx sends you one line saying what is done and what waits for you; until then "
-                  "ccx q ls: an item being run shows its run id as `live`; `ccx show <live ids> --any --wait` hands "
+          "next": ("when the batch ends, ccx sends you one line saying what is done and what waits for you; until then "
+                   if wake.hears(_caller(a.caller)) else "") + "ccx q ls: an item being run shows its run id as `live`; `ccx show <live ids> --any --wait` hands "
                   "back each one as it finishes; `runner` is set while the batch runs, `last_run` says how it ended"})
     return 0
 
@@ -2533,7 +2543,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         # sub-agent's
         uncounted = [i for i, rec in records.items() if check_not_counted(rec)]
         if silent := [i for i in uncounted if not_seen_to_run(records[i]["check"])]:
-            actions.append(f"the check of {', '.join(silent)} ended well but does not show that any test ran, so it is not counted: "
+            actions.append(f"the check of {', '.join(silent)} ended well but does not show that its tests passed, so it is not counted: "
                            "look at the work before you accept it")
         if odd := [i for i in uncounted if i not in silent]:
             actions.append(f"the check of {', '.join(odd)} passed but is not counted: it may have run a program from the "

@@ -209,6 +209,28 @@ class TestReceiptHonesty(Env):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"],
                        cwd=self.work, check=True)
 
+    def test_a_file_changed_and_not_said_is_named(self):
+        """Told not to touch another file, the agent changes b.py and does not say so."""
+        (self.work / ".gitignore").write_text("*.log\n", encoding="utf-8")
+        (self.work / "test_a.py").write_text("def test_a():\n    import a\n    assert a.x\n", encoding="utf-8")
+        self.init_repo()
+        subprocess.run(["git", "add", "test_a.py", ".gitignore"], cwd=self.work, check=True)
+        ask = ("run", "--from", "claude", "--to", "codex", "--mode", "write", "--review", "off", "--new", "--minutes", "5",
+               "--check", f'"{sys.executable}" -m pytest -q test_a.py')
+        out = self.run_json(*ask, "change a.py, no other file", env={"FAKE_WRITE": "a.py=x = 2\n;b.py=y = 1\n;c.log=1"})
+        self.assertEqual((out["view"], out["files_changed"], out["changed_not_said"]), ("line", ["a.py"], ["b.py"]), out)
+        self.assertIn("; also changed, not in the agent's list: b.py; next: ", out["recap"])
+        for twice in ("requested_agent", "requested_model", "git_pending"):        # as in the whole result
+            self.assertNotIn(twice, out)
+        self.assertIn("git_pending", self.record(out))
+        whole = self.run_json("show", out["run_id"])
+        self.assertEqual((whole["files_changed"], whole["changed_not_said"]), (["a.py"], ["b.py"]))
+        # the run that goes on with it has the same start: b.py is still named by nobody, and then it is
+        on = self.run_json("resume", out["run_id"], "go on", "--review", "off", env={"FAKE_WRITE": "a.py=x = 3\n"})
+        self.assertEqual(on["changed_not_said"], ["b.py"], on)
+        on = self.run_json("resume", on["run_id"], "say what you changed", "--review", "off", env={"FAKE_WRITE": "a.py=x = 4\n", "FAKE_FILES_CHANGED": "a.py;b.py"})
+        self.assertNotIn("changed_not_said", on)
+
     def terminal(self, *args, env=None):
         driver = self.work / "tty_cli.py"
         driver.write_text("import sys\nfrom unittest import mock\n"

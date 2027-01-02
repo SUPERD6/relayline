@@ -10,8 +10,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ccx import daily, happened, ledger, nod, receipt, relay, relaypack, review, stop, verdicts, viewdata, ways  # noqa: E402
 from ccx.assessment import assess, check_status, not_seen_to_run, why_stop  # noqa: E402
+from ccx.checkerrors import LABEL  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.commands import relay as relay_command  # noqa: E402
+from ccx.workspace import run_check  # noqa: E402
 from test_autonomy import _git_identity, refused, repo_with_run  # noqa: E402,F401
 from test_mcp_jobs import PATIENT, JobsEnv  # noqa: E402
 
@@ -96,6 +98,18 @@ def test_it_is_not_merged_by_itself(tmp_path, check):
     refused(repo, run_id, WHY)
 
 
+def test_work_whose_check_reports_a_failed_test_is_not_merged_by_itself(tmp_path):
+    """An independent review passed it, and the command ended with exit code 0."""
+    repo, run_id = repo_with_run(tmp_path)
+    path = paths().runs / run_id / "run.json"
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    (tmp_path / "test_bad.py").write_text("def test_bad():\n    assert False\n", encoding="utf-8")
+    check = run_check(f'"{sys.executable}" -B -m pytest -q -p no:cacheprovider test_bad.py || echo done', tmp_path)
+    assert (check["exit"], check["passed"]) == (0, True)
+    path.write_text(json.dumps({**rec, "check": check}), encoding="utf-8")
+    refused(repo, run_id, "its report says that a test failed (1 failed in ")
+
+
 @pytest.mark.parametrize("name, text, verdict, code", [
     ("test_shown.py", "import unittest\n\nclass A(unittest.TestCase):\n    def test_a(self):\n        pass\n\nunittest.main()\n", "pass", 0),
     ("test_silent.py", "pass\n", "unconfirmed", 2),
@@ -122,6 +136,10 @@ class TestAnotherAiAsks(JobsEnv):
         self.assertEqual((out["state"], out["check"]), ("done", "unconfirmed"), (out, self.rec(got["id"])["check"]))
         self.assertIn("only lists", out["check_unconfirmed"])
         self.assertIn("unconfirmed: ", c.call("show", id=got["id"], part="check")["check"])
+        rec = self.rec(got["id"])
+        rec["check"]["errors"] = [{"at": "test_a", "said": "E   assert 1 == 2"}]                 # ccx/checkerrors.py: and what those lines are
+        (self.hub / "ccx" / "runs" / rec["run_id"] / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        self.assertIn(f"{LABEL}:\ntest_a\nE   assert 1 == 2\n[...]\n", c.call("show", id=got["id"], part="check")["check"])
 
 
 del JobsEnv

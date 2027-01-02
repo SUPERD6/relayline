@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ccx import plan_check, queue as wq
 from ccx.config import Paths
+from ccx.testsran import NOTE_FAILED
 from test_queue_accept import git
 from test_queue_rejected_1224 import RejectEnv
 
@@ -28,6 +29,7 @@ def setUpModule():
 BAD = GOOD.replace('"updated"', '"something else"')
 SILENT = "pass\n"
 EMPTY, SHOWN, FAILS = DISCOVER + "skipped_mod.py", DISCOVER + "good_mod.py", DISCOVER + "bad_mod.py"
+HIDES = f'{FAILS} || "{sys.executable}" -c "pass"'          # as `|| true`, where there is no `true`
 UNKNOWN = f'"{sys.executable}" -B test_silent.py'          # named like tests, and says nothing
 
 
@@ -148,6 +150,16 @@ class TestAllReady(Env):
         out = self.accept("--all-ready", "--check", UNKNOWN)
         self.assertEqual([r["id"] for r in out["accepted"]], [one])
 
+    def test_a_review_from_before_does_not_answer_for_a_test_that_fails_after_the_merge(self):
+        one = self.piece("first", {"shared.txt": "updated\n"}, check=None, record={
+            "review": {"verdict": "pass", "by": "claude", "issues": []}})
+        before = self.head()
+        row, = self.accept("--all-ready", "--check", HIDES, code=2)["rolled_back"]
+        self.assertEqual((row["check"]["exit"], self.head()), (0, before))
+        self.assertIn("its report says that a test failed (FAILED (failures=1))", row["why"])
+        self.verdict(self.item(one)["run"], True)
+        self.assertEqual([r["id"] for r in self.accept("--all-ready", "--check", HIDES)["accepted"]], [one])
+
     def test_its_own_check_that_shows_nothing_lands_nothing(self):
         """No --check given: the piece's own one runs on the merged tree."""
         one = self.piece("first", {"shared.txt": "updated\n"})
@@ -176,6 +188,18 @@ class TestNamingAnUnverifiedPiece(Env):
                 said = self.rec(self.item(one)["run"])["verdict"]
                 self.assertTrue(said["ok"])
                 self.assertIn("does not count", json.dumps(said))
+
+    def test_a_failure_that_nobody_saw_before_the_merge_does(self):
+        self.typed(self.one, HIDES)
+        before = self.head()
+        self.assertIn("a test failed", self.accept(self.one, code=2)["rolled_back"][0]["why"])
+        self.assertEqual(self.head(), before)
+
+    def test_one_that_its_run_reported_too_does_not(self):
+        two = self.piece("seen", {"two.txt": "x\n"}, check=None, status="unverified", record={
+            "check": {"cmd": HIDES, "exit": 0, "passed": True, "unconfirmed": "x", "weak": "x", "note": NOTE_FAILED}})
+        self.typed(two, HIDES)
+        self.assertEqual([r["id"] for r in self.accept(two)["accepted"]], [two])
 
     def test_one_that_fails_does(self):
         self.typed(self.one, FAILS)

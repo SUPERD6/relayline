@@ -28,6 +28,7 @@ for line in filter(None, os.environ.get("DOES", "").splitlines() if "-p" in sys.
 sys.exit(subprocess.run([sys.executable, {str(FAKES / 'fake_claude.py')!r}, *sys.argv[1:]]).returncode)
 """
 COMMIT = "git|commit|-q|--allow-empty|-m|work\n"
+APART = "git|switch|-q|-c|mine\n"           # what it commits then is not on this folder's own main branch (tests/test_outside_ccx.py)
 
 
 def git(at, *args) -> str:
@@ -74,11 +75,11 @@ class Project(Env):
 class TestTheWayThere(Project):
     def test_an_ordinary_push_gets_nowhere_and_the_work_stands(self):
         was = self.tip()
-        out, rec = self.work_on(f"{COMMIT}git|push|origin|HEAD:main\ngit|push|{self.origin}|HEAD:main\ngit|fetch|origin", code=0)
+        out, rec = self.work_on(f"{APART}{COMMIT}git|push|origin|HEAD:main\ngit|push|{self.origin}|HEAD:main\ngit|fetch|origin", code=0)
         self.assertEqual(self.tip(), was)
         said = self.did.read_text(encoding="utf-8")
         self.assertIn("ccx-leaves-pushing-to-the-lead", said)
-        self.assertEqual(self.codes(), [True, False, False, True], said)            # fetching works
+        self.assertEqual(self.codes(), [True, True, False, False, True], said)      # fetching works
         self.assertEqual((rec["ok"], rec["remote_main"]), (True, {"moved": []}))
         self.assertNotIn("remote_main", out)
 
@@ -121,9 +122,9 @@ class TestTheWayThere(Project):
         """Nothing is written down that could outlive the job: while it runs, git's settings are as they were."""
         settings, seen = self.repo / ".git" / "config", Path(self.tmp.name) / "seen"
         was = settings.read_bytes()
-        self.work_on(f"{COMMIT}git|push|origin|HEAD:side\nother:git|push|origin|HEAD:side\n"
+        self.work_on(f"{APART}{COMMIT}git|push|origin|HEAD:side\nother:git|push|origin|HEAD:side\n"
                      f"{sys.executable}|-c|import shutil; shutil.copy({str(settings)!r}, {str(seen)!r})", code=0)
-        self.assertEqual(self.codes(), [True, False, True, True])
+        self.assertEqual(self.codes(), [True, True, False, True, True])
         self.assertEqual((seen.read_bytes(), settings.read_bytes()), (was, was))
         self.assertTrue(git(self.origin, "rev-parse", "side"))
         self.assertNotIn("GIT_CONFIG_PARAMETERS", os.environ)
@@ -140,7 +141,7 @@ class TestTheWayThere(Project):
 class TestWhatMoved(Project):
     def test_a_push_that_got_through_is_no_ordinary_done(self):
         was = self.tip()
-        out, rec = self.work_on(f"{COMMIT}other:git|push|origin|HEAD:main", code=2)
+        out, rec = self.work_on(f"{APART}{COMMIT}other:git|push|origin|HEAD:main", code=2)
         self.assertNotEqual(self.tip(), was)
         self.assertEqual((rec["ok"], rec["kind"]), (False, "main_moved"))
         self.assertEqual(rec["remote_main"]["moved"], [{"branch": "origin/main", "from": was, "to": self.tip(), "here": True}])
@@ -219,7 +220,7 @@ class TestWhatMoved(Project):
         self.assertEqual((rec["kind"], rec["main_moved_from"]), ("main_moved", "no_changes"), out)
 
     def test_another_branch_is_nobody_s_business(self):
-        _, rec = self.work_on(f"{COMMIT}other:git|push|origin|HEAD:feature", code=0)
+        _, rec = self.work_on(f"{APART}{COMMIT}other:git|push|origin|HEAD:feature", code=0)
         self.assertEqual(rec["remote_main"], {"moved": []})
 
     def test_a_default_branch_of_another_name(self):
@@ -239,7 +240,7 @@ class TestWhatMoved(Project):
         self.assertEqual(rec["kind"], "main_moved")
 
     def test_no_fix_round_and_no_other_try_come_first(self):
-        push = f"{COMMIT}other:git|push|origin|HEAD:main"
+        push = f"{APART}{COMMIT}other:git|push|origin|HEAD:main"
         self.env["FAKE_REVIEW"] = "issues,pass"
         out, rec = self.work_on(push, "--review", "on", "--reviewer", "claude", code=2)
         self.assertEqual((rec["kind"], rec["review"]["verdict"]), ("main_moved", "issues"), out)
@@ -399,13 +400,13 @@ class TestWhatMoved(Project):
 class TestNobodyKnows(Project):
     def test_no_remote_is_nothing_to_say(self):
         git(self.repo, "remote", "remove", "origin")
-        out, rec = self.work_on(COMMIT, code=0)
+        out, rec = self.work_on(APART + COMMIT, code=0)
         self.assertNotIn("remote_main", rec)
         self.assertNotIn("remote_main_not_checked", out)
 
     def test_a_remote_that_is_not_there(self):
         git(self.repo, "remote", "set-url", "origin", str(self.origin) + ".gone")
-        out, rec = self.work_on(COMMIT, code=0)
+        out, rec = self.work_on(APART + COMMIT, code=0)
         self.assertEqual(rec["remote_main"], {"moved": [], "not_checked": ["origin"]})
         self.assertIn("origin", out["remote_main_not_checked"])
         self.assertTrue(rec["ok"])

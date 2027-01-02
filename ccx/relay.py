@@ -68,6 +68,10 @@ def without(groups: list, mine) -> list:
     return out
 
 
+def group(command: str) -> dict:
+    return {"matcher": "rate_limit", "hooks": [{"type": "command", "command": command, "timeout": 15}]}
+
+
 def sync_hook(data: dict, enabled: bool, command: str) -> bool:
     """Update only our handler; preserve third-party handlers even in the same group."""
     before = json.dumps(data, sort_keys=True)
@@ -84,7 +88,7 @@ def sync_hook(data: dict, enabled: bool, command: str) -> bool:
     groups = without(original_groups, lambda c: "ccx" in c and " relay capture --hook" in c)
     removed = groups != original_groups
     if enabled:
-        groups.append({"matcher": "rate_limit", "hooks": [{"type": "command", "command": command, "timeout": 15}]})
+        groups.append(group(command))
     if not enabled and not removed:
         return False
     if groups:
@@ -243,9 +247,9 @@ def continue_packet(cwd: Path, packet_id: str, target: str, budget: float, old_s
 
 def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
     """(the new lead's environment, what the record says about it): the credential cleanup a native sub-agent gets
-    (#910, ccx/childenv.py), names only. The old lead's inbox goes with the switch off too; nothing else does then."""
+    (#910, ccx/childenv.py), names only. The old lead's inbox and name go with the switch off too; nothing else does then."""
     env = without_launcher_vars(os.environ)
-    for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_DEPTH", "CCX_PARENT_RUN", *childenv.INBOX):
+    for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_DEPTH", "CCX_PARENT_RUN", *childenv.FROM_AGY, *childenv.INBOX):
         env.pop(key, None)
     if not childenv.scrub_on(cfg):
         return env, {"env_scrub": "off"}

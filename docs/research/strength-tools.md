@@ -51,7 +51,7 @@ must be preregistered before treating this as a controlled model comparison.
 
 **What a unit's agents must not open (#454).** Every unit is denied the person's homes, hub and config (the
 `p4_long_session.py` list, preflight's `forbidden()`), the checkout the run starts from and its git worktrees, that
-checkout's `scripts/eval/` (task generators and hidden tests, e.g. `round2_a/`) and `docs/research/data/` (frozen task
+checkout's `scripts/eval/` (task generators and hidden tests, e.g. `round2_a/` before it moved to a tag) and `docs/research/data/` (frozen task
 files, e.g. `round2-tasks/`), the `--tasks` file, and every `--hide PATH` (repeatable: e.g. your everyday checkout when
 the run uses an independent clone; made absolute against the start folder, de-duplicated, a git checkout brings its
 other git worktrees along, a missing path or one holding the Python that runs the units is refused). This is on by

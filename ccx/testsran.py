@@ -3,7 +3,8 @@ it. Only the first is a passed check; the other two wait for somebody to look (a
 
 It goes by what the command printed. What a shell makes of `&&`, `|` or a redirect is not worked out here: a report that is not in
 the output is not known, and not known is never a pass. (What the tested code prints can look like a report: docs/check-counts.md.) A command that does not say it runs tests (a build, a linter, `python
-check.py`) is taken at its exit code, unless all it printed is a report of no test."""
+check.py`) is taken at its exit code, unless all it printed is a report of no test.
+And a report that says a test failed is no pass either, whatever the exit code: `pytest -q | tail -5` ends with tail's 0."""
 from __future__ import annotations
 
 import re
@@ -16,6 +17,9 @@ from .testrules import is_test_file
 NOTE = "its pass says nothing about the work: give the check a command that runs the tests"
 NOTE_UNKNOWN = ("nobody can tell from it whether the tests ran: look at the work and say so, or give the check a command that "
                 "prints its result (no -qq, no redirect to a file)")
+NOTE_FAILED = ("something in the command hides the exit code of the tests, such as `| tail`, `|| true` or `; echo done`: look at the "
+               "failure, and give the check the test command alone, or `set -o pipefail` before a pipe. Or a second try of the tests "
+               "passed: then look at the first")
 NOT_SEEN = "the output of the acceptance command does not show that any test ran"
 
 
@@ -200,15 +204,33 @@ def _one_ran(text: str) -> bool:
     return bool(_GO.search(text) and (_GO_RAN.search(text) or not _GO_LOUD.search(text)))
 
 
-_FAILED = re.compile(_BY + r"(?:" + "|".join((
+_FAILED = re.compile(_BY + r"(?P<said>" + "|".join((
     r"(?:=+ )?(?:\d+ [a-z]+, )*[1-9]\d* (?:failed|errors?)(?:, [^\n]*?| \([^\n]*?)? in \d[\d.]*s\b",            # pytest
-    r"FAILED \((?:failures|errors)=[1-9]",                                                       # unittest
+    r"(?:FAILED|ERROR) \S+\.\w+::\S", r"!+ Interrupted: [1-9]\d* errors? during collection",       # what its -qq leaves
+    r"(?:\S+ )?(?=[.sxX]*[FE])[.sxXFE]+ +\[ *(?:\d+%|\d+/\d+)\]$", r"[^\s:]+::[^\n]* (?:FAILED|ERROR) +\[ *(?:\d+%|\d+/\d+)\]$",
+    r"FAILED \([a-z ]+=\d",                                                                      # unittest
     r" *Tests:? +(?:\d+ [a-z]+(?:, | \| ))*[1-9]\d* failed\b", r" *[1-9]\d* failing$",           # jest, vitest; mocha
-    r" *--- FAIL: ", r"test result: FAILED\.", r"not ok \d+\b(?![^\n]*# *(?i:skip|todo))",         # go, cargo, TAP
-    r"(?:#|\u2139) fail +[1-9]", r"\d+ (?:examples?|specs?|tests?), [1-9]\d* failures?\b",      # node; rspec, jasmine, bats
+    r" *Test (?:Suites|Files):? +(?:\d+ [a-z]+(?:, | \| ))*[1-9]\d* failed\b", r" *Errors +[1-9]\d* errors?$",  # a file that did not load
+    r" *--- FAIL: ", r"(?<![^\n])FAIL$", r"test result: FAILED\.", r"not ok \d+\b(?![^\n]*# *(?i:skip|todo))",         # go (its last line too), cargo, TAP
+    r"(?:#|\u2139) (?:fail|cancelled) +[1-9]", r"(?:\d+ (?:examples?|specs?|(?:doc)?tests?|propert(?:y|ies)), )+[1-9]\d* failures?\b",   # node; rspec, jasmine, bats, mix
+    r"\d+ examples?, \d+ failures?,[^\n]* [1-9]\d* errors? occurred",                            # rspec
     r"(?:\[ERROR\] +)?Tests run: \d+, Failures: (?:[1-9]|0, Errors: [1-9])", r"[1-9]\d* tests? completed, [1-9]\d* failed\b",   # maven, gradle
-    r"(?:Failed! +- )?Failed: +[1-9]\d*, Passed: ", r"\[  FAILED  \] [1-9]")) + ")", re.M)             # dotnet, googletest
-
+    r"[^\n>]+(?: > [^\n>]+)+ FAILED$",                                                                # gradle, when told to say so
+    r"(?:Failed! +- )?Failed: +[1-9]\d*, Passed: ", r" +Failed: [1-9]\d*$", r"\[  FAILED  \] [1-9]",             # dotnet, googletest
+    r" +[1-9]\d* failed$", r" *[1-9]\d* errors? (?:was|were) not a part of any test", r" *[1-9]\d* tests? failed$", r" *[1-9]\d* fail$", r"FAILED \| \d+ passed",    # playwright, ava, bun, deno
+    r"FAIL\t\S+", r"DONE \d+ tests?,[^\n]* [1-9]\d* (?:failure|error)s?\b", r'\{[^\n]*"Action":"fail"',       # go (a package), gotestsum, go test -json
+    r" *Summary \[[^\n]*\] +\d+(?:/\d+)? tests? run: [^\n]*\b[1-9]\d* (?:(?:exec )?failed|timed out)\b",                # cargo nextest
+    r"\d+ (?:runs|tests), \d+ assertions, (?:[1-9]|\d+ failures, [1-9])",                       # ruby
+    r"Tests: \d+, Assertions: \d+, (?:Errors|Failures): [1-9]",                                 # phpunit
+    r"\d+% tests passed, [1-9]\d* tests failed", r"Result: FAIL$",                              # ctest, prove
+    r"\t? *Executed \d+ tests?, with (?:\d+ tests? skipped and )?[1-9]\d* failures?\b", r"[^\w\n]*Test run with \d+ tests? [^\n]*\bfailed\b",   # swift
+    r"\d\d:\d\d \+\d+(?: ~\d+)? -[1-9]\d*: ",                                                   # dart, flutter
+    r"\[info\] Tests: succeeded \d+, failed [1-9]", r"\[error\] (?:Failed|Error): Total \d+, ", r"\[\w+\] \*\*\* [1-9]\d* \w+ (?:FAILED|ABORTED) \*\*\*",            # sbt
+    r"[^\n]*\bExecuted \d+ of \d+ \([1-9]\d* FAILED\)", r"//\S+ +(?:FAILED (?:in|TO BUILD)|TIMEOUT in)\b", r"Executed \d+ out of \d+ tests?: [^\n]*\b[1-9]\d* fails?\b",                     # karma, bazel
+    r"[1-9]\d* failures, \d+ errors\.", r"0 failures, [1-9]\d* errors\.",                          # lein
+    r"(?P<some>\d+) of (?!(?P=some) )\d+ test suites? \(", r"\d+ passed; \d+ skipped; [1-9]\d* failed\.",         # cabal, zig
+    r"(?:\[doctest\] )?test cases: +\d+ \|(?: +\d+ passed \|)? +[1-9]\d* failed\b(?! as expected)",  # doctest, Catch2
+)) + ")", re.M)
 
 def one_failed(text: object) -> bool:
     """Does a report in it say that a test failed? Of a runner that is not known here: no."""
@@ -225,8 +247,8 @@ def _last_only(cmd: str, out: str, err: str) -> str:
     """For one plain run of pytest or unittest: its own report, without what the tests printed before it or beside it."""
     own = any(_name(t) == "unittest" for toks in parts_of(cmd) for t in toks)
     for stream in (err, out) if own else (out, err):                    # where it writes its report comes first
-        if found := [m[0] for m in (_UNITTEST if own else _PYTEST).finditer(stream)]:
-            return found[-1]
+        if found := [*(_UNITTEST if own else _PYTEST).finditer(stream)]:
+            return found[-1][0] + stream[found[-1].end():].split("\n")[0]          # to the end of its line
     return f"{out}\n{err}"
 
 
@@ -254,9 +276,30 @@ def answer(cmd: str, out: str = "", err: str = "") -> Answer:
     return Answer("")
 
 
+def _failed_anyway(cmd: str, out: str, err: str) -> str:
+    """What a report in the output of a command that passed says of tests that failed, "" when none does. Of one plain run of
+    pytest or unittest only its own report counts, as in `answer`; `! pytest` alone passes because a test fails."""
+    from .transcript import without_keys
+    runs = [toks for toks in parts_of(cmd) if _runs_tests(toks)]
+    if runs and all([t for x in toks if (t := x.strip("()"))][:1] == ["!"] for toks in runs):
+        return ""
+    out, err, a = _seen(out), _seen(err), asked(cmd)
+    text = _last_only(cmd, out, err) if only_tests(cmd) and (a.runs, a.lists) == (1, 0) else f"{out}\n{err}"
+    found = _FAILED.search(text)
+    return without_keys(text[found.start("said"):].split("\n", 1)[0]).strip("= ")[:80] if found else ""
+
+
+def hides_a_failure(check: dict) -> bool:
+    """Did this check end well although its report says that a test failed?"""
+    return check.get("passed") is True and check.get("note") == NOTE_FAILED
+
+
 def looked_at(cmd: str, out: str, err: str) -> dict:
     """What the record of a check that passed keeps of the answer: {} when tests ran or it does not say it runs any. `none_ran` or
     `unconfirmed` is why (assessment.not_seen_to_run reads them), `weak` the same for whoever only looks at that."""
+    if failed := _failed_anyway(cmd, out, err):
+        why = f"its report says that a test failed ({failed}), though the command ended with exit code 0"
+        return {"unconfirmed": why, "weak": why, "note": NOTE_FAILED}
     said = answer(cmd, out, err)
     if said.ran not in ("no", "unknown"):
         return {}

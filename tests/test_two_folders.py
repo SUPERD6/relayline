@@ -599,11 +599,17 @@ class TestIsItDone(TwoFolders):
 
     def test_the_whole_output_is_looked_at_for_a_test_that_failed(self):
         fails = "import sys; ok = Path('../client/app.py').read_text() == 'new b'; %s; print('x\\n' * 2000, file=sys.stderr); sys.exit(not ok)"
-        for says, reached, why in (("print('1 passed in 0.1s' if ok else '1 failed in 0.1s')", "yes", None),
-                                   ("print('1 failed in 0.1s')", "unknown", "also when it passes")):
+        # the person is told of the failure itself; why nothing is said of the second folder stands beside it
+        for says, reached, weak, why in (("print('1 passed in 0.1s' if ok else '1 failed in 0.1s')", "yes", None, None),
+                                         ("print('1 failed in 0.1s')", "unknown", "its report says that a test failed (1 failed in 0.1s)",
+                                          "it says that a test failed also when it passes")):
             with self.subTest(says):
                 out, check = self.checked(fails % says, cmd='-c "from test_both import test_x; test_x()"')
-                self.assertEqual((check["reached_beside"], why is None or why in check["weak"]), (reached, True), check)
+                self.assertEqual(check["reached_beside"], reached, check)
+                if why:
+                    self.assertEqual(check["status"], "unconfirmed", check)
+                    self.assertIn(weak, check["weak"])
+                    self.assertIn(why, check["reached_beside_why"])
                 self.undo(out["run_id"], "--apply")
 
     def test_a_script_of_its_own_that_asks_for_the_change_is_no_test_that_failed(self):

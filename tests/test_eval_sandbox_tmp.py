@@ -74,7 +74,8 @@ def test_eval_tmp_reaches_first_exec_and_resume_outside_checkout(tmp_path, monke
     repo = tmp_path / "work" / "repo"
     repo.mkdir(parents=True)
     for args in (("init", "-q"), ("-c", "user.name=fake", "-c", "user.email=fake@example.invalid",
-                                 "commit", "--allow-empty", "-qm", "start")):
+                                 "commit", "--allow-empty", "-qm", "start"),
+                 ("checkout", "-qb", "work")):                # the fake commits, and a main branch is not its to move
         subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
     u = PF.Unit(key="one", work=repo.parent, repo=repo, hub=tmp_path / "hub", codex_workspace_tmp=True)
     env = PF.prepare(u)

@@ -9,7 +9,8 @@ unverified piece here and gave no --check. A merged piece is accepted as `ccx q
 done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
---all-ready skips unverified pieces, those whose check misses their change (#2380) and those put aside (`ccx verify --dismiss`) and names them (`left_unverified`, `left_aside`). Naming one in `q accept` manually accepts it
+--all-ready skips unverified pieces, those whose check misses their change (#2380), those with a part that nobody reviewed though
+they stand as done (half_unseen), and those put aside (`ccx verify --dismiss`) and names them (`left_unverified`, `left_aside`). Naming one in `q accept` manually accepts it
 and lands its branch, if any. Alternatively, `ccx verify <run_id> --ok 1` confirms the run
 first. Use `q accept` for any branch still outstanding.
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
@@ -28,12 +29,14 @@ from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
                printed, queue as wq, staging, stillthere, testcmd, unfinished, wholejob)
-from .assessment import EACH_OTHER, assess, each_by_another, late_problems, not_seen_to_run, open_issues, review_status, unseen_before
+from .assessment import (EACH_OTHER, assess, each_by_another, evidence_source, late_problems, none_due, not_seen_to_run, open_issues, review_status,
+                         unseen_before)
 from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
 from .lang import Keyed
 from .stillthere import came_in, tip_of, few as _few, merge_tree, names as _names, not_all_there, record as _rec
+from .testsran import NOTE_FAILED
 from .verdicts import check_not_counted, evidence
 from .workspace import canonical, contains, full_tree, run_check, worktree_repo
 
@@ -85,13 +88,26 @@ def by_each_other(p, it: dict) -> str:
 
 def begins_later(p, it: dict) -> str:
     """What to say of a piece whose review did not see what an earlier run of it had changed; "" for any other."""
-    if not (left := unseen_before(_rec(p, wq.run_that_counts(it)) or {})):
+    if not (left := unseen_before(rec := _rec(p, wq.run_that_counts(it)) or {})):
         return ""
+    none = none_due(rec)
     if not left["files"]:
-        return "ccx could not tell what the runs before its last one changed; the review saw only that last one"
+        return f"ccx could not tell what the runs before its last one changed; {'no review was due for' if none else 'the review saw only'} that last one"
     names, more = left["files"][:3], len(left["files"]) - 3 + (left.get("more") or 0)
     return printed.one_line(f"nobody reviewed what run {left.get('run')} changed before: {', '.join(map(printed.file_name, names))}"
-                            + (f" and {more} more" if more > 0 else "") + "; the review saw only what came after that", 400)
+                            + (f" and {more} more" if more > 0 else "") + ("; no review was due for what came after that" if none else "; the review saw only what came after that"), 400)
+
+
+def half_unseen(p, it: dict) -> str:
+    """Of a piece that stands as done and that nobody said yes to: begins_later, or that the review of the run in which its work went
+    on by hand is still due; "" for any other. An older ccx may have called it done too."""
+    from .verdicts import how_it_ended
+    if it.get("status") != "done" or it.get("verdict") is True or it.get("merged") or not it.get("run"):
+        return ""
+    rec = _rec(p, wq.run_that_counts(it))
+    if not rec or assess(rec)["decision"] == "accepted":
+        return ""
+    return begins_later(p, it) or (not_reviewed(p, it) if it.get("newer_run") and how_it_ended(rec)[0] == "unverified" else "")
 
 
 def how_reviewed(p, it: dict) -> str:
@@ -889,7 +905,8 @@ def writer_here(p, q: dict, root: Path) -> str | None:
 def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, check: str | None = None,
            dry_run: bool = False, into_protected: bool = False, *, authorize=None) -> tuple[dict, int]:
     """-> (what `ccx q accept` prints, exit code: 0 when everything asked for landed (or nothing was there),
-    2 when something was refused, conflicted, rolled back or stopped). A rollback that does not go through, or a
+    2 when something was refused, conflicted, rolled back or stopped, or when the pieces that landed do not pass their
+    checks together (_still_right)). A rollback that does not go through, or a
     joint check that leaves edits in tracked files, stops the batch: nothing more is merged on top.
     #1212: all of it, from the first look at the queue to the last record, is one landing.landing(): a second
     accept (or `ccx autonomy merge --apply`) into the same branch meanwhile is turned away with `busy` and writes
@@ -955,7 +972,10 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         wq.judged(p, q)  # match the grant's preview
     put_aside = {i for i in asked if all_ready and known and i in known and known[i].aside}
     not_tested = {i: why for i in asked if all_ready and i not in put_aside and (why := wq.not_tested(p, items[i]))}
-    asked = [i for i in asked if i not in put_aside and i not in not_tested]   # "all of them" is no word about one that nobody wanted, or looked at
+    off = not all_ready or (cfg.get("review") or {}).get("mode") == "off"
+    not_seen = {i: why for i in asked if not off and i not in put_aside and i not in not_tested and (why := half_unseen(p, items[i]))
+                and not (known and i in known and known[i].error or why_not(p, q, items[i], bool(check), root, coming=asked))}    # refused below
+    asked = [i for i in asked if i not in put_aside and i not in not_tested and i not in not_seen]   # "all of them" is no word about one that nobody wanted, or looked at
     if pinned is not None and not dry_run:
         from .grantcheck import merge_change
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
@@ -980,9 +1000,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         out["running"] = running                     # not refused: they are simply not finished yet
     if all_ready:                                    # left out, not refused; said, or they would wait unseen
         out["left_unverified"] = [
-            {"id": i, "why": ("its check passes without its change too" if i in not_tested else
+            {"id": i, "why": ("its check passes without its change too" if i in not_tested else not_seen.get(i) or
                               check_not_counted(_rec(p, items[i].get("run"))) or begins_later(p, items[i]) or "it is not verified yet")
-             + "; read its changes, then " + ", then ".join(f"`{x}`" for x in (wq.how_to_take(items[i]) if i in not_tested else [f"ccx q accept {i}"]))} for i in q["order"] if items[i]["status"] == "unverified" or i in not_tested]
+             + "; read its changes, then " + ", then ".join(f"`{x}`" for x in (wq.how_to_take(items[i]) if i in not_tested or i in not_seen else [f"ccx q accept {i}"]))} for i in q["order"] if items[i]["status"] == "unverified" or i in not_tested or i in not_seen]
     if put_aside:
         out["left_aside"] = [{"id": i, "why": f"it was put aside; `ccx q accept {i}` takes it in all the same"}
                              for i in q["order"] if i in put_aside]
@@ -1089,6 +1109,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         return _tidy(out), (2 if out["refused"] else 0)
     timeout = int(cfg["defaults"].get("check_timeout_sec", 900))
     not_landed: set[str] = set()
+    landed: list[dict] = []
     halt = None
     for step in plan:
         i, it = step["id"], items[step["id"]]
@@ -1152,6 +1173,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if (own := (row.get("check") or {}).get("own_files_changed")) and not halt:
             halt = f"stopped: {own_files.said(own)}"
         if row.get("merged"):
+            landed.append({"id": i, "run": row["run"], "was": tip, "tip": row["head"], "check": row.get("check"), "step": step,
+                           "of": it.get("run")})
             tip = row["head"]
             out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from", "check_not_run",
                                                         "learn_skipped", "left_out", "not_with_it", "changed_after")
@@ -1171,6 +1194,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             halt = (f"stopped: the joint check, a hook or somebody left changes in tracked files "
                     f"({', '.join(dirty[:5])}); commit or discard them, then accept the rest")
             out.setdefault("dirty_after", []).append({"id": i, "files": dirty})
+    out.update(_still_right(p, cfg, root, landed, target, ref, tip, halt, timeout))
     for x in out["accepted"]:
         if why := not_reviewed(p, items[x["id"]]) or begins_later(p, items[x["id"]]):
             x["not_reviewed"] = why
@@ -1181,25 +1205,108 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if "not_updated" not in out and wq.ready(wq.judged(p, wq.load(root))):
             out["next"] = "ccx q run: pieces that waited on these can start now"
         out.update(wq.yes_to_older_runs(p, root, [x["id"] for x in out["accepted"]]))
+    if out.get("broken_together"):                   # before anything is started on top of it
+        later = list(dict.fromkeys(i for x in out["broken_together"] for i in reversed(x["landed_after"])))
+        undo = [f"`ccx undo {x['run']} --apply`" for x in reversed(landed) if x["id"] in later]
+        out["next"] = (f"all of them are in {target}, nothing was taken back: put it right on top of them, or take out what came later, "
+                       f"the last one first: {', then '.join(undo)} (without --apply it only shows what would go; "
+                       "where it refuses, as in a protected branch, `take_out` in its answer has the git commands) "
+                       "(都还在分支上，没有撤；在上面修好，或从最后收的开始撤)")
+    elif out.get("not_checked_together"):
+        out["next"] = (f"first settle what the `why` in `not_checked_together` says, then run its check yourself on {target}, before anything "
+                       "is started on top of it (先处理 why 里说的事，再自己把那条检查跑一遍)")
     if out.get("conflict"):
         out["conflict_next"] = ("the other pieces were not touched; for each conflict, merge the project's branch "
                                 "into the piece's worktree and resolve it there yourself (or redo the piece on top "
                                 "of what landed), then `ccx q accept` it again; when a sub-agent resolves it, the "
                                 "last merge is yours to make by hand")
     bad = (out["refused"] or out.get("conflict") or out.get("rolled_back") or out.get("rollback_failed")
-           or out.get("failed") or out.get("skipped") or out.get("dirty_after") or out.get("unfinished"))
+           or out.get("failed") or out.get("skipped") or out.get("dirty_after") or out.get("unfinished")
+           or out.get("broken_together") or out.get("not_checked_together"))
     return _tidy(out), (2 if bad else 0)
 
 
+def _still_right(p, cfg: dict, root: Path, landed: list[dict], target: str, ref: str, tip: str, halt: str | None,
+                 timeout: int) -> dict:
+    """Each piece's check ran on the tree as it was when that piece landed. What landed later can break it, and the later one's own
+    check need not see that. So each check whose last run was before the end of this accept runs once more, on the final tree;
+    the same command only once, and not at all when the last piece's was that one (and showed its tests, if it did before). What landed stays, also when one fails:
+    each passed what it was asked for, and whoever asked decides which one goes.
+    `landed`: {id, run, was, tip, check, step, of}, in order. -> checked_together | broken_together | not_checked_together, dirty_after."""
+    last: dict[str, dict] = {}
+    for n, x in enumerate(landed):
+        if x["check"] and (cmd := _alone(x["step"], cfg)):
+            was = last.get(cmd) or {"ids": [], "of": [], "was": x["was"]}
+            if was.get("seen") and not_seen_to_run(x["check"]):
+                continue                             # it ran tests before, and none with this piece in: that is no pass of those before
+            last[cmd] = {**was, "ids": [*was["ids"], x["id"]], "of": [*was["of"], x["of"]], "n": n, "tip": x["tip"],
+                         "given": x["step"].get("given"), "seen": not not_seen_to_run(x["check"])}
+    out: dict = {}
+    for cmd, x in last.items():
+        if x["tip"] == tip:
+            continue
+        ids = ", ".join(x["ids"])
+        after = [y["id"] for y in landed[x["n"] + 1:] if y["was"] != y["tip"]]       # the others were in the branch before
+        chk, why = None, halt or _moved(root, target, ref, tip)
+        if not why:
+            try:
+                said = [] if x["given"] else [testcmd.refused(_rec(p, i) or {}, cmd, root, then="when it is right, run it yourself")
+                                              for i in x["of"]]
+                chk = next(filter(None, said), None) or run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": x["was"]})
+            except (OSError, ValueError) as exc:     # every piece is recorded by now: what became of them is still told
+                chk, why = None, str(exc) or type(exc).__name__
+            if not chk:
+                pass
+            elif chk.get("git_held"):
+                why = halt = f"stopped: {gitconfig.said_held(chk['git_held'])}"
+            elif chk.get("own_files_changed"):
+                why = halt = f"stopped: {chk['broken']}"
+            else:
+                why = chk["broken"] if chk.get("not_agreed") else _moved(root, target, ref, tip)
+        row = {"ids": x["ids"], "landed_after": after, "check": {"cmd": cmd}}
+        if chk:
+            from .transcript import check_tail
+            row["check"].update(exit=chk["exit"], tail=check_tail(chk)[-400:], **own_files.kept(chk))
+        if why:
+            key, row["why"] = "not_checked_together", (
+                f"the check of {ids} gave no answer on the final code, with {', '.join(after)} in: {why} (最后的代码上没有检查结果)")
+        elif not chk["passed"] or x["seen"] and not_seen_to_run(chk):
+            key, row["why"] = "broken_together", (
+                f"the check of {ids} passed when it landed and " + ("does not pass" if not chk["passed"] else f"does not count ({not_seen_to_run(chk)})")
+                + f" on the final code, with {', '.join(after)} in (各自都过，合在一起坏了)")
+        else:
+            key = "checked_together"
+        out.setdefault(key, []).extend(x["ids"] if key == "checked_together" else [row])
+        ledger.append_event(p, {"type": "q_accept_together", "ts": time.time(), "repo": str(root), "into": target, "head": tip, "ids": x["ids"],
+                                "landed_after": after, "result": key, "check": {**row["check"], **({"tree_job": chk["tree_job"]} if
+                                chk and chk.get("tree_job") else {})}, **({"why": row["why"]} if row.get("why") else {})})
+        if chk and not why and (dirty := sorted(_names(root, "diff", "HEAD", "--name-only"))):
+            halt = f"stopped: the check of {ids} left changes in tracked files ({_few(dirty)})"
+            out.setdefault("dirty_after", []).append({"id": x["ids"][-1], "files": dirty})
+    return out
+
+
+def _alone(step: dict, cfg: dict) -> str | None:
+    """The command of a joint check without what only its own merge could answer: which files it brought (changed_only)."""
+    spec = step.get("check_spec")
+    if step.get("check_origin") != plan_check.PLAN or not plan_check.scoped(spec):
+        return step.get("check")
+    return plan_check.resolve({k: v for k, v in spec.items() if k != "changed_only"}, cfg)[0]
+
+
 def _no_answer(p, it: dict, chk: dict | None, named: bool = False) -> str | None:
-    """#2314: why a check that passed cannot let this piece in: it ran no test, or nothing shows that one ran, and
+    """#2314: why a check that passed cannot let this piece in: it ran no test, nothing shows that one ran, or one failed, and
     nobody has said the work is right (no verdict, no independent review; `named`: they do so now, by naming an
-    unverified piece). None when it can, or when it failed."""
+    unverified piece). Of a failure that the report of its run did not show yet, only a verdict speaks. None when it can, or
+    when it failed."""
     if not chk or not chk["passed"] or not (why := not_seen_to_run(chk)):
         return None
     run_id = wq.run_that_counts(it)
     rec = _rec(p, run_id)
-    if named or rec and evidence({**wholejob.whole(p, rec), "check": chk}):
+    job = wholejob.whole(p, rec) if rec else {}
+    source = rec and evidence_source({**job, "check": chk})
+    new = chk.get("note") == NOTE_FAILED != (job.get("check") or {}).get("note")
+    if source == "verdict" or not new and (named or source):
         return None
     again = f", then `ccx q accept {it['id']}` again" if it.get("worktree") else ""
     return (f"the check does not count: {why} (once you have looked at the work and it is right: `ccx verify {run_id} "

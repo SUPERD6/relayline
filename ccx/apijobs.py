@@ -13,9 +13,10 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
-from . import beside, check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, own_files, projects, recover, remotemain, viewdata
+from . import beside, check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, outside, own_files, projects, recover, remotemain, viewdata
 from .assessment import asks, check_status, files_before, missed, open_issues, own_review, review_gap, review_of, review_status
 from .fixrounds import NOTHING_RAN
 from .folders import in_git
@@ -46,8 +47,18 @@ def clean(value, commits: bool = False) -> str:
     return (redact_agreed if commits else redact_all)(text).strip()
 
 
+def _line(text: str, size: int, commits: bool) -> str:
+    return one_line(clean(text, commits), size)
+
+
+_short_line = lru_cache(maxsize=20_000)(_line)
+
+
 def line(value, size: int, commits: bool = False) -> str:
-    return one_line(clean(value, commits), size)
+    """The page asks for the title of every job each time it looks: the answer for a short text is kept, since finding keys
+    in it takes most of that."""
+    text = str(value or "")
+    return (_short_line if len(text) < 1000 else _line)(text, size, commits)
 
 
 def told(what, p, lang: str | None) -> str:
@@ -778,7 +789,7 @@ class Facts:
             if any(x.get("changed") or x.get("new") or x.get("unknown") for x in both[1:]):
                 out.append(self.say("heed_second", folder=line(both[1]["folder"], 300), cmd=f"ccx undo {rec['run_id']}"))
             remotemain.note(main := {}, rec)
-            if rec.get("kind") == remotemain.MOVED and rec.get("error") == self.rec.get("error"):        # `problem` says it
+            if rec.get("kind") in (remotemain.MOVED, outside.CHANGED) and rec.get("error") == self.rec.get("error"):        # `problem` says it
                 main.pop("needs_lead", None)
             out += [self.told(line(x, 700)) for x in main.values()]
         return "\n".join(dict.fromkeys(out))

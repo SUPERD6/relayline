@@ -40,7 +40,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__, jsonfile, ledger, oslock, projects
+from . import __version__, jsonfile, ledger, oslock, ownwrites, projects
 from .logfile import append_separator, replace
 from .project import find_root
 from .runroot import project_root
@@ -811,6 +811,7 @@ def begin_anew(p, root: Path, note: bytes, check) -> None:
     head["origin"] = (head["node"], uuid.uuid4().hex)
     check()
     _replace(folder(p) / "old" / _old(mine), _read(mine) or b"")
+    ownwrites.put_in_order(mine, p.state)
     _replace(mine, _joined([note]), head=head)
     _mirror(root, [note])
 

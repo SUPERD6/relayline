@@ -46,7 +46,7 @@
     undo_partial:["部分撤销","Partly undone","warm","back"], undo_unknown:["撤销待核对","Check undo","bad","warning"],
     undone:["已撤销","Undone","","back"], history:["历史记录","History","","clock"]
   };
-  const checked = v => v==="unconfirmed" ? t("没核实：没看到有测试跑过","Not confirmed: no test was seen to run") : label(v);
+  const checked = v => v==="unconfirmed" ? t("没核实：看不出测试都过了","Not confirmed: nothing shows that the tests passed") : label(v);
   const facts = {
     finished:["运行结束","Finished"], running:["执行中","Running"], unknown:["未知","Unknown"],
     done:["报告完成","Reported done"], partial:["部分完成","Partial"], failed:["未通过","Failed"],
@@ -440,6 +440,7 @@
       big_other:t("这条命令没法写成一行放心照抄的。同意的话，你自己在 "+a.path+" 里办。",
         "This command cannot be shown as one line that is safe to copy. If you agree, do it yourself in "+a.path+"."),
       held_first:t("以后让 AI 改它的话，在终端输入（只问这一次）：","If AIs may change it from now on, type in a terminal (it is asked once):"),
+      held_outside:t("先看看 "+a.look_at+"，不想要的改回去。看过了，在终端输入：","Look at "+a.look_at+" and put back what you do not want. When you have looked, type in a terminal:"),
       held_main:t("先看看那几个提交是不是你想要的（在 "+a.look_at+"）。看过了，在终端输入：",
         "See whether you want those commits (in "+a.look_at+"). When you have looked, type in a terminal:"),
       held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
@@ -454,6 +455,7 @@
     const titles = {job:t(who+" 想派出去一件活，要你先同意",who+" wants to hand on a job and needs your yes first"),
       big:t("有个 AI 想做一件只有你能定的事","An AI wants something only you may decide"),
       held_first:t("有个 AI 想第一次改这个项目的文件","An AI wants to change files in this project for the first time"),
+      held_outside:t("AI 干活期间，只有你或 ccx 该改的东西变了","While an AI worked, something changed that is yours or ccx's alone to change"),
       held_main:t("AI 干活期间，有提交从这个项目推上了远端主线","While an AI worked, commits were pushed from this project to the remote's main branch"),
       held:t("ccx 停在这里，等你看过再继续","ccx stopped here until you have looked"),
       queue:t("这个项目的工作队列里有东西等你认","Something in this project's work queue waits for your word"),

@@ -327,6 +327,30 @@ class TestBatchMerge(AdapterEnv):
             merge.piece_files(rec, "p0")
         self.assertEqual(merge.restrict(["b.txt"], ["../b.txt", ""], []), [])            # outside of the project, or nothing
 
+    def test_a_file_nobody_named_goes_to_its_piece_from_a_subfolder_too(self):
+        top, pkg = self.work, self.work / "pkg"
+        pkg.mkdir()
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (pkg / name).write_text("old", encoding="utf-8")
+        for args in (["init", "-q"], ["add", "pkg"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", *args], cwd=top, check=True, capture_output=True)
+        self.env.pop("FAKE_TOUCH")
+        self.env.update(FAKE_WRITE="a.txt=new;b.txt=new;c.txt=new", FAKE_SUMMARY="[p0] done: a\n[p1] done: b")
+        tasks = self.pieces(2)
+        tasks[0]["paths"], tasks[1]["paths"] = ["a.txt"], ["b.txt"]
+        for t in tasks:
+            t.update(worktree=False, cwd=str(pkg))
+        out, _ = self.batch(tasks, "--merge", code=0)
+        self.assertEqual([r.get("changed_not_said") for r in out["results"]], [["pkg/a.txt"], ["pkg/b.txt"]])
+        self.assertEqual(out["merged"][0]["unattributed"], ["a.py", "pkg/c.txt"])
+        self.assertNotIn("changed_not_said_more", out["merged"][0])
+        for t in tasks:                                          # more than are named: how many is said of the whole run
+            t["again"] = True
+        self.env["FAKE_WRITE"] = ";".join(f"{x}.txt=newer" for x in ("a", "b", *(f"c{n}" for n in range(35))))
+        out, _ = self.batch(tasks, "--merge", code=0)
+        self.assertEqual([(r.get("changed_not_said"), r.get("changed_not_said_more")) for r in out["results"]], [(["pkg/a.txt"], None), (["pkg/b.txt"], None)])
+        self.assertGreater(out["merged"][0]["changed_not_said_more"], 0)
+
     def test_undo_piece_restores_only_that_pieces_paths(self):
         for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
                                      "-m", "init"]):
@@ -347,6 +371,7 @@ class TestBatchMerge(AdapterEnv):
         run_id = out["results"][0]["run_id"]
         self.assertEqual(out["results"][0]["files_changed"], [])        # fake reports a.py: outside both pieces
         self.assertEqual(out["merged"][0]["unattributed"], ["a.py"])
+        self.assertEqual([r.get("changed_not_said") for r in out["results"]], [["a.txt"], ["b.txt"]])        # each piece its own
         dry = json.loads(self.ccx("undo", run_id, "--piece", "p0").stdout)
         self.assertEqual((dry["restore"], dry["piece"]), (["a.txt"], "p0"))
         done = json.loads(self.ccx("undo", run_id, "--piece", "p0", "--apply").stdout)
@@ -607,6 +632,19 @@ def test_a_follow_up_that_did_the_rest_takes_that_word_back(monkeypatch):
     assert len(fake.started) == 1 and a["piece_state"] == "unverified", out["results"]
     brief = fake.started[0][1].brief
     assert "[a] you reported it as partial; its check `c` passed" in brief and "[b] `d` failed (exit" in brief
+
+
+
+def test_the_follow_up_is_told_the_lines_that_say_what_went_wrong(monkeypatch):
+    from ccx import checkerrors, testsran
+    errors = [{"said": "E   assert 1 == 2"}]
+    hidden = {"note": testsran.NOTE_FAILED, "unconfirmed": "its report says that a test failed (1 failed)", "errors": errors}
+    M = rec("M", None, "[a] partial: x\n[b] done: x")
+    _, fake = _finish(monkeypatch, M, [req("a", check="c"), req("b", check="d")],
+                      checks=[hidden, {"passed": False, "exit": 1, "errors": errors}, True, True, True, True], runs=[(None, "[a] done: x\n[b] done: x")])
+    a, b = fake.started[0][1].brief.split("- [b] ")
+    for told, first in ((a, "its check `c` does not count: its report says that a test failed (1 failed)"), (b, "`d` failed (exit 1)")):
+        assert f"{first}. {checkerrors.LABEL}:\n" in told and "E   assert 1 == 2" in told and "boom" in told, told
 
 
 def test_nor_when_it_is_run_again_or_did_the_piece_on_its_own(monkeypatch):

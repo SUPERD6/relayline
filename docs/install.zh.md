@@ -8,19 +8,19 @@
 解到一半的目录。在盘符下选一个**新建、空白、路径短**的目录，重新解压原包。ZIP 里的顶层文件夹名也占长度。
 不用改系统设置。
 
-在解压后能看到 `ccx.py` 的那一层打开 PowerShell。下面只读检查入口、程序包和
-[#1444](https://github.com/SUPERD6/relayline/issues/1444) 中没能解出的深层文件。
+在解压后能看到 `ccx.py` 的那一层打开 PowerShell。下面只读检查入口、程序包和路径最长的那个文件
+（[#1444](https://github.com/SUPERD6/relayline/issues/1444) 就是路径太长没能解出来）。
 
 ```powershell
 $files = @(
     'ccx.py'
     'ccx/__init__.py'
-    'scripts/eval/round2_bc/cronlite/tasks/r2b-cronlite-4/hidden/tests/test_flapping_and_calendars.py'
+    'docs/research/data/round2-bc/selection-env/top-pypi-packages-30-days.min.json'
 )
 Get-Item -LiteralPath $files -ErrorAction Stop | Select-Object -ExpandProperty Name
 ```
 
-应该依次看到三个文件名，最后一个是 `test_flapping_and_calendars.py`。这只抽查当前版本的三个文件。
+应该依次看到三个文件名，最后一个是 `top-pypi-packages-30-days.min.json`。这只抽查当前版本的三个文件。
 如果报缺文件，先核对所处目录和 ZIP 版本。只要解压工具还在报错，即使三个文件都在，也要等到解压完整
 再运行安装向导。用 wheel 安装时不用做这项检查。
 
@@ -90,7 +90,7 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 `--snapshot` / `--external-sync` 要改掉内容不同的 `layout.toml` 时也一样。
 
 `ccx uninstall` 只预览要移除的内容。`ccx uninstall --apply` 才移除列出的钩子、受管配置段等集成项。
-hub 里的数据和程序本身会保留。后续卸载步骤见[常见问题](faq.zh.md)。
+你的记录会留着，见[一步步怎么卸](#怎么卸掉)。
 
 没有 pipx？给它单独建一个虚拟环境一样能装：
 
@@ -260,6 +260,39 @@ ccx selftest        # 每个已安装的智能体（按量付费的要用 --agen
 
 已经有自己的共享配置（比如一个 AGENTS.md 两边都读、自己的同步脚本）？用 `ccx init --hub <路径> --snapshot AGENTS.md --external-sync "<你的同步命令>"` 接进去，ccx 不再改两边的说明文件，技能和 MCP 交给你的脚本。本机已经有另一个 hub，或 `layout.toml` 里是别的值时，它会停下说明，要替换就加 `--force`。
 
+### 怎么卸掉
+
+1. 先等手上的活和单子做完，或把它们停下，再关掉 `ccx ui` 和开着的 AI 对话。`ccx uninstall` 只列出会拿掉什么，什么都还没改。
+2. `ccx uninstall --apply` 拿掉 ccx 放进各家 AI 工具的东西：钩子、标记好的那几段、技能链接、MCP 服务。ccx 改它们的设置文件之前，
+   会在旁边留一份备份。备份里的内容如果现在的文件里都还有，或者是 ccx 自己写的（包括当时的共享记忆），
+   这份备份也一起删；ccx 自己建的文件和文件夹，拿完以后是空的，也删。你在 ccx 那一段里面写过东西的，会留一份带着它的备份，列表里会写。
+   ccx 不留备份的文件（如 `~/.claude.json`）里，`ccx mcp add` 加的那条要是你手动补过或改过设置，会跟着那条一起拿掉；预览时会先说。
+3. 最后它会列出还留着什么，每样都写明在哪、怎么删。下面这些是你的，所以留着：
+
+   | 什么 | 在哪 | 为什么留 |
+   |---|---|---|
+   | hub：每件活的记录、`ccx undo` 要用的东西、共享记忆，还有旁边 ccx 自己用的几个小文件 | `~/.ccx-hub`，除非你另选过 | 删了没法再做出来 |
+   | Claude Code 做过的活的对话，ccx 从它的列表里收起来的（`ccx archive`） | `~/.claude/ccx-archive` | 是你的对话。`ccx archive --restore` 取回要用到 hub 和程序；怎么手动放回去，列表里会写。Codex 做过的活，对话在 Codex 自己的归档里 |
+   | 写着 hub 在哪的那个文件 | `~/.ccx/config.toml` | 没有它，放在别处的 hub 就找不到了 |
+   | 可能有现在的设置里没有的内容的备份，和旧版 ccx 留的备份 | 在设置文件旁边，名字里有 `.ccx-backup-` 和日期 | 你可能想从里面找回点什么 |
+   | 用 DeepSeek 桌面版的话：ccx 上次改它的文件之前留的一份，和还没来得及写进去的改动 | `~/.dsh/storages`，名字里有 `.ccx-` | 前一份你可能想找回；后一份没有 ccx 就不起作用了 |
+   | 用过的话，还有 `.ccx` 文件夹、工作副本和 `ccx/...` 分支 | 在各个项目里面和旁边 | 里面可能有活 |
+
+4. 这些记录都不要了？列表里有一条命令，把 hub 和写着它在哪的文件一起删掉，路径是照你这台电脑写好的，从那里复制就行
+   （再运行一次 `ccx uninstall` 又会列出来）。它长这样，这里假设用户名叫 `you`：
+
+   ```bash
+   [ -d /home/you/.ccx-hub ] && rm -rf -- /home/you/.ccx-hub && rm -f -- /home/you/.ccx/config.toml
+   ```
+
+   ```powershell
+   if (Test-Path "C:\Users\you\.ccx-hub") { cmd /c rmdir /s /q "C:\Users\you\.ccx-hub"; if (-not (Test-Path "C:\Users\you\.ccx-hub")) { del "C:\Users\you\.ccx\config.toml" } }
+   ```
+
+   共享记忆、ccx 的设置和它的 MCP 服务清单也会一起删掉，都找不回来。hub 里还有你自己的技能或别的东西、hub 是个链接、
+   或者里面看不了时，列表不给这条命令，会说明要先看什么。路径里有少见的符号时也不给。
+5. 程序最后删：`pipx uninstall relayline`；用别的办法装的，照列表里写的做。
+
 ## 常用命令
 
 ```text
@@ -363,7 +396,9 @@ ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # 把 worktree 里�
                                     # 检查没测到改动的块要点名才收，--all-ready 不收、只列出来；
                                     # 冲突的块停下；从不 push，没有 --into-protected（用户同意）不合进 main；
                                     # 你否决过的 run（verify --ok 0）拒绝；撤回失败或验收改动了已跟踪文件时整批停下；
-                                    # 合 worktree 当前检出的分支，detached / 被切走时拒绝（见 features.zh.md「安全边界」）
+                                    # 合 worktree 当前检出的分支，detached / 被切走时拒绝（见 features.zh.md「安全边界」）；
+                                    # 一次收几块时，某块检查过之后又收进了别的，就在最终代码上把它的检查再跑一遍；
+                                    # `broken_together`（退出码 2）点名是哪几块合在一起坏了
 ccx route --files 3 --coupling cross ... [--lead claude:opus:high --ctx-files 日志.txt]  # 只看推荐；加 --lead 还会比较自己做 vs 派出去
 ccx plan size --minutes 240 --rung codex:gpt-6.1-sol:medium   # 大任务拆几块（task-split）
 ccx show <run_id> [--full]          # 默认只显示压缩结果

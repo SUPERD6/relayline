@@ -16,8 +16,8 @@ check_status(record) -> str          the check ccx itself ran
     "missing"       no ccx check
     "passed"        it passed
     "self_checked"  it passed, but only on tests the sub-agent wrote or changed (kind ok_self_checked)
-    "unconfirmed"   the command ended well, but it ran no test or nothing shows that one ran (`none_ran`, `unconfirmed`,
-                    #2314: ccx/testsran.py). Never a pass: somebody looks at the work and says so
+    "unconfirmed"   the command ended well, but it ran no test, nothing shows that one ran, or its report says that one
+                    failed (`none_ran`, `unconfirmed`, #2314: ccx/testsran.py). Never a pass: somebody looks at the work and says so
     "weak"          it passed, but the check is weak: a check that passed wrong work before (J7), an unchanged
                     tree, tests the sub-agent edited (basis_changed), or a program from the folder the sub-agent
                     worked in (`program_from_task_dir`, `programs_passed_over`, #774: ccx/check_programs.py)
@@ -198,7 +198,8 @@ def check_status(record: object) -> str:
 
 
 def not_seen_to_run(check: dict) -> str:
-    """Why a check that passed is no result (#2314): it ran no test, or nothing shows that one ran (ccx/testsran.py). "" otherwise."""
+    """Why a check that passed is no result (#2314): it ran no test, nothing shows that one ran, or its report says that one
+    failed (ccx/testsran.py). "" otherwise."""
     return str(check.get("none_ran") or check.get("unconfirmed") or "")
 
 
@@ -264,15 +265,26 @@ def files_before(record: dict) -> dict | None:
 
 
 def unseen_before(record: dict) -> dict | None:
-    """files_before of a run in a copy of its own whose review passed, or was made by the companies that wrote it for each other,
-    without what runs before it had left there that their own reviews did not see either ("files" is empty when that could not be told). Its piece waits for the person:
-    accepting takes the whole copy, and they would take all of it for reviewed."""
-    if review_status(record) not in ("part", "mutual") or worktree_repo(record.get("cwd")) is None:
+    """files_before of a run in a copy of its own, without what the reviews of the runs before it saw and what was done, checked and
+    too small for one (delegate._needs_none): nobody has looked at the rest, whatever the review of this one says ("files" is empty
+    when it could not be told). None when reviews are switched off. Its piece waits for the person: accepting takes the whole copy,
+    and they would take all of it for reviewed."""
+    if reviews_off(record) or worktree_repo(record.get("cwd")) is None:
         return None
     left = files_before(record)
     if left is None or record.get("files_before_error"):
         return left or ({"run": None, "files": []} if record.get("files_before_error") else None)
-    return left if left.get("unseen") is None else left["unseen"] or None
+    return next((left[k] or None for k in ("undecided", "unseen") if left.get(k) is not None), left)
+
+
+def reviews_off(record: dict) -> bool:
+    """For this run, or in the settings it ran under (delegate.run)."""
+    return not record.get("review") and (record.get("review_mode") == "off" or record.get("review_off") is True)
+
+
+def none_due(record: dict) -> bool:
+    """ccx made no review of what this run changed, as by the rules of [review] it needs none."""
+    return own_review(record) == "skipped" or own_review(record) == "missing" and not record.get("review")
 
 
 def review_status(record: object) -> str:

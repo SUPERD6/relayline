@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -110,6 +111,197 @@ class TestState(unittest.TestCase):
         with (self.repo / ".git" / "config").open("a", encoding="utf-8") as f:
             f.write("[broken\n")
         self.assertEqual(gitconfig.changed(before), [gitconfig.UNREADABLE])
+
+    @unittest.skipUnless(os.path.lexists("/proc/self/cwd"), "only Linux has these links")
+    def test_a_file_reached_by_a_link_that_leads_every_program_elsewhere_counts(self):
+        """As for a hook: ccx looks from its own folder, and finds the same text there, another one, or nothing."""
+        lib, here, work = repo(self.tmp / "lib"), self.tmp / "here", self.repo
+        for name in ("lib", "sub/lib2"):
+            git(work, "submodule", "add", "-q", str(lib), name)
+        git(work, "config", "extensions.worktreeConfig", "true")
+        git(work, "worktree", "add", "-q", str(self.tmp / "wt"))
+        for f, text in (("team.cfg", "[include]\n\tpath = d1/b\n"), ("d1/b", "[include]\n\tpath = d2/c\n"),
+                        ("d1/d2/c", "[include]\n\tpath = e\n"), ("d1/d2/e", "# ours\n")):
+            (work / f).parent.mkdir(exist_ok=True, parents=True)
+            (work / f).write_text(text, encoding="utf-8")
+        git(work, "config", "include.path", "../team.cfg")
+        here.mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        dot, own = work / ".git", self.tmp / "work" / ".git" / "worktrees" / "wt"
+        for file in (dot / "config", dot / "index", dot / "config.worktree", work / ".gitmodules", work / "team.cfg",
+                     work / "d1" / "d2" / "e", dot / "modules" / "lib" / "config", dot / "modules" / "lib" / "index",
+                     work / "lib" / ".git", work / "sub" / "lib2" / ".git", own / "config.worktree", own / "commondir",
+                     self.tmp / "wt" / ".git"):
+            text = file.read_bytes() if file.exists() else None
+            for at in (here, work):                      # where ccx was started
+                os.chdir(at)
+                before = gitconfig.state(work)
+                self.assertEqual(gitconfig.changed(before, work), [])
+                for there in {None, text}:
+                    with self.subTest(file=str(file.relative_to(self.tmp)), at=at.name, same_text=there is not None):
+                        file.unlink(missing_ok=True)
+                        file.symlink_to("/proc/self/cwd/c")
+                        if there is not None:
+                            (at / "c").write_bytes(there)
+                        try:
+                            _, risky, look_at = gitconfig._changes(before, work)
+                            self.assertIn(gitconfig.UNREADABLE, risky)
+                            self.assertIn(file, [x for x, _ in look_at])
+                            again = gitconfig.state(work)        # a person said it is all right: not once more
+                            self.assertNotIn(gitconfig.UNREADABLE, gitconfig.changed(again, work))
+                        finally:
+                            file.unlink()
+                            (at / "c").unlink(missing_ok=True)
+                            if text is not None:
+                                file.write_bytes(text)
+
+    @unittest.skipUnless(os.path.lexists("/proc/self/cwd"), "only Linux has these links")
+    def test_what_a_person_has_to_open_is_named_wherever_such_a_way_is_written(self):
+        lib, work = repo(self.tmp / "lib"), self.repo
+        git(work, "submodule", "add", "-q", str(lib), "lib")
+        git(work, "worktree", "add", "-q", str(self.tmp / "wt"))
+        own, kept = work / ".git" / "worktrees" / "wt", work / ".git" / "modules" / "lib"
+        for file, text in ((work / "lib" / ".git", "gitdir: /proc/self/cwd/g\n"), (own / "commondir", "/proc/self/cwd/g\n"),
+                           (work / ".git" / "config", "[include]\n\tpath = /proc/self/cwd/x\n")):
+            before, was = gitconfig.state(work), file.read_bytes()
+            file.write_bytes((was if file.name == "config" else b"") + text.encode())
+            with self.subTest(file.name):
+                _, risky, look_at = gitconfig._changes(before, work)
+                self.assertIn(gitconfig.UNREADABLE, risky)
+                self.assertIn(file, [x for x, _ in look_at])
+            file.write_bytes(was)
+        before = gitconfig.state(work)
+        for folder in (kept, work / ".git" / "objects", work / ".git"):
+            folder.rename(self.tmp / "moved")
+            folder.symlink_to("/proc/self/cwd/none", target_is_directory=True)
+            with self.subTest(folder.name):
+                _, risky, look_at = gitconfig._changes(before, work)
+                self.assertIn(gitconfig.UNREADABLE, risky)
+                self.assertIn(folder, [x for x, _ in look_at])
+            folder.unlink()
+            (self.tmp / "moved").rename(folder)
+        self.assertEqual(gitconfig.changed(before, work), [])
+        config, was = work / ".git" / "index", (work / ".git" / "index").read_bytes()
+        config.unlink()
+        config.symlink_to("/proc/self/cwd/none")
+        before = gitconfig.state(work)                   # known, and then it leads to another place
+        self.assertEqual(gitconfig.changed(before, work), [])
+        config.unlink()
+        config.symlink_to("/proc/self/cwd/none2")
+        self.assertEqual(gitconfig.changed(before, work), [gitconfig.UNREADABLE])
+        config.unlink()
+        config.write_bytes(was)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "only Linux has these links")
+    def test_a_config_that_includes_thousands_of_files_is_not_gone_through_for_hours(self):
+        config, dot = self.repo / ".git" / "config", self.repo / ".git"
+        (dot / "ring").write_text("[include]\n\tpath = d0/../d1/x\n", encoding="utf-8")
+        (dot / "round").symlink_to(".", target_is_directory=True)
+        for i in range(3000):
+            (dot / f"d{i}").mkdir()
+        was = config.read_bytes() + b"[include]\n\tpath = ring\n\tpath = round/round/ring\n"
+        config.write_bytes(was + b"".join(b"\tpath = d%d/x\n" % i for i in range(40)))
+        before = gitconfig.state(self.repo)
+        self.assertEqual((gitconfig.changed(before, self.repo), before.astray), ([], {}))
+        config.write_bytes(was + b"".join(b"\tpath = d%d/x\n" % i for i in range(3000)))
+        began = time.monotonic()
+        self.assertEqual(gitconfig.changed(before, self.repo), [gitconfig.UNREADABLE, "include.path"])
+        before = gitconfig.state(self.repo)              # known: what it names itself is looked at all the same
+        self.assertEqual((gitconfig.changed(before, self.repo), [*before.astray]), ([], [config]))
+        (dot / "d7" / "x").symlink_to("/proc/self/cwd/none")
+        self.assertEqual(gitconfig.changed(before, self.repo), [gitconfig.UNREADABLE])
+        self.assertLess(time.monotonic() - began, 20)
+
+    @unittest.skipUnless(os.path.lexists("/proc/self/cwd"), "only Linux has these links")
+    def test_a_worktree_is_looked_at_also_when_what_led_there_is_gone(self):
+        work, wt = self.repo, self.tmp / "wt"
+        git(work, "worktree", "add", "-q", str(wt))
+        own = work / ".git" / "worktrees" / "wt"
+        os.symlink("loop", self.tmp / "loop")
+        for how in ("gone", "link", "loop", "not in worktrees"):
+            if how == "not in worktrees":                # only its `.git` leads there
+                own = own.rename(self.tmp / "own")
+                (own / "commondir").write_text(f"{work / '.git'}\n", encoding="utf-8")
+                (wt / ".git").write_text(f"gitdir: {own}\n", encoding="utf-8")
+                work = wt
+            for name in ("commondir", "index", "HEAD"):
+                before, was = gitconfig.state(work), {f: f.read_bytes() for f in (own / "gitdir", own / name)}
+                for f in was:
+                    f.unlink()
+                if how == "link":
+                    (own / "gitdir").symlink_to("/proc/self/cwd/none")
+                elif how == "loop":
+                    (own / "gitdir").write_text(f"{self.tmp / 'loop' / '.git'}\n", encoding="utf-8")
+                (own / name).symlink_to("/proc/self/cwd/none")
+                with self.subTest(how=how, name=name):
+                    _, risky, look_at = gitconfig._changes(before, work)
+                    self.assertIn(gitconfig.UNREADABLE, risky)
+                    self.assertIn(own / name, [x for x, _ in look_at])
+                for f, text in was.items():
+                    f.unlink(missing_ok=True)
+                    f.write_bytes(text)
+
+    @unittest.skipUnless(os.path.lexists("/proc/self/cwd"), "only Linux has these links")
+    def test_a_run_cannot_send_the_person_to_another_file(self):
+        here, config = self.tmp / "here", self.repo / ".git" / "config"
+        here.mkdir()
+        (here / "README").write_bytes(config.read_bytes())
+        (here / "c").symlink_to("README")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(here)
+        before = gitconfig.state(self.repo)
+        for to in ("/proc/self/cwd/c", "//proc/self/cwd/c", "/dev/fd/99"):
+            config.unlink()
+            os.symlink(to, config)
+            with self.subTest(to):
+                self.assertEqual({x for x, _ in gitconfig._changes(before, self.repo)[2]}, {config})
+        dot = self.tmp / "other" / ".git"
+        dot.parent.mkdir()
+        (here / "g").mkdir()
+        for as_link in (True, False):
+            (here / "g" / "commondir").unlink(missing_ok=True)
+            if as_link:
+                os.symlink("/dev/fd/99", here / "g" / "commondir")
+            else:
+                (here / "g" / "commondir").write_text("/dev/fd/99\n", encoding="utf-8")
+            for to in ("/proc/self/cwd/g", "//proc/self/cwd/g"):
+                dot.write_text(f"gitdir: {to}\n", encoding="utf-8")
+                with self.subTest(f"a .git that says {to}", as_link=as_link):
+                    self.assertEqual({x for _, x in gitconfig._astray({}, [], [dot]).values()}, {dot})
+
+    @unittest.skipUnless(os.path.lexists("/proc/self/cwd"), "only Linux has these links")
+    def test_each_way_to_a_folder_of_git_s_own_is_enough(self):
+        own, dot, main = self.tmp / "own", self.tmp / "wt" / ".git", self.tmp / "main"
+        below = main / "worktrees" / "wt"
+        for d in (own, dot.parent, below):
+            d.mkdir(parents=True)
+        for d in (own, below):
+            (d / "HEAD").symlink_to("/proc/self/cwd/none")
+        dot.write_text(f"gitdir: {own}\n", encoding="utf-8")
+        self.assertIn(own / "HEAD", gitconfig._astray({}, [], [dot]))
+        self.assertIn(below / "HEAD", gitconfig._astray({main / "config": {}}, [], []))
+        with mock.patch.object(Path, "glob", side_effect=PermissionError):  # as Python 3.11 in a closed folder
+            self.assertIn(own / "HEAD", gitconfig._astray({}, [], [dot]))
+
+    def test_git_s_own_commands_make_no_such_way(self):
+        lib, work = repo(self.tmp / "lib"), self.repo
+        before = gitconfig.state(work)
+        for args in (("submodule", "add", "-q", str(lib), "lib"), ("worktree", "add", "-q", str(self.tmp / "wt")),
+                     ("worktree", "repair"), ("worktree", "remove", str(self.tmp / "wt")), ("worktree", "prune"),
+                     ("submodule", "deinit", "-f", "lib"), ("update-index", "--split-index")):
+            git(work, *args)
+            self.assertNotIn(gitconfig.UNREADABLE, gitconfig.changed(before, work), args)
+
+    def test_an_ordinary_link_in_place_of_a_config_is_read_as_before(self):
+        config, other = self.repo / ".git" / "config", self.repo / "other"
+        other.write_bytes(config.read_bytes())
+        before = gitconfig.state(self.repo)
+        config.unlink()
+        try:
+            config.symlink_to(Path("..", "other"))       # Windows does not follow a link that says ../other
+        except OSError:
+            self.skipTest("no right to make links")
+        self.assertEqual(gitconfig.changed(before, self.repo), [])
 
     def test_outside_a_repository_there_is_nothing_to_compare(self):
         self.assertEqual(gitconfig.changed(gitconfig.state(self.tmp)), [])

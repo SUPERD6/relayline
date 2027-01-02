@@ -15,10 +15,10 @@ import socket
 import sys
 import time
 from collections import defaultdict
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from . import happened, hookbudget, oslock
+from . import happened, hookbudget, oslock, ownwrites
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_json, atomic_text
@@ -343,6 +343,7 @@ def _merge_side(p: Paths) -> int:
         write_log_text(tmp, "\n".join(new) + "\n")
         with open(tmp, "ab") as out:
             to_disk(out)
+        ownwrites.put_in_order(p.ledger, p.state)
         replace(tmp, p.ledger)
     elif done and p.ledger.exists():        # merged by an earlier try that could not delete them, or not reach the disk
         with open(p.ledger, "ab") as out:
@@ -596,7 +597,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
                          "passed": None if c.get("stopped") else bool(c.get("passed"))}
         if c.get("stopped"):                        # #828: ended by `ccx stop`: no verdict, not a failure
             slim["check"]["stopped"] = True
-        if c.get("none_ran") or c.get("unconfirmed"):       # #2314: it passed, and no test was seen to run
+        if c.get("none_ran") or c.get("unconfirmed"):       # #2314: it ended well, and its tests were not seen to pass
             slim["check"]["unconfirmed"] = True
         if c.get("unchanged_tree"):                 # the run changed nothing: the check ran on the tree it found
             slim["check"]["unchanged_tree"] = True
@@ -884,14 +885,32 @@ def _run_check(row: dict, p: Paths | None) -> dict | None:
             **({"unconfirmed": True} if c.get("none_ran") or c.get("unconfirmed") else {})}
 
 
+def _final_words(rows_: list[dict]) -> dict[str, bool]:
+    """run id -> was it right, by the person's or the lead's last word; not probable ones."""
+    return {r["run_id"]: bool(r.get("ok")) for r in rows_ if r.get("type") == "verify" and r.get("run_id") and not r.get("soft")}
+
+
+def weak_check(rows_: list[dict], p: Paths, cmd: str, cwd: str | None) -> dict | None:
+    """What `check_trust` has on this one command (and place) when it is weak, else None. A run whose row does not name its
+    check has its run.json read: those judged right are left out at first, for they can only make the command look better."""
+    key, final, judged, wrong = check_key(cmd, cwd)[0], _final_words(rows_), 0, 0
+    for r in rows_:
+        if r.get("type") or r.get("run_id") not in final or "check" not in r and final[r["run_id"]]:
+            continue
+        c = _run_check(r, p)
+        if c and c.get("passed") and not c.get("unconfirmed") and (c.get("key") or check_key(c.get("cmd", ""), r.get("cwd"))[0]) == key:
+            judged, wrong = judged + 1, wrong + (not final[r["run_id"]])
+    if not wrong or round(wrong / judged, 3) <= CHECK_MAX_WRONG:
+        return None
+    g = check_trust(rows_, p).get(key)
+    return g if g and g["weak"] else None
+
+
 def check_trust(rows_: list[dict], p: Paths | None = None) -> dict[str, dict]:
     """J7: per acceptance command (and place), how often it passed work that a person or the lead then judged
     wrong. Evaluation runs count too: their verdicts come from hidden tests, the best evidence there is.
     Rows from before ccx kept the check in the ledger are read from their run.json when `p` is given."""
-    final = {}
-    for r in rows_:                                     # the person's or the lead's last word; not probable ones
-        if r.get("type") == "verify" and r.get("run_id") and not r.get("soft"):
-            final[r["run_id"]] = bool(r.get("ok"))
+    final = _final_words(rows_)
     out: dict[str, dict] = {}
     for r in rows_:
         if r.get("type") or r.get("run_id") not in final:
@@ -899,9 +918,12 @@ def check_trust(rows_: list[dict], p: Paths | None = None) -> dict[str, dict]:
         c = _run_check(r, p)
         if not c or not c.get("passed") or c.get("unconfirmed"):
             continue
-        key = c.get("key") or check_key(c.get("cmd", ""), r.get("cwd"))[0]
-        _, cmd, place = check_key(c.get("cmd", ""), r.get("cwd"))
-        g = out.setdefault(key, {"cmd": cmd, "place": place, "judged": 0, "wrong": 0, "runs": []})
+        key = c.get("key")
+        if not key or key not in out:                   # its command and place are those of the first
+            own, cmd, place = check_key(c.get("cmd", ""), r.get("cwd"))
+            key = key or own
+            out.setdefault(key, {"cmd": cmd, "place": place, "judged": 0, "wrong": 0, "runs": []})
+        g = out[key]
         g["judged"] += 1
         if not final[r["run_id"]]:
             g["wrong"] += 1
@@ -1025,8 +1047,31 @@ def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
     new += now[len(lines):]
     tmp = p.ledger.with_suffix(".jsonl.tmp")
     write_log_text(tmp, "\n".join(new) + "\n")       # a damaged line goes back as the bytes it was
+    ownwrites.put_in_order(p.ledger, p.state)
     replace(tmp, p.ledger)
     out["ledger_backup"] = str(bak)
+
+
+NAME = "ledger.jsonl"
+LOOKED_AT = 200 << 20           # of a longer ledger nobody asks whether its first part is as it was
+
+
+def first_part(p: Paths, size: int | None = None) -> tuple[int, str] | None:
+    """(how long it is up to its last whole line, the digest of that), or of its first `size` bytes; None: too long to look at."""
+    try:
+        with open(p.ledger, "rb") as f:
+            data = f.read(LOOKED_AT + 1 if size is None else size)
+    except FileNotFoundError:
+        data = b""
+    if len(data) > LOOKED_AT:
+        return None
+    data = data[:data.rfind(b"\n") + 1] if size is None else data
+    return len(data), ownwrites.digest(data)
+
+
+def put_in_order(p: Paths, own: list[dict]) -> bool:
+    """Did ccx write it anew itself, by these notes (ownwrites.rows)?"""
+    return ownwrites.anew(own, p.ledger)
 
 
 def finish_rows(rows_: list[dict]) -> list[dict]:
@@ -1141,7 +1186,17 @@ def claim_final(run_dir: Path, by: str) -> bool:
     """Only one writer closes a run (its own ccx process, or `ccx stop` when that process is gone): the first to
     create final.lock writes the final state and the ledger row; the other leaves both alone. #1132: the file also
     names the machine and the process (`host`, `start`), so a closer that died before its row can be told apart."""
-    return _claim(run_dir / "final.lock", by)
+    if got := _claim(run_dir / "final.lock", by):
+        drop_git_trace(run_dir)
+    return got
+
+
+GIT_TRACE = "git-trace.jsonl"       # which git commands its AI gave and when (outside.py): with every word of them, so only while it works
+
+
+def drop_git_trace(run_dir: Path) -> None:
+    with suppress(OSError):
+        (run_dir / GIT_TRACE).unlink(missing_ok=True)
 
 
 def _claim(f: Path, by: str) -> bool:

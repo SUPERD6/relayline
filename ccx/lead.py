@@ -53,7 +53,7 @@ def _leads_innermost_first() -> list:
 
 
 def lead_identity(env=None, cfg: dict | None = None) -> str:
-    """Who is running this command, from the environment: a lead tool (claude, codex, dsh: any adapter with
+    """Who is running this command, from the environment: a tool (claude, codex, dsh, antigravity: any adapter with
     lead_env), the provider behind one (deepseek through Claude Code, deepseek-codex through Codex), or "user" at a
     plain terminal. CCX_LEAD names it outright."""
     env = os.environ if env is None else env

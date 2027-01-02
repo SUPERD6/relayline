@@ -37,11 +37,13 @@ import os
 import re
 from pathlib import Path
 
-from . import check_reach, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
+from . import check_reach, checkerrors, diskroom, gitconfig, jobcost, outlived, plan_check, remotemain
 from .assessment import NOT_TESTED, assess, misses_the_change
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
+from .config import LimitWrong
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
 from .plan import NoRungLeft
+from .testsran import hides_a_failure
 from .verdicts import NOT_COUNTED, evidence, shows_nothing
 
 DEFAULTS = {"default": False, "max_pieces": 5, "piece_minutes": 5.0, "total_minutes": 15.0}
@@ -53,7 +55,7 @@ TAIL_CHARS = 1500            # of a failed check's output, in the follow-up
 NOT_DONE = ("check_failed", "check_broken", "check_baseline_failed", "no_changes", "review_issues", "review_failed")
 # the merged run's own verdict that no piece can pass on its own check: the review (after its fix round) or ccx
 # turned the whole diff down, or nothing changed
-HELD = ("check_broken", "no_changes", "review_issues", "review_failed", "main_moved")
+HELD = ("check_broken", "no_changes", "review_issues", "review_failed", "main_moved", "changed_outside")
 UNVERIFIED = "unverified"
 NOT_REDONE = (BASELINE_FAILED, UNVERIFIED)       # not done, and doing the piece again would not change that
 # the run stopped for a reason another run would meet again: start nothing more, hand it back to the lead
@@ -292,12 +294,16 @@ def _still_to_do(todo: list[dict], told: dict) -> str:
     lines = []
     for x in todo:
         if x.get("check") and x["check"]["passed"] and x["state"] in ("partial", "failed"):
-            lines.append(f"- [{x['id']}] you reported it as {x['state']}; its check `{told.get(x['id']) or x['check_cmd']}` "
-                         "passed, but shows nothing about it")
+            said = f"- [{x['id']}] you reported it as {x['state']}; its check `{told.get(x['id']) or x['check_cmd']}` "
+            if hides_a_failure(x["check"]):
+                what, tail = checkerrors.said(x["check"], TAIL_CHARS)
+                lines.append(f"{said}does not count: {x['check'].get('unconfirmed')}. {what}:\n```\n{tail}\n```")
+            else:
+                lines.append(said + "passed, but shows nothing about it")
         elif x.get("check"):
-            tail = str(x["check"].get("retry_tail", x["check"].get("tail")) or "")[-TAIL_CHARS:]
+            what, tail = checkerrors.said(x["check"], TAIL_CHARS)
             lines.append(f"- [{x['id']}] `{told.get(x['id']) or x['check_cmd']}` failed (exit "
-                         f"{x['check'].get('exit')}):\n```\n{tail}\n```")
+                         f"{x['check'].get('exit')}). {what}:\n```\n{tail}\n```")
         elif x["state"] == "unconfirmed":
             lines.append(f"- [{x['id']}] your summary had no line for it: do it if it is not done, then report it")
         else:
@@ -446,10 +452,14 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     runs = Path(getattr(p, "runs", "."))
     asked_of: dict = {}                                 # the piece whose check runs
 
+    def from_here(changed: list[str]) -> dict[str, str]:
+        """{the name as seen from the run's folder, as a piece's own paths are: the one git gives}"""
+        top, folder = Path(run_snapshot(p, rec)["repo"]).resolve(), cwd.resolve()
+        return {os.path.relpath(top / f, folder): f for f in changed}
+
     def its_own(changed: list[str]) -> list[str]:
         """Of the changed files, those of that piece: what its check is asked to test. None when it named no files."""
-        top, folder, others = Path(run_snapshot(p, rec)["repo"]).resolve(), cwd.resolve(), [f for n, t in enumerate(tasks) if n != asked_of["n"] for f in _files(t)]
-        here = {os.path.relpath(top / f, folder): f for f in changed}
+        here, others = from_here(changed), [f for n, t in enumerate(tasks) if n != asked_of["n"] for f in _files(t)]
         return [here[f] for f in restrict(list(here), sorted(_files(tasks[asked_of["n"]])), others)]
 
     def check_of(n: int, before: list[dict]) -> dict:
@@ -494,7 +504,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             return None
         try:
             got = run(req, p)
-        except (diskroom.NotStarted, NoRungLeft, SessionBusy) as e:
+        except (diskroom.NotStarted, NoRungLeft, SessionBusy, LimitWrong) as e:
             no_more = str(e)
             return None
         began.append(got)
@@ -571,10 +581,13 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             x["state"] = "not_run"
     changed = list(base.get("files_changed") or [])
     declared = set().union(*[_files(t) for t in tasks]) if tasks else set()
-    unattributed = [f for f in changed if declared and not _under(_norm(f), declared)]
+    unsaid = from_here(base["changed_not_said"]) if base.get("changed_not_said") else {}
+    unattributed = [f for f, name in [*((f, f) for f in changed), *((f, here) for here, f in unsaid.items())]
+                    if declared and not _under(_norm(name), declared)]
     merged = {"pieces": ids, "first_run": first, "fix_run": fix_id, "fix_runs": fix_runs,
               "spun_off": {pieces[n]["id"]: v["run_id"] for n, v in spun.items()},
               **({"unattributed": unattributed} if unattributed else {}),
+              **({"changed_not_said_more": base["changed_not_said_more"]} if unsaid and base.get("changed_not_said_more") else {}),
               **({"stopped": stop_kind, "stopped_run": stop_run} if stop_kind else {}),
               **({"held": held} if held else {})}
     baseline_held = (not (stop_kind or held) and any(x["state"] == BASELINE_FAILED for x in pieces)
@@ -592,6 +605,11 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         files = _piece_files(t, changed, [x for x in tasks if x is not t])
         out.update(label=x["id"], ok=x["ok"], piece_state=x["state"], merged_run=rec["run_id"], merged_with=ids,
                    files_changed=files if files is not None else changed, status=x["state"])
+        if files is not None and unsaid:         # each piece names its own
+            out["changed_not_said"] = [unsaid[x] for x in _piece_files(t, list(unsaid), [x for x in tasks if x is not t])]
+            out.pop("changed_not_said_more", None)         # not known whose those are: `merged` has the number
+            if not out["changed_not_said"]:
+                del out["changed_not_said"]
         if files is None:
             out["files_note"] = "this piece declared no paths: these are the whole merged run's files"
         out.pop("check", None)
