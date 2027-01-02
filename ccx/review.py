@@ -908,8 +908,9 @@ def _said_changed(p: Paths, record: dict) -> tuple[set[str], bool]:
     return {_norm(x) for x in said}, alone
 
 
-def own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
-    """_said_changed, the names as they were written; and whether each of those runs gave its list."""
+def own_words(p: Paths, record: dict, first: str | None = None) -> tuple[set[str], bool, bool]:
+    """_said_changed, the names as they were written; and whether each of those runs gave its list. `first`: no further back
+    than this run."""
     said: set[str] = set()
     listed = True
     rec: dict | None = record
@@ -922,7 +923,7 @@ def own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
         if any(a.get("contributed") is not False and (a.get("agent"), a.get("session_id"))
                != (tries[-1].get("agent"), tries[-1].get("session_id")) for a in tries[:-1]):
             return said, False, False
-        parent = rec.get("resumed_from")
+        parent = None if first and rec.get("run_id") == first else rec.get("resumed_from")
         if parent not in (None, "") and not is_run_id(parent):
             # Neither the earlier authors nor their lists of edits are known.
             return said, False, False

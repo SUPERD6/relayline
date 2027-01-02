@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
-from . import logfile, oslock
+from . import logfile, oslock, ownwrites
 
 VERIFIED = "verified"
 DEFAULT_TTL_S = 120
@@ -229,6 +229,7 @@ def _add(path: Path, data: bytes) -> None:
 
 def append_row(path: Path, row: dict) -> None:
     """Append under the caller's lock. Return only after the write is durable."""
+    ownwrites.added(path, _line(row))
     _add(path, _line(row))
 
 

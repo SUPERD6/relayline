@@ -18,6 +18,7 @@ import tomllib
 from collections import deque
 from pathlib import Path
 
+from . import ownwrites
 from .check_shell import refuse_unless_every_line_runs
 from .config import Paths
 from .coverage import parts_of
@@ -120,7 +121,8 @@ def agree(p: Paths, root: Path, cmd: str, means: dict[str, str], of: str = "", *
 
 
 def forget(p: Paths, root: Path, of: str = "") -> None:
-    store(p, root, of).unlink(missing_ok=True)
+    ownwrites.about(f := store(p, root, of), None)
+    f.unlink(missing_ok=True)
 
 
 def clicked(p: Paths, root: Path, of: str = "") -> dict | None:

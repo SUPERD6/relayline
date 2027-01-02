@@ -1195,7 +1195,7 @@ def _go(p, a, req: Request, caller: str, cwd: Path, background_id) -> dict:
                     next_step="wait for the run or process named in the error, then run this task again")
         raise
     except jobcost.JobSpent as e:
-        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=jobcost.NEXT)
+        _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=e.how or jobcost.NEXT)
         raise
     except ModelNotAllowed as e:        # #1059: under --bg a finished record too, or `ccx show --wait` would wait it out
         _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
@@ -1228,7 +1228,8 @@ def _say_what_came(p, a, cfg, rec: dict, *, role, route: dict, prev, before, pro
             else:
                 from .. import automerge
                 res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg, apply=auto["auto_merge"])
-    if route.get("b") is None:
+    from ..leadview import mode
+    if route.get("b") is None and mode(cfg) == "full":     # says nothing of this run: only where every field is wanted
         # an explicit pick with no size: its verdict reaches the ledger but not routing (seven-cores A/B, PR #30)
         res["route"]["learns"] = "no: give --minutes (or the rubric flags) so this run's verdict can teach routing"
     res["recap"] = recap(told, res)             # last key: survives `| tail`
@@ -1733,7 +1734,7 @@ def _run_step(req, p, before: dict, begin=None) -> dict:
             req.route = {**(req.route or {}), "again_of": before["run_id"]}      # but for what its review goes by
         return run(req, p)
     except jobcost.JobSpent as e:                # `ccx task resume` has no option for it
-        raise ValueError(f"{e.used} To go on, give more than it has used: ccx resume {before['run_id']} {e.flag} N \"go on\" "
+        raise ValueError(str(e) if e.how else f"{e.used} To go on, give more than it has used: ccx resume {before['run_id']} {e.flag} N \"go on\" "
                          "(0 = no limit)") from None
 
 
@@ -2186,7 +2187,7 @@ def _cmd_resume(a, admission=None) -> int:
         raise
     except jobcost.JobSpent as e:       # used up meanwhile
         prev = ledger.load_run(p, a.run_id)
-        _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"), next_step=jobcost.NEXT)
+        _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"), next_step=e.how or jobcost.NEXT)
         raise
     except NothingToResume as e:        # #1215: started anew meanwhile, or its task text went: a record, as below
         prev = ledger.load_run(p, a.run_id)

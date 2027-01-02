@@ -393,11 +393,12 @@ class TestUndoAskTask(AdapterEnv):
         self.assertIn("check.plan_commands", out["check_not_run"])
 
     def test_explicit_pick_says_whether_it_teaches_routing(self):
-        bare = self.j("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
-                      "--mode", "read", "look at a.py")
+        ask = ("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode", "read")
+        self.assertNotIn("learns", self.j(*ask, "look at b.py")["route"])       # nothing of this run: only where every field is wanted
+        bare = self.j(*ask, "--new", "look at a.py", env={"CCX_LEAD_VIEW": "full"})
         self.assertIn("--minutes", bare["route"]["learns"])
         sized = self.j("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
-                       "--mode", "read", "--minutes", "5", "--new", "look at a.py")
+                       "--mode", "read", "--minutes", "5", "--new", "look at a.py", env={"CCX_LEAD_VIEW": "full"})
         self.assertNotIn("learns", sized["route"])
         self.assertIsNotNone(sized["route"]["b"])
 

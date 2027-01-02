@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, lanes, latereview, ledger, nested, nod, owed, paidreview,
+from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, lanes, latereview, ledger, nested, nod, owed, paidreview, piececost,
                  queuecopy, quota, review, runners, stop, ui, verdicts, workbench)
 from ccx.commands import workqueue
 from ccx.config import Paths, load_config
@@ -113,6 +113,16 @@ class Late(AdapterEnv):
 
     def pay(self, *args):
         return self.j("owed", "--run", *args)["reviewed"]
+
+    def pay_begun(self, only=None):
+        """The same, where the review had begun before its list was stopped or had no money left: only the fix comes after that."""
+        real, looks = piececost.why_no_more, []
+
+        def why(rec, lost=True):
+            looks.append(lost)
+            return None if len(looks) == 1 else real(rec, lost)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(piececost, "why_no_more", why), contextlib.chdir(self.repo):
+            return latereview.pay_all(self.p, load_config(self.p), only)
 
     def one_vendor(self, **kw):
         """Codex had begun nothing when its quota ran out; Claude did all of it."""
@@ -611,7 +621,7 @@ class TestOneCompanyWroteIt(Late):
         self.assertIn("already accepted", self.pay()[0]["fix"])
         rec = self.rec(rec["run_id"])
         self.assertEqual(_act(rec, None, time.time(), None)["why"][0], "w_late_issues_accepted")
-        self.assertRegex(self.now(), rf"Stuck or failed(?s:.*){rec['run_id']}.*rework.*review issues, decision accepted")
+        self.assertRegex(self.now(), rf"Stuck or failed(?s:.*){rec['run_id']}.*rework.*review found problems, accepted")
         self.j("verify", rec["run_id"], "--ok", "1", "--note", "seen")
         self.assertNotIn(rec["run_id"], self.now())
         rec = self.rec(rec["run_id"])
@@ -1196,7 +1206,7 @@ class TestOneCompanyWroteIt(Late):
                 now(self.repo)
                 self.quota("codex", 0.1)
                 self.says("codex", "issues", "pass")
-                self.assertIn(say, self.pay()[0]["fix"])
+                self.assertIn(say, self.pay_begun()[0]["fix"])
                 if now is stopped:
                     self.assertEqual(nod.due(self.p, self.repo, load_config(self.p))["why"], "look")       # not "done": one piece is not
                 self.assertEqual((self.repo / "two.py").read_text(encoding="utf-8"), TWO)
@@ -1233,7 +1243,7 @@ class TestOneCompanyWroteIt(Late):
         nod.stopped(self.repo)
         self.quota("codex", 0.1)
         self.says("codex", "issues", "pass")
-        self.assertIn("list was stopped", self.pay(second)[0]["fix"])
+        self.assertIn("list was stopped", self.pay_begun(second)[0]["fix"])
         self.assertEqual((self.repo / "two.py").read_text(encoding="utf-8"), TWO + "# more\n")
 
     def test_no_fix_after_a_stop_of_a_list_in_a_subfolder(self):
@@ -1255,7 +1265,7 @@ class TestOneCompanyWroteIt(Late):
         nod.stopped(sub)
         self.quota("codex", 0.1)
         self.says("codex", "issues", "pass")
-        self.assertIn("list was stopped", self.pay(run)[0]["fix"])
+        self.assertIn("list was stopped", self.pay_begun(run)[0]["fix"])
 
     def two_places(self):
         """With two pieces at once each has its worktree."""
@@ -1367,7 +1377,7 @@ class TestOneCompanyWroteIt(Late):
                 one, after, it = self.under_a_yes(*self.HALVES, claude=({"files": {"two.py": TWO}},), check=check)
                 change()
                 self.quota("codex", 0.1)
-                self.assertEqual(self.pay()[0]["review"], "reviewed by each other")
+                self.assertEqual((self.pay_begun if name == "stopped" else self.pay)()[0]["review"], "reviewed by each other")
                 self.assertEqual((it(one)["status"], self.accept_all()), ("unverified", []))
                 self.assertIn(assessment.EACH_OTHER, self.line(one))
 
