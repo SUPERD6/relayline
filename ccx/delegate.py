@@ -33,7 +33,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 from typing import NamedTuple
 
-from . import agents, allowlist, alongside, beside, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, endkept, gitconfig, gitstate, holds, lang, learn
+from . import agents, allowlist, alongside, beside, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
 from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, pictures, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
                recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob, worktree_files)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
@@ -46,6 +46,7 @@ from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_st
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
+from . import endkept
 from .metering import of_reviews
 from .piececost import count_apart
 from .printed import is_run_id
