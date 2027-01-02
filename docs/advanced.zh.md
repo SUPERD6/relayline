@@ -55,7 +55,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `project` | 项目层（`.ccx/`）：`init`、`status`、`compact` | 普通功能 |
 | `fresh` | 把一段很长的对话交给同一工具的新对话：`--as`、`--session`、`--note`、`--no-model`、`--max-chars`、`--launch`；`--minutes`、`--b`、`--risk` 只在开了 `lead.model_by_task` 时才有用 | 普通功能；按任务选模型那部分是已测不推荐（Unknown） |
 | `inbox` | 不推荐（直接把文件路径给会话）。把用户给你的文件或邮件存进 `.ccx/inbox`，加一行日志：`--file`、`--name`、`--by` | 普通功能 |
-| `skills` | `find`（搜共享库）、`install`（`--apply`、`--replace`）、`stats` | 普通功能 |
+| `skills` | `find`（搜共享库）、`install`（`--apply`、`--replace`）、`stats`；`antigravity on`、`off`（`--apply`）：[给 Antigravity 装技能](install.zh.md#give-work-out-from-antigravity) | 普通功能；`antigravity` 实验性（Linux 上真的 `agy` 接假模型） |
 
 ### 账目和报告
 
@@ -88,7 +88,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `sync` | 把技能、记忆、钩子、MCP 接进两个工具；Windows 上 PATH 里只有 `ccx.cmd` 时，再补一个 Git Bash 认的 `ccx`（`command`）；不带 `--apply` 只演练；`--only skills,memory,hooks,mcp,command` | 普通功能 |
 | `config` | `set`、`get`、`list` | 普通功能 |
 | `mcp add`、`mcp status`、`mcp remove`、`mcp config` | 用各家自己的命令，把这个文件夹的项目经 MCP 接到这台电脑上的 Claude Code、Codex、Antigravity，并看能不能用；`config 名字` 打印给别的软件用的那一段；不带 `--apply` 只演练；`--jobs look`（默认）、`read`、`write`，`--check 名字=命令`，`--max-usd`（[说明](mcp-jobs.zh.md#接入)） | 实验性 |
-| `uninstall` | 移除 ccx 的钩子和标记块，以及 `ccx sync` 和 `ccx skills install` 自己建的技能链接、`ccx sync` 和 `ccx mcp add` 登记的 MCP 服务；后来被改过的、没有记录的留着并点名。它不删记录：最后列出还留着什么（你的 hub、设置的备份、各项目里的 `.ccx` 文件夹、程序本身）、在哪、怎么删；不带 `--apply` 只演练 | 普通功能 |
+| `uninstall` | 移除 ccx 的钩子和标记块，以及 `ccx sync`、`ccx skills install` 和 `ccx skills antigravity` 自己建的技能链接、`ccx sync` 和 `ccx mcp add` 登记的 MCP 服务；后来被改过的、没有记录的留着并点名。它不删记录：最后列出还留着什么（你的 hub、设置的备份、各项目里的 `.ccx` 文件夹、程序本身）、在哪、怎么删；不带 `--apply` 只演练 | 普通功能 |
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |
 | `agents` | 每个智能体 CLI：厂商、能做什么、测过的版本 | 普通功能 |
 | `models` | 每个工具现在用哪个模型；`use 新模型 --for 旧模型`（`--agent`）、`back`（`--agent`）、`--check`（去问各工具有没有新型号）、`--json`：见[功能详解](features.zh.md) | 实验性（只做过工程检查） |
@@ -119,7 +119,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 `ccx q nod` 是对现在没做完的每一块一次点头，某一块自己拆出来的小块也算。之后 `ccx q run --bg` 一块块做下去，不再问；
 重启后再运行它，照样算数。没做成的会再试，并告诉它前面试过什么、为什么不行；点没点头都一样，一块最多叫 AI `defaults.queue_failure_limit` 次（3 次），
-连着两次同一个错就停。AI 每做完一轮算一次，一次运行里换更强的模型、换另一家接着做也算，ccx 突然没了之前已经做完的那一轮也算（会先把它的检查补跑一遍，再决定还叫不叫 AI）；做到一半被打断或被你停掉的、问你问题的那一轮不算，碰到额度用完、没登录的不算（同一次运行里在那之前失败过的照算），那个型号用不了、同一次运行里换了别的型号接着做的也不算；审查以后照意见改的那一轮，算在被审的那一次里。缺了只有你知道的东西，它会问：问题和别的问题显示在同样的地方，其他块照做；你在网页上或用
+连着两次同一个错就停。AI 每做完一轮算一次，一次运行里换更强的模型、换另一家接着做也算，ccx 突然没了之前已经做完的那一轮也算（会先把它的检查补跑一遍，再决定还叫不叫 AI；检查过了就只补还欠的那次审查，不再让 AI 从头写一遍。前提是文件还和那个 AI 留下的一样，项目在 git 里）；做到一半被打断或被你停掉的、问你问题的那一轮不算，碰到额度用完、没登录的不算（同一次运行里在那之前失败过的照算），那个型号用不了、同一次运行里换了别的型号接着做的也不算；审查以后照意见改的那一轮，算在被审的那一次里。缺了只有你知道的东西，它会问：问题和别的问题显示在同样的地方，其他块照做；你在网页上或用
 `ccx q decide` 回答以后，它在原来的对话里接着做，不会先叫更强的模型替你猜着做完。在原来的对话里接着做的，还有最后那次再试，不会退回比它用过的更弱的型号。你开跑过、自己跑到头的单子，剩下的都在等回答
 或等补审（`review.late`）、或等你同意 AI 第一次改这里的文件（`ccx held 文件夹 --kind first --ok`；在网页上或 `ccx run` 开工前同意的，不会叫它开始）时，等的东西一到，ccx 自己再跑一次 `ccx q run`，你当时写的 `--max-usd`、`--max`、`--lanes` 照旧。
 你停掉的、带 `--once` 跑的、窗口被关掉的不会；里面有按量付费的、或者可能派给按量付费的，也不会，要你自己再跑。要改文件又只能共用项目文件夹的块

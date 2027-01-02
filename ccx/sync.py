@@ -658,11 +658,11 @@ def _link(src: Path, dst: Path) -> None:
 
 
 def link_noted(p: Paths, src: Path, dst: Path) -> None:
-    """Make the link, and note it and the folder made for it: `ccx uninstall` takes those back."""
-    new = not dst.parent.exists()
+    """Make the link, and note it and the folders made for it: `ccx uninstall` takes those back."""
+    new = [d for d in dst.parents if not d.exists()]
     _link(src, dst)
-    if new:
-        synced.note(p, "folders", str(dst.parent), value="1")
+    for d in new:
+        synced.note(p, "folders", str(d), value="1")
     synced.note(p, "links", str(dst), value=str(src))
 
 
@@ -720,6 +720,72 @@ def sync_skills(p: Paths, plan: Plan) -> None:
                 continue
             plan.do(f"link skill {name}: {dst} -> {src}",
                     lambda s=src, d=dst: link_noted(p, s, d))
+
+
+AGY_SKILL = "agent-delegate"
+AGY_SKILL_ON = "ccx skills antigravity on --apply"
+AGY_SKILL_AGAIN = f"ccx has no record that it made it lead there, so remove it yourself, then `{AGY_SKILL_ON}`"
+
+
+def agy_skill_link() -> Path:
+    """Where Antigravity's app, command line and IDE look for a person's own skills: https://antigravity.google/docs/skills,
+    read 2027-01-01."""
+    from .agents.now_sessions import agy_home
+    return agy_home() / "config" / "skills" / AGY_SKILL
+
+
+def _agy_here() -> bool:
+    """Its command line, or the folder the app or the command line keeps its own data in (Gemini CLI uses ~/.gemini too)."""
+    from .agents.now_sessions import AGY_STORES, agy_home
+    return bool(find_bin("antigravity")) or any((agy_home() / store).is_dir() for store in AGY_STORES)
+
+
+def agy_skill_state(p: Paths) -> tuple[str, str]:
+    """("" | ok | missing | info, what to say) for `ccx doctor` and the end of `ccx setup`."""
+    link = agy_skill_link()
+    if (link / "SKILL.md").exists():
+        return "ok", f"{link}" + (f" -> {_target(link)}" if _is_link(link) else " (a folder of your own)")
+    if _is_link(link):
+        made = synced.record(p)[0]["links"].get(str(link))
+        if made and _norm(_target(link)) == _norm(Path(made)):
+            return "missing", f"{link} leads nowhere: run `ccx sync --apply`"
+        return "info", f"{link} leads nowhere: {AGY_SKILL_AGAIN}"
+    return ("info", f"to give work out from Antigravity as well (experimental): `{AGY_SKILL_ON}`") if _agy_here() else ("", "")
+
+
+def sync_antigravity_skill(p: Paths, plan: Plan, on: bool | None = None) -> None:
+    """#611, experimental: the skill that says how work is given out, for Antigravity. Only that one, as the description of each
+    costs tokens in every turn there, and only when the person asks (`ccx skills antigravity on`, `off`). on=None is a sync: it
+    makes no link, and points the one ccx made to where ccx stands by now. What ccx did not make is never touched."""
+    link, src = agy_skill_link(), data_dir("skills") / AGY_SKILL
+    rec, why = synced.record(p)
+    made, there = rec["links"].get(str(link)), link.exists() or _is_link(link)
+    ours = _is_link(link) and bool(made) and _norm(_target(link)) == _norm(Path(made))
+    yours = (f"{link} is there and " + ("leads elsewhere than where ccx made it lead" if made else "ccx has no record that it made it")
+             + (f" ({p.state / synced.NAME} cannot be read: {why})" if why else "")
+             + "; left as it is")
+
+    def make(old: bool = False) -> None:
+        if old:
+            _unlink(link)
+        link_noted(p, src, link)
+    if on is False:
+        if ours:
+            plan.do(f"remove skill link {link}", lambda: (_unlink(link), synced.note(p, "links", str(link), value=None)))
+            _take_back_folders(p, plan, [d for d in map(str, link.parents) if d in rec["folders"]], {_norm(link)})
+        elif there:
+            plan.warnings.append(f"{yours}: remove it yourself if Antigravity should not read it")
+    elif ours:
+        if _norm(Path(made)) != _norm(src):                # ccx stands elsewhere by now
+            plan.do(f"point skill link {link} to {src}", lambda: make(old=True))
+    elif there and not link.exists():
+        plan.warnings.append(f"{link} leads nowhere: {AGY_SKILL_AGAIN}")
+    elif on and there:
+        plan.warnings.append(f"{yours}, so Antigravity goes by that one")
+    elif on and not _agy_here():
+        plan.warnings.append("Antigravity is not installed here: nothing to link the skill into")
+    elif on:
+        plan.do(f"link skill {AGY_SKILL}: {link} -> {src}", make)
 
 
 # ------------------------------------------------------------ MCP
@@ -886,6 +952,8 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
     if apply:
         p.state.mkdir(parents=True, exist_ok=True)
     external = bool(p.layout.get("external_sync"))
+    if "skills" in parts:
+        sync_antigravity_skill(p, plan)     # also where a script of the person's links the others: that one knows nothing of it
     if external and ("skills" in parts or "mcp" in parts):
         run_external_sync(p, plan)          # it owns skill links + MCP registration; don't duplicate
         parts = [x for x in parts if x not in ("skills", "mcp")]
@@ -909,6 +977,18 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
 
 
 # ------------------------------------------------------------ uninstall
+def _take_back_folders(p: Paths, plan: Plan, folders, gone: set) -> None:
+    """Those ccx made for its links, where nothing is in them but what goes away here (`gone`): one in another first."""
+    for d in sorted(map(Path, folders), key=lambda d: len(d.parts), reverse=True):
+        with contextlib.suppress(OSError):
+            if not _is_link(d) and all(_norm(x) in gone for x in d.iterdir()):
+                if plan.apply:
+                    d.rmdir()
+                    synced.note(p, "folders", str(d), value=None)
+                plan.do(f"remove the folder {d}: ccx made it for its links, and nothing else is in it")
+                gone.add(_norm(d))
+
+
 def _take_back_links(p: Paths, plan: Plan, made: dict, folders: dict) -> None:
     """The skill links ccx noted as it made them (`ccx sync`, `ccx skills install`), and those in the hub for which
     `skills install --replace` put a folder aside, which comes back. One that leads somewhere else by now stays, and so
@@ -926,7 +1006,7 @@ def _take_back_links(p: Paths, plan: Plan, made: dict, folders: dict) -> None:
         if str(link) in made:
             synced.note(p, "links", str(link), value=None)
 
-    homes, bridge = [claude_home() / "skills", codex_home() / "skills"], data_dir("skills")
+    homes, bridge = [claude_home() / "skills", codex_home() / "skills", agy_skill_link().parent], data_dir("skills")
     own, aside = {_norm(bridge), _norm(bridge.resolve())}, p.state / "skill-backups"
     unknown, gone, others = [], set(), []
     for link in sorted({*(Path(x) for x in made), *(x for d in (p.skills, *homes) if d.is_dir() for x in d.iterdir())}):
@@ -955,13 +1035,7 @@ def _take_back_links(p: Paths, plan: Plan, made: dict, folders: dict) -> None:
             if before and kept:
                 plan.warnings.append(f"{link} leads to {to}, maybe where ccx was once; left there. The folder `skills install "
                                      f"--replace` put aside for it is {kept[-1]}")
-    for d in map(Path, folders):                                       # those ccx made for its links
-        with contextlib.suppress(OSError):
-            if not _is_link(d) and all(_norm(x) in gone for x in d.iterdir()):
-                if plan.apply:
-                    d.rmdir()
-                    synced.note(p, "folders", str(d), value=None)
-                plan.do(f"remove the folder {d}: ccx made it for its links, and nothing else is in it")
+    _take_back_folders(p, plan, folders, gone)
     nowhere = []
     while more := [x for x in others if _norm(x[1]) in gone and _norm(x[0]) not in gone]:          # one may lead to another
         gone |= {_norm(link) for link, _ in more}

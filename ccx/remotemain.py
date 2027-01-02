@@ -168,7 +168,8 @@ def note(out: dict, record: dict) -> None:
         line = f"moved meanwhile: {', '.join(map(_shown, there))}. Nothing here shows who did it: this run, or anybody else"
         out["remote_main"] = "; ".join(dict.fromkeys(x for x in (out.get("remote_main"), line) if x))
     if found.get("not_checked"):
-        out["remote_main_not_checked"] = f"nobody looked whether the main branch moved on {', '.join(map(holds.plain, found['not_checked']))}: no answer, or none in time"
+        why = "" if any(outside.GONE in x for x in found["not_checked"]) else ": no answer, or none in time"
+        out["remote_main_not_checked"] = f"nobody looked whether the main branch moved on {', '.join(map(holds.plain, found['not_checked']))}{why}"
     outside.note(out, record)
 
 
@@ -235,6 +236,11 @@ class Watch:
         except OSError:                      # the receipt says it all the same
             record["remote_main"]["not_kept"] = True
         return True
+
+    def unseen(self, record: dict) -> None:
+        """In place of `settle`, for a run whose ccx was gone when it ended: what nobody looked at again."""
+        if self.remotes or self.failed:
+            record["remote_main"] = {"moved": [], "not_checked": [f"the project's remotes {outside.GONE}"]}
 
     def _moved(self) -> tuple[list[dict], list[str]]:
         """(the branches that are elsewhere now, the remotes of which nobody knows)."""

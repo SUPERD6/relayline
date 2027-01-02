@@ -1354,6 +1354,7 @@ class Saved(NamedTuple):
     snap: dict                                   # the run's undo snapshot, for the copy
     part: tuple[list[str], str] | None = None    # (files, diff): the change, or only the part that one writer made
     note: str = ""                               # what the reviewer has to know about it
+    at_once: bool = False                        # by whom it would have been reviewed when the run ended, also its own company
 
 
 def cost_of(runs: list[dict], req: Request | None = None) -> dict:
@@ -1539,23 +1540,22 @@ def _hold_to_a_repro(p: Paths, cfg: dict, req: Request, record: dict, rc: dict, 
     return v, reviewed, adopted, repro_note
 
 
-def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None, *,
-               run_agent: Callable[[Request, Paths], dict], saved: Saved | None = None) -> None:
-    """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
-    change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
-    is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer.
-    `run_agent` starts an agent on a request and waits for it (delegate.run). With `[review] late` (and for `saved`)
-    a review nobody can give now is owed (ccx/owed.py), instead of one by the company that did the work."""
-    from .agents import find_bin, vendor
-    from .rungs import split_rung
-    from .transcript import cut
+class _Decided(NamedTuple):
+    it: _Change
+    why: str
+    weak: bool            # only for weak evidence
+    selfc: bool           # its check ran nothing but its own tests
+    covers: dict | None
+    not_shown: list       # what changed beside it and is not this work's
+    diff_there: str       # in the second folder of the job
+
+
+def _decided(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, saved: Saved | None = None) -> _Decided | None:
+    """What is to be reviewed, and why. None when nothing is: what there is to say of that is in the record."""
+    from . import review_tests
     rv = sys.modules[__name__]
     rc = cfg.get("review") or {}
-    from . import review_tests
     mode = req.review if req.review != "auto" else review_tests.trigger(rc)
-    if rc.get("contract_diag") is True and mode != "off":
-        from .review_pipeline import attach
-        attach(p, req, record, cwd, run_dir)
     # the run's own snapshot (a resume or fix round inherits its chain's), else the chain's: followed back through
     # resumed_from, so resuming a fix run reviews the whole change, not an empty diff (older records had none)
     from .workspace import run_snapshot
@@ -1569,9 +1569,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     not_shown += near
     if failed and mode != "off" and review_tests.mode(rc) != "tests":       # "tests" is not given the diff
         record["review"] = {"verdict": "not-run", "reason": "the change could not be read", "error": failed[0]}
-        return
+        return None
     if not actual and not there and (mode == "on" or mode != "off" and req.risk in ("visible", "critical")):
-        return _nothing_seen(req, record, rc, mode, snap, failed)
+        _nothing_seen(req, record, rc, mode, snap, failed)
+        return None
     res = record.get("result") or {}
     from .coverage import edited_here
     edited = edited_here(diff, (record.get("check") or {}).get("cmd") or req.check, cwd, Path((snap or {}).get("repo") or cwd))
@@ -1580,21 +1581,51 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         record["edited_tests"] = edited
     why = rv.reason(mode, req.risk, res, res.get("files_changed") or [], actual + there, rv.code_lines(diff) + rv.code_lines(diff_there),
                     int(rc.get("min_lines", 50)))
-    chk = record.get("check") or {}
     it = _Change(cwd, snap, actual, diff, there, edited, before)
     why, weak, selfc, covers = _due(p, cfg, record, rc, mode, it, why)
     if not why:
-        return
+        return None
     # #427, default off: a clean run's automatic review is not started
     if rv.skip_when_clean(rc) and _clean(req, record, rc, mode, it, selfc, why):
-        return
+        return None
     if _capped(req, record, "review"):            # P0-15 --max-usd: a review was due; the lead does it instead
-        return _cap_reached(record, rc, why, edited)
+        _cap_reached(record, rc, why, edited)
+        return None
+    return _Decided(it, why, weak, selfc, covers, not_shown, diff_there)
+
+
+def due(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> str | None:
+    """Why a run that ended without one is to be reviewed, None when it is not, as review_run decides it."""
+    found = _decided(req, p, cfg, record, cwd)
+    return found and found.why
+
+
+def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None, *,
+               run_agent: Callable[[Request, Paths], dict], saved: Saved | None = None) -> None:
+    """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
+    change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
+    is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer.
+    `run_agent` starts an agent on a request and waits for it (delegate.run). With `[review] late` (and for `saved`)
+    a review nobody can give now is owed (ccx/owed.py), instead of one by the company that did the work."""
+    from .agents import find_bin, vendor
+    from .rungs import split_rung
+    from .transcript import cut
+    from . import review_tests
+    rv = sys.modules[__name__]
+    rc = cfg.get("review") or {}
+    if rc.get("contract_diag") is True and (req.review if req.review != "auto" else review_tests.trigger(rc)) != "off":
+        from .review_pipeline import attach
+        attach(p, req, record, cwd, run_dir)
+    if not (found := _decided(req, p, cfg, record, cwd, saved)):
+        return
+    it, why, weak, selfc, covers, not_shown, diff_there = found
+    snap, actual, diff, there, edited, before = it[1:]
+    res, chk = record.get("result") or {}, record.get("check") or {}
     # a weak-evidence review is the routine one (most write runs): only the other vendors' cheapest rung
     unlisted: list[str] = []
     writers = implementation_writers(req, record, cfg)
     worker = writers[0]
-    late = (saved is not None or owed.on(cfg)) and review_tests.mode(rc) != "tests" and not there      # it keeps one folder
+    late = (saved is not None and not saved.at_once or owed.on(cfg)) and review_tests.mode(rc) != "tests" and not there      # it keeps one folder
     passed_over: list[str] = []          # who was put behind others or left out, and why: said in the receipt
     unusable: dict[str, str] = {}        # those of them the person wrote in [review] and ccx cannot ask (#1791)
 
@@ -1635,7 +1666,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         cands, waiting = owed.able(p, cfg, cands)
         waiting += not_today(p, cfg, unusable, writers)
         several = len({w.vendor for w in writers}) > 1
-        if not cands and (waiting or several or saved):
+        if not cands and (waiting or several or saved and not saved.at_once):
             said = "; ".join(x["why"] for x in waiting) or nobody
             if several and not waiting:
                 said = ("more than one company wrote this change and there is no other one here: each part is reviewed by "

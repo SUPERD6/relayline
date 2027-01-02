@@ -57,7 +57,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `project` | the project layer (`.ccx/`): `init`, `status`, `compact` | Shipped |
 | `fresh` | hand a long conversation to a fresh one of the same tool: `--as`, `--session`, `--note`, `--no-model`, `--max-chars`, `--launch`; `--minutes`, `--b`, `--risk` only with `lead.model_by_task` | Shipped; the model-by-task part is Measured, not recommended (Unknown) |
 | `inbox` | not recommended (give the session the file's path instead): keep a file or an email the user gave you in `.ccx/inbox` with one journal line: `--file`, `--name`, `--by` | Shipped |
-| `skills` | `find` (search the shared library), `install` (`--apply`, `--replace`), `stats` | Shipped |
+| `skills` | `find` (search the shared library), `install` (`--apply`, `--replace`), `stats`; `antigravity on`, `off` (`--apply`): [the skill for Antigravity](install.md#give-work-out-from-antigravity) | Shipped; `antigravity` Experimental (real `agy` on Linux with stand-in models) |
 
 ### Accounting and reports
 
@@ -90,7 +90,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `sync` | link skills, memory, hooks and MCP into both tools, and on Windows add a `ccx` for Git Bash where only a `ccx.cmd` is on PATH (`command`); dry run unless `--apply`; `--only skills,memory,hooks,mcp,command` | Shipped |
 | `config` | `set`, `get`, `list` | Shipped |
 | `mcp add`, `mcp status`, `mcp remove`, `mcp config` | connect the project of this folder to the Claude Code, Codex and Antigravity installed here over MCP, through each tool's own command, and look whether it works; `config NAME` prints the entry for another program; dry run unless `--apply`; `--jobs look` (default), `read` or `write`, `--check NAME=COMMAND`, `--max-usd` ([guide](mcp-jobs.md#connect-it)) | Experimental |
-| `uninstall` | remove ccx hooks and blocks and the skill links `ccx sync` and `ccx skills install` made and the MCP servers `ccx sync` and `ccx mcp add` added; what was changed since, or has no record, stays and is named. It deletes no records: the end lists what is still there (your hub, copies of settings, `.ccx` folders in projects, the program), where, and how to remove it; dry run unless `--apply` | Shipped |
+| `uninstall` | remove ccx hooks and blocks and the skill links `ccx sync`, `ccx skills install` and `ccx skills antigravity` made and the MCP servers `ccx sync` and `ccx mcp add` added; what was changed since, or has no record, stays and is named. It deletes no records: the end lists what is still there (your hub, copies of settings, `.ccx` folders in projects, the program), where, and how to remove it; dry run unless `--apply` | Shipped |
 | `repair` | re-count ledger rows written before a counting fix; dry run unless `--apply` | Shipped |
 | `agents` | each agent CLI: vendor, abilities, tested version | Shipped |
 | `models` | which model each tool runs; `use MODEL --for OLD` (`--agent`), `back` (`--agent`), `--check` (ask the tools for new ones), `--json`: [details](features.md#tiers-configtierstoml-override-in-hubccxtierstoml) | Experimental (engineering checks only) |
@@ -127,7 +127,8 @@ While the question is open, even `ccx q done q1 --ok 0` is refused. Answer with 
 works through them without asking again, also when it is started again after a restart. A piece that fails is tried again
 with a note of what was tried: with a yes or without, an AI is called for it at most `defaults.queue_failure_limit` times (3), and not again after
 the same error twice running. Each round of an AI counts, also that of a stronger model or of another company's inside one run, and one that had
-ended when ccx was gone (its check is then run before anyone is called again). One stopped by a limit or a login
+ended when ccx was gone (its check is then run before anyone is called again, and when it passes, only the review that was due is still made:
+no AI writes the piece a second time. That needs the files to be as that AI left them, and a project in git). One stopped by a limit or a login
 does not (one that failed before it in the same run does), nor one that was cut off or stopped in the middle or that asks you something, nor one whose model is not to be had when another one then took over in the same run, and the round that answers a review belongs to the try it corrects. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
 and once you answered (on the page or with `ccx q decide`) it goes on in the same conversation; no stronger model is asked to finish it instead.
 Work that goes on in its conversation, and the last try, never fall back to a weaker model than the one it had climbed to.
