@@ -30,6 +30,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable, Set
 from contextlib import suppress
+from itertools import takewhile
 from pathlib import Path
 
 from . import holds
@@ -69,6 +70,8 @@ KEPT = 50
 _SAID: dict[bytes, bytes] = {}  # what is in a config file -> what git lists of it
 WAITS = (0.1, 0.3, 0.6)         # Windows: while another process writes a file, nobody can open it for a moment (#1840)
 HOOK_BYTES = 4 * 1024 * 1024    # a hook larger than this is known by its size and date
+GIT_READS = ("HEAD", "commondir", "config", "config.worktree", "gitdir", "index", "objects", "refs")       # in a git folder, beside the hooks
+MANY = 4000                     # places where a file that is included can be
 
 
 class Cut(KeyboardInterrupt):
@@ -95,6 +98,7 @@ class State(dict):
     hooks_all: str = ""             # core.hooksPath for every repository: the person's own config, the system's
     trees: dict[Path, bool] = {}    # every working tree of these repositories -> has it a `.git`
     modules: dict[Path, bytes | None] = {}  # a submodule's config file as it is; git reads it only once it changed
+    astray: dict[Path, tuple[tuple[str, str], Path]] = {}       # files git reads where a link leads every program elsewhere (_astray)
 
 
 def _files(common: Path, own: Path) -> tuple[Path, Path, Path]:
@@ -350,6 +354,57 @@ def _way(path: Path) -> tuple[str, str, bool]:
     return json.dumps(links) if links else "", at, other
 
 
+def _astray(configs: dict[Path, dict[str, list[str]] | None], trees: list[tuple[Path, Path, Path]],
+            places: Iterable[Path]) -> dict[Path, tuple[tuple[str, str], Path]]:
+    """Of the files that say what git is to do or where it goes on, those a link leads every program elsewhere for, as
+    `_way` tells: ccx may read another file there than git, or none. file -> (the way there, where a person looks).
+    `configs`: as far as they are known, with what they include. `trees`: as from `_trees`; `places`: the `.git` of more."""
+    if os.name == "nt" or not os.path.isdir("/proc/self"):
+        return {}
+    dots = {*places, *(t / ".git" for t, *_ in trees)}
+    folders = dict.fromkeys([*(f.parent for f in configs), *(own for *_, own in trees)])  # -> the `.git` that names it
+    for f in dots:                                       # also where a run took away what led ccx there
+        with suppress(OSError, ValueError):
+            if f.is_file():
+                folders.setdefault(f.parent / holds.path_in(f).removeprefix("gitdir: "), f)
+    for f, dot in [*folders.items()]:
+        with suppress(OSError):
+            for x in f.glob("worktrees/*"):
+                folders.setdefault(x, dot)
+    links = {*dots, *(f / "commondir" for f in folders)}
+    files = {f: f for f in (*configs, *dots, *(t / ".gitmodules" for t, *_ in trees))}
+    for f, dot in folders.items():
+        for name in GIT_READS:
+            files.setdefault(f / name, dot or f / name)
+        with suppress(OSError):
+            for x in f.glob("sharedindex.*"):
+                files.setdefault(x, dot or x)
+    for f in links:                                      # and what is written in them
+        with suppress(OSError, ValueError):
+            if f.is_file():
+                files.setdefault(f.parent / holds.path_in(f).removeprefix("gitdir: "), files.get(f, f))
+    out = {}
+    for f, keys in configs.items():
+        named = {os.path.expanduser(v[1:]) for k, vs in (keys or {}).items()
+                 if re.fullmatch(r"include(?:if\..+)?\.path", k, re.I | re.S) for v in vs if v[1:]}
+        at, new = set(), {str(f.parent)} if named else set()
+        while new:                                       # one that is included names the next from where it is itself
+            at |= new
+            if len(at) * len(named) > MANY:              # more than a person writes, and each could be the one
+                out[f], at = ((str(len(named)), ""), f), {f.parent}
+                break
+            new = {d for x in new for n in named if os.path.isdir(d := _way(Path(x, n).parent)[1])} - at
+        for x in at:
+            for n in named:
+                files.setdefault(Path(x, n), f)
+    for f, said in files.items():
+        way, end, other = _way(f)
+        if other:
+            own = [*takewhile(lambda at: not re.match("/+(?:proc|dev)/", at), (at for at, _ in json.loads(way)))]
+            out[f] = (way, end), Path(own[-1]) if own else said
+    return out
+
+
 def _as_written(folder: str, name: str) -> str:
     """For Windows: `name` in `folder` (a whole path) as a name like any other, also when it is that of a device."""
     if not folder.startswith("\\\\?\\"):
@@ -535,6 +590,7 @@ def state(cwd: Path) -> State | None:
     mine = Path(os.path.realpath(cwd), out.hooks_all) if out.hooks_all and not taken else None
     out.hooks = _hooks(all_of_them, subs, [*filter(None, (out.hooks_at, mine)), *out.hooks_of])
     _again(out.hooks, _hook_files)
+    out.astray = _astray({**dict.fromkeys(out.modules), **out}, trees, places)
     return out
 
 
@@ -602,7 +658,7 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
                 else:
                     led |= {*dirs}
             look |= {f: {} for f in _worktrees(before.taken) if f not in look}
-    found, _, trees = _submodules(cwd, all_of_them) if cwd else ([], [], [])
+    found, places, trees = _submodules(cwd, all_of_them) if cwd else ([], [], [])
     subs = sorted({*found, *led}) if cwd else []
     modules = {**{f: b"" for x in subs for f in _files(x, x)[:2] if f not in look}, **before.modules}
     for path, text in modules.items():
@@ -621,6 +677,11 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
                 hung.append(path)                        # each time would take as long
     _again(after, _read, look)
     after |= dict.fromkeys(hung)
+    places = [*places, *(tree / ".git" for tree in before.trees)]
+    for path, (way, see_there) in sorted(_astray({**dict.fromkeys(modules), **look, **after}, trees, places).items()):
+        if way != before.astray.get(path, ("",))[0]:
+            risky.add(UNREADABLE)
+            look_at.append((see_there, before.taken and before.taken[0]))
 
     def moved(k: str, both: tuple[Path, ...]) -> bool:   # `git sparse-checkout` takes it out of the one into the other
         one, other = ([v for f in both for v in (x.get(f) or {}).get(k, [])] for x in (look, after))

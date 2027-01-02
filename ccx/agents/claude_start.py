@@ -151,6 +151,11 @@ def read_guard_state(cfg: dict, perm: list[str]) -> str:
     (settle_read_guard). The `--disallowed-tools` deny list stays either way."""
     if not (cfg.get("claude_subagent") or {}).get("read_guard", True):
         return "off: [claude_subagent] read_guard = false"
+    return hooks_state(perm)
+
+
+def hooks_state(perm: list[str]) -> str:
+    """Whether the hooks ccx gives a Claude run are run at all, "on" or why not."""
     if "--settings" in perm:
         return "off: the permissions pass their own --settings"
     if "--bare" in perm:
@@ -171,6 +176,13 @@ def read_guard_state(cfg: dict, perm: list[str]) -> str:
     if got < MIN_CLAUDE_VERSION:
         return f"off: Claude Code {'.'.join(map(str, got))} is older than {want}"
     return "on"
+
+
+def ask_main_guard(perm: list[str], record: dict, hooks: dict) -> dict:
+    """The invocation's keyword for a run that may change files: `hooks` (outside.guard) refuses the plain git commands that would move
+    a main branch of the project. `main_guard` in the record: "on" or why not."""
+    record["main_guard"] = state = hooks_state(perm) if hooks else "off: no git repository"
+    return {"more_hooks": hooks} if state == "on" else {}
 
 
 def ask_read_guard(cfg: dict, perm: list[str], record: dict, run_dir: Path, check: str | None,

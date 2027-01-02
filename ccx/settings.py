@@ -11,7 +11,7 @@ import tomllib
 from functools import partial
 from pathlib import Path
 
-from . import modules, overflow
+from . import modules, overflow, ownwrites
 from .agents import NAMES, acp
 from .config import (WORKTREE_BASES, WRITE_REACHES, LimitWrong, Paths, check_names, day_usd, keep_hub_words, load_config,
                      modules_agreed, modules_on, read_modules, worktree_fetch_timeout, worktree_location)
@@ -501,6 +501,7 @@ def _toml_key(k: str) -> str:
 
 def _write_settings(path: Path, text: str) -> None:
     """Readers in other processes must see either the old settings or the complete new file."""
+    ownwrites.about(path, text.encode())
     path = path.resolve()  # Replace the target, keeping a settings symlink intact.
     path.parent.mkdir(parents=True, exist_ok=True)
     try:

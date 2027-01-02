@@ -173,8 +173,8 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                                                   "not needed"])]}
     if kind == "review_failed":
         return _found(rid, rec.get("review") or {}, show)
-    if kind == "main_moved" and not rec["remote_main"].get("not_kept"):
-        if any(h["run_id"] == rid for h in holds.holds("main") if h.get("run_id")):
+    if kind in ("main_moved", "changed_outside") and not any((rec.get(x) or {}).get("not_kept") for x in ("remote_main", "outside")):
+        if any(h["run_id"] == rid for h in (*holds.holds("main"), *holds.holds("outside")) if h.get("run_id")):
             return None                              # the hold is on the list itself (waiting.py)
         was = rec.get("main_moved_from") or "ok"             # the person looked: what the run itself asks for is left
         was = "review_failed" if was == "review_issues" else was          # no fix round follows by itself now
@@ -182,6 +182,9 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
     if kind == "main_moved":
         moved = [x["branch"] for x in rec["remote_main"]["moved"] if x["here"]]
         return {"kind": "decide", "what": "a_main_moved", "why": ["w_main_moved", {"branches": said(", ".join(moved))}], "buttons": [show]}
+    if kind == "changed_outside":
+        return {"kind": "decide", "what": "a_changed_outside", "why": ["w_changed_outside", {"what": said("; ".join(x["name"] for x in rec["outside"]["changed"]))}],
+                "buttons": [show]}
     if kind == "check_broken":                       # the command tested nothing: fix the check, not the code
         c = rec.get("check") or {}
         if c.get("own_files_changed"):

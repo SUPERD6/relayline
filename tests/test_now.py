@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import board, desk_events, jobcost, ledger, memory, needsyou, queue, workbench
+from ccx import assessment, board, desk_events, jobcost, ledger, memory, needsyou, queue, workbench
+from ccx import now as card
 from ccx.config import paths
 from ccx.settings import set_setting
 from test_workbench import _linked, _run
@@ -48,6 +49,103 @@ def task(root, tid, *statuses):
 def snapshot(root):
     return {p.relative_to(root): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
             for p in root.rglob("*")}
+
+
+INSIDE = ("execution ", "delivery ", "missing", "decision ", "version unknown", "unknown")      # for programs: --json has them
+
+
+@pytest.mark.parametrize("group, status, facts, said", [
+    ("running", "running", {"execution": "running"}, []), ("queued", "queued", {"execution": "unknown", "delivery": "unknown"}, []),
+    ("stuck", "blocked", {"delivery": "blocked"}, []), ("waiting", "asks", {"delivery": "blocked"}, ["says it is blocked"]),
+    ("stuck", "rework", {"check": "failed"}, ["check failed"]), ("stuck", "stopped", {"execution": "stopped"}, []),
+    ("stuck", "stuck", {"execution": "stopped", "check": "unknown"}, ["was stopped, its check did not finish"]),
+    ("delivered", "unverified", {}, ["no check, no review"]), ("delivered", "review", {"check": "passed"}, ["check passed, no review"]),
+    ("delivered", "review", {"check": "weak", "review": "issues"}, ["check passed, but proves little, review found problems"]),
+    ("delivered", "unverified", {"review": "passed"}, ["no check, review passed"]), ("delivered", "unverified", {"review": "skipped"}, ["no check, no review"]),
+    ("delivered", "review", {"check": "passed", "review": "skipped"}, ["check passed, no review"]), ("delivered", "review", {"check": "passed", "review": "new word", "decision": "accepted"},
+                                      ["check passed, review new word, accepted"])])
+def test_the_line_says_what_a_person_can_use(group, status, facts, said):
+    usual = {"version": 1, "execution": "finished", "delivery": "done", "check": "missing", "review": "missing", "decision": "pending"}
+    assert card._evidence({"group": group, "status": status, "facts": {**usual, **facts}}) == said
+
+
+def test_every_value_of_an_assessment_has_its_words():
+    """assessment.py lists the values of the check and the review in its first lines."""
+    for kind, after in (("check", "check_status(record)"), ("review", "review_status(record)")):
+        listed = re.findall(r'^    "([a-z_-]+)" ', assessment.__doc__.split(after + " -> str")[1].split(" -> ")[0], re.M)
+        assert "missing" in listed and set(listed) == set(card.SAID[kind]), kind
+
+
+def test_what_did_not_get_done_says_why(project):
+    p = paths()
+    _run(p, project, "no-file", label="Port", result={"status": "blocked", "summary": "heron.cfg is missing,\nso no port"})
+    _run(p, project, "half", label="Tables", result={"status": "partial", "summary": "one of two " + "x" * 200, "next_step": "do the other"})
+    _run(p, project, "fell", label="Crash", ok=False, error="exit 7", kind="error", result=None)
+    _run(p, project, "fine", label="Good", check={"passed": True}, result={"status": "done", "summary": "all of it"})
+    text, rows = now(project, "--all", "--offline"), {r["run_id"]: r for r in now(project, "--json", "--offline")["items"]}
+    lines = {rid: next(x for x in text.splitlines() if f"run {rid} " in x) for rid in rows}
+    assert lines["no-file"].endswith(" · blocked · codex · why: heron.cfg is missing, so no port")
+    assert "why: one of two xxx" in lines["half"] and lines["half"].endswith("… · next: do the other")
+    assert lines["fell"].endswith("why: exit 7") and rows["fell"]["next"] == "exit 7"        # said once; a program still reads `next`
+    assert "why" not in rows["fine"] and "all of it" not in text
+    assert rows["no-file"]["facts"]["check"] == "missing" and rows["no-file"]["facts"]["revision"] == "unknown"
+
+
+def _row(source="queue", status="blocked"):
+    return {"source": source, "status": status}
+
+
+def test_a_run_without_a_record_yet_has_nothing_to_say():
+    """`ccx run --bg` a moment ago: its row has the facts of no record (workbench)."""
+    for status, group in (("queued", "queued"), ("stale", "stuck")):
+        assert card._evidence({"group": group, "status": status, "facts": assessment.assess(None)}) == []
+    assert card._evidence({"group": "stuck", "status": "rework", "facts": {**assessment.assess(None), "review": "issues"}}) == ["its check did not finish, review found problems"]
+    assert card._why(_row("run", "stale"), {}, {}) == "it ended before it wrote anything down"
+    assert "no run of it" in card._why(_row("queue", "stale"), {"status": "doing"}, {})
+    going = {"state": "running"}
+    assert card._why({**_row("run", "stale"), "owner_alive": False}, {}, going).endswith("it was cut off")
+    assert card._why(_row("run", "stale"), {}, going).endswith("it may be stuck")
+    again = {"status": "doing", "summary": "all done"}                       # the words of the time before
+    assert card._why({**_row("queue", "stale"), "owner_alive": False}, again, going).endswith("it was cut off")
+    for status in ("stale", "conflict"):                                   # a conflict: its run has no record so far
+        assert "no run of it" in card._why(_row("queue", status), again, {})
+    assert card._why(_row("queue", "quota"), again, {"kind": "quota", "error": "the limit is reached"}) == "the limit is reached"
+    idle = {"status": "todo", "summary": "the skill is broken, nothing new was started"}       # why it did not start again
+    assert card._why(_row("queue", "stale"), idle, {"kind": "check_failed", "result": {"status": "done", "summary": "all done"}}) == idle["summary"]
+    assert not card._why(_row(), {}, {})
+
+
+@pytest.mark.parametrize("item, rec, why", [
+    ({"why": "partial"}, {"kind": "ok", "result": {"status": "partial", "summary": "half is moved"}}, "half is moved"),
+    ({"why": "stopped", "cap_hit": {"said": "its cap is used up"}}, {"kind": "max_usd"}, "its cap is used up"),
+    ({"why": "stopped"}, {"kind": "stopped"}, "it was stopped"), ({"why": "its folder is gone"}, {"error": "exit 7"}, "its folder is gone"),
+    ({}, {"kind": "no_changes", "result": {"status": "done", "summary": "all done"}}, "it says it is done, but changed nothing"),
+    ({}, {"kind": "no_answer", "result": {"status": "done"}}, "it gave no answer"),
+    ({}, {"kind": "ok", "namecheck": {"hits": [{"name": "x"}]}, "result": {"status": "done"}}, "it uses names that are defined nowhere"),
+    ({"summary": "no such branch"}, {}, "no such branch"),                       # it was not started
+    ({"summary": "its budget is used up"}, {"kind": "check_failed", "result": {"status": "done", "summary": "all done"}}, "its budget is used up"),
+    ({"summary": "all done"}, {"kind": "check_failed", "result": {"status": "done", "summary": "all done"}}, ""),
+    ({"why": ["odd"]}, {"kind": ["odd"]}, "['odd']")])
+def test_the_reason_is_a_sentence_and_not_a_word_of_the_queue(item, rec, why):
+    assert (card._why(_row(), item, rec) or "") == why
+
+
+def test_the_hook_s_line_says_why_and_repeats_nothing():
+    from ccx import now_hook
+    row = {"source": "run", "run_id": "r1", "group": "stuck", "title": "Port", "status": "blocked", "worker": "codex"}
+    assert now_hook._line({**row, "why": "exit 7", "next": "exit 7"}).endswith("blocked by unknown · next: exit 7")
+    assert now_hook._line({**row, "why": "half", "next": "partial"}).endswith("· next: unknown · why: half")
+    assert now_hook._line({**row, "why": "half", "next": "do the rest"}).endswith("· next: do the rest · why: half")
+    assert now_hook._line(row).endswith("· next: unknown")
+
+
+def test_a_queue_piece_done_in_part_says_what_its_agent_said(project):
+    p = paths()
+    it = queue.add(project, "Move the config", "Move it")
+    _run(p, project, "half", label=f"q:{it['id']}", result={"status": "partial", "summary": "heron.cfg is missing, half is moved"})
+    queue.update(project, it["id"], status="blocked", why="partial", run="half")
+    line = next(x for x in now(project, "--all", "--offline").splitlines() if "Move the config" in x)
+    assert line.endswith("· partial · codex · why: heron.cfg is missing, half is moved")
 
 
 def test_card_groups_evidence_and_no_writes(project, tmp_path):
@@ -87,11 +185,8 @@ def test_card_groups_evidence_and_no_writes(project, tmp_path):
     for heading, (_, source, title, facts) in zip(headings, expected):
         line = text.index(title, text.index(heading, pos))
         pos = text.index("\n", line)
-        columns = bool(facts) and source != "checkpoint"   # a checkpoint task has no run columns
-        for key in ("execution", "delivery", "check", "review", "decision"):
-            if columns:
-                assert f"{key} {facts[key]}" in text[line:pos]
-        assert ("version unknown" in text[line:pos]) == columns
+        assert ("check passed, review passed" in text[line:pos]) == (title == "Export")
+    assert not any(word in text for word in INSIDE)
 
 
 def test_linked_once_and_independent_task_with_same_title(project):

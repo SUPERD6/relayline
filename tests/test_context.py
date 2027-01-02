@@ -237,8 +237,7 @@ class TestHint(Env):
         p = Paths(self.hub)
         sync_all(p, apply=True, parts=["hooks"])
         uninstall(p, apply=True)
-        st = json.loads((self.home_claude / "settings.json").read_text(encoding="utf-8"))
-        self.assertNotIn("UserPromptSubmit", st.get("hooks", {}))
+        self.assertFalse((self.home_claude / "settings.json").exists())          # ccx made it, for its hooks alone
 
 
 if __name__ == "__main__":

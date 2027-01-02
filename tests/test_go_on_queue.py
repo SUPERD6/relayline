@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from test_go_on import HOUR, Alarmed  # noqa: E402
 
 from ccx import alarm, apidoes, awake, diskroom, doctor, folderhold, gitpaths, hello, listwake, nested, netlook, nod, onlyperson, oslock, owed, \
-    personcheck, queue as wq, queueruns, standby, stop, waitlist  # noqa: E402
+    personcheck, piececost, queue as wq, queueruns, standby, stop, waitlist  # noqa: E402
 from ccx.api import Api, Caller  # noqa: E402
 from ccx.commands import common, go_on, workqueue  # noqa: E402
 from ccx.commands.list_on import news  # noqa: E402
@@ -456,7 +456,7 @@ class TheList(Alarmed):
         patch.stop()
         self.assertEqual(len(list((self.p.state / "queue-runs").iterdir())), 2, "left for the next one that looks")
         self.change(at=time.time() - 60)
-        with mock.patch.object(queueruns, "pid_alive", lambda pid: False), mock.patch.object(listwake, "runner", lambda root: None):
+        with mock.patch.object(piececost, "pid_alive", lambda pid: False), mock.patch.object(listwake, "runner", lambda root: None):
             self.alarm()
         self.assertEqual((self.resumed, self.asked("one"), self.lists()), ([], 1, {}))
 

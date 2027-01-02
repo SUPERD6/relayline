@@ -9,18 +9,19 @@ extractor. Keep the original trusted ZIP and the partial copy. Extract the ZIP a
 folder near the drive root. Allow room for the folder name inside the ZIP. No system settings need to change.
 
 Open PowerShell in the extracted folder containing `ccx.py`. This read-only check looks for the entry point,
-the package and a deep file that was missing in [#1444](https://github.com/SUPERD6/relayline/issues/1444).
+the package and the file with the longest path (extraction failed on a long path in
+[#1444](https://github.com/SUPERD6/relayline/issues/1444)).
 
 ```powershell
 $files = @(
     'ccx.py'
     'ccx/__init__.py'
-    'scripts/eval/round2_bc/cronlite/tasks/r2b-cronlite-4/hidden/tests/test_flapping_and_calendars.py'
+    'docs/research/data/round2-bc/selection-env/top-pypi-packages-30-days.min.json'
 )
 Get-Item -LiteralPath $files -ErrorAction Stop | Select-Object -ExpandProperty Name
 ```
 
-Expect three names. The last should be `test_flapping_and_calendars.py`. This is a spot check for this
+Expect three names. The last should be `top-pypi-packages-30-days.min.json`. This is a spot check for this
 revision. If a file is missing, check the folder and ZIP version before running setup. If extraction reported
 any errors, wait for a clean extraction before running setup, even if all three files are present.
 This check does not apply to a wheel installation.
@@ -105,7 +106,7 @@ with another folder stops and shows the one in use; add `--force` to switch (the
 are). The same goes for a `--snapshot` / `--external-sync` that would replace a different `layout.toml`.
 
 `ccx uninstall` only previews what would be removed. `ccx uninstall --apply` removes the listed integrations,
-such as hooks and managed blocks. Your hub data and the program stay in place. See the [FAQ](faq.md) for removal steps.
+such as hooks and managed blocks. Your records stay: [step by step](#take-it-out-again).
 
 No pipx? A virtual environment of its own does the same:
 
@@ -328,6 +329,41 @@ ccx init --hub <path> --snapshot AGENTS.md --external-sync "<your sync command>"
 
 ccx then never edits the tools' instruction files, and leaves skills and MCP to your script. On a machine that
 already has another hub, or a `layout.toml` with other values, it stops and says so; add `--force` to replace them.
+
+### Take it out again
+
+1. Let jobs and lists finish, or stop them, and close `ccx ui` and your open conversations with the AI tools. `ccx uninstall` shows what would go; nothing changes yet.
+2. `ccx uninstall --apply` takes out what ccx put into your AI tools: hooks, marked blocks, skill links, MCP servers. Before ccx
+   changes one of their settings files it makes a copy beside it. A copy is removed too when all it holds is in the file still or
+   was written by ccx (the shared memory as it was then too), and so are a file ccx made that is empty then and its own folders with nothing in them. Where you wrote
+   something inside ccx's own part, a copy with it stays and the list names it. What you added by hand to ccx's own entry
+   (`ccx mcp add`) in a file ccx keeps no copies of, such as `~/.claude.json`, or changed there, goes with the entry; the preview says so.
+3. It ends with a list of what is still there, each with where it is and how to remove it. These stay, because they are yours:
+
+   | What | Where | Why it stays |
+   |---|---|---|
+   | The hub: the record of every job, what `ccx undo` needs, the shared memory, and the small files ccx keeps for itself beside them | `~/.ccx-hub`, unless you chose another | It cannot be made again |
+   | Conversations of jobs Claude Code did, which ccx moved out of its list (`ccx archive`) | `~/.claude/ccx-archive` | They are yours. `ccx archive --restore` needs the hub and the program; the list says how to move one back by hand. Those of Codex jobs are in the archive of Codex itself |
+   | The file that says where the hub is | `~/.ccx/config.toml` | Without it another hub is not found again |
+   | A copy of a settings file that may hold something the file does not hold now, or that an older ccx made | beside them, `.ccx-backup-` and the date in the name | You may want something back from them |
+   | If you use the DeepSeek app: its file as it was before ccx last changed it, and changes ccx could not write there | `~/.dsh/storages`, `.ccx-` in the name | You may want the first back; the second does nothing without ccx |
+   | `.ccx` folders, working copies and `ccx/...` branches, where you used them | in and beside your projects | There may be work in them |
+
+4. None of your records wanted? The list has one command that deletes the hub and the file that names it, made for the places on
+   your machine: copy it from there (`ccx uninstall` shows the list again). It looks like this, here for someone called `you`:
+
+   ```bash
+   [ -d /home/you/.ccx-hub ] && rm -rf -- /home/you/.ccx-hub && rm -f -- /home/you/.ccx/config.toml
+   ```
+
+   ```powershell
+   if (Test-Path "C:\Users\you\.ccx-hub") { cmd /c rmdir /s /q "C:\Users\you\.ccx-hub"; if (-not (Test-Path "C:\Users\you\.ccx-hub")) { del "C:\Users\you\.ccx\config.toml" } }
+   ```
+
+   This also deletes the shared memory, ccx's settings and its list of MCP servers, and none of it can be brought back. Where the
+   hub also holds skills of your own or other things, is a link, or cannot be looked at, the list gives no such command and says
+   what to look at. It gives none either for a name with unusual characters.
+5. The program last: `pipx uninstall relayline`, or as the list says for the way you installed it.
 
 ## Commands
 

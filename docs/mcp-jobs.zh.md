@@ -128,9 +128,9 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 |---|---|
 | `running` | 在做，或者已经要求叫停、还没停下（`stop` 会写明） |
 | `needs the person` | 没开工：项目的规则或级别要问你。`why`、`rules` 是原因，`decide` 是要你定的问题，`only_the_person` 是只有你本人能做的那一步。也可能是仓库自带的设置要你先看一眼：这时 `for_the_person` 里是给你看的几行话。这种情况带 `wait` 也不会等：你处理完，把同样的请求再发一次，会用新的编号开工。如果是之前的活改了会让 git 启动程序的设置，要输入的命令在 `why` 的末尾，这件活就像等项目规则那样，留着自己的编号等 |
-| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review`。验收过了以后，`check_reached` 说它有没有测到这次的改动：`yes`、`no`、`unknown`（没看也写 `unknown`，[怎么看的](check-baseline.zh.md#检查有没有测到这次的改动实验性默认关闭)）。没有别家的 AI 能审时，由干活那家另开一段对话来审（打开 `review.late` 后见 `not reviewed yet`）；这种情况，还有 ccx 不清楚这些文件都有谁写过时，写的是 `pass (not independent: counts as not reviewed)`，只能当没审过。`passed_over` 写着哪些审查者没去叫或排到了后面、为什么。活期间项目远端的主线动了、这里又看不出是谁动的，或者没人核对成，`main_branch` 里会写明；状态不是 `done` 的，有提交从这个项目推上去了也写在这里 |
+| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review`。验收过了以后，`check_reached` 说它有没有测到这次的改动：`yes`、`no`、`unknown`（没看也写 `unknown`，[怎么看的](check-baseline.zh.md#检查有没有测到这次的改动实验性默认关闭)）。没有别家的 AI 能审时，由干活那家另开一段对话来审（打开 `review.late` 后见 `not reviewed yet`）；这种情况，还有 ccx 不清楚这些文件都有谁写过时，写的是 `pass (not independent: counts as not reviewed)`，只能当没审过。`passed_over` 写着哪些审查者没去叫或排到了后面、为什么。活期间项目远端的主线动了、这里又看不出是谁动的，或者没人核对成，`main_branch` 里会写明；别人这期间在本机主线上提交过、或 ccx 自己的文件没比成，也写在这里；状态不是 `done` 的，有提交从这个项目推上去了也写在这里 |
 | `partial` | 干活的 AI 说只做了一部分 |
-| `blocked` | 干活的 AI 说做不下去；原因看 `questions` 和 `summary`。或者：活期间有提交从这个项目推上了远端主线，这时 `problem` 里写明，人先看，这件活不用再派 |
+| `blocked` | 干活的 AI 说做不下去；原因看 `questions` 和 `summary`。或者：活期间有提交从这个项目推上了远端主线，或者这台电脑上的主线、ccx 的设置、你的点头、旧记录变了而 ccx 没有对应命令的记录（[看哪些](threat-model.zh.md#只有你能定的事)），这时 `problem` 里写明，人先看，这件活不用再派 |
 | `failed` | 结束了，但没有能用的结果；原因看 `problem` |
 | `check failed` | 验收没过 |
 | `review found problems` | 审查找出问题，而且没改掉；看 `findings`。之后只是问了一句，或接着做了一段、但没人重新审过前面那部分的，也还是这个 |
@@ -162,7 +162,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 `steps_without_price` 是不知道花了多少的步骤有几个，它们没算进总数。`cost_cap` 在这几种情况下出现：花到上限了；上限没法在某个 AI 干到一半时叫停它；有的花费不知道价钱，没算进上限。
 换了一家 AI 接着做时，`moved` 写从谁换到谁（换过不止一次时，按先后写经过的每一家和各自为什么停）；没人能接手时，`not_moved` 写为什么；`needs_login` 写哪家看起来没登录、怎么登。`not_confirmed` 说明 ccx 要的某层保护在这件活里没留下生效的痕迹（见 [threat-model.zh.md](threat-model.zh.md)）；活不会因此算失败。
 接着别的活做的，`usd` 是这一段花的，`usd_whole_job` 是整件活花的；上限按整件活算。用完以后 `after` 不再开工，要不要加由你定（把那家配置里的 `--max-usd` 写高；配置里没写的，调高 `[run] max_usd`）。
-配置里写高的 `--max-usd` 只对这类连接发起、后来没人另定过上限、也没经网页、API、队列或流水线接着做过的活算数。别的活要超过现在允许的数，得在你自己的终端里用 `ccx resume ID --max-usd N`。在那之前，如果有人给这件活点名过更低的上限，配置写得更高的连接就按那个数接着做；上限只是默认值的，它不会开工。
+配置里写高的 `--max-usd` 只对这类连接发起、后来没人另定过上限、也没经网页、API、队列或流水线接着做过的活算数。别的活要超过现在允许的数，得在你自己的终端里用 `ccx resume ID --max-usd N`。在那之前，如果有人给这件活点名过更低的上限，配置写得更高的连接就按那个数接着做；上限只是默认值的，它不会开工。拆开的一块里的小块，按它那时还能花的数接着做；配置里写的（没写就是平常的默认上限）更低，就按更低的。
 `left_running`（Linux、macOS）点名 AI 起的、停它的时候还在跑的程序，或因额度、满载换了别家接手时还在跑的（这种 Windows 上也有）；ccx 不会去结束它们。
 `before_it` 点名前面几段改了、这一段的审查却没看到的文件：中间有人在这个文件夹里提交或改过东西时才会有。这时审查通过会写成 `pass (only what this run changed: …)`，按整件没审过算。
 带 `after`、没写 `mode` 时，会改文件的活接着还是能改文件，哪怕上一句只是问了个问题。

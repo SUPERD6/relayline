@@ -6,6 +6,8 @@ import sys
 import time
 from pathlib import Path
 
+from . import ownwrites
+
 KEPT = ".ccx-before"       # <name>.ccx-before: the whole old file, there only while (or since) a rewrite is not finished
 
 
@@ -75,6 +77,8 @@ def rewrite(path: Path, new: bytes, was: bytes | None) -> None:
     the file may be a hard link or a symlink other tools read, and a replace would cut that link. When a write fails,
     the old text is still there: in the file itself, or whole in the copy the error names. A file somebody else saved
     in the meantime is left alone; only a save in the moment of the write itself can still be missed."""
+    if new != was:
+        ownwrites.about(path, new)
     if was is None:
         try:
             with open(path, "xb") as f:             # not over a file that came in the meantime

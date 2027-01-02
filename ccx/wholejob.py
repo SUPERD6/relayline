@@ -19,7 +19,7 @@ from .happened import UNDO_LISTS
 # what a record says of the work, not of who was asked about it
 OF_THE_WORK = ("mode", "ok", "kind", "error", "review", "review_skip", "review_mode", "reviewer", "risk", "fix_round_not_started",
                "max_usd", "git_held", "files_before", "files_before_error", "open_before", "stop_requested", "namecheck", "edited_tests", "verdict",
-               "remote_main", "main_moved_from", "also")
+               "remote_main", "outside", "main_moved_from", "also")
 OF_THE_CHECK = ("check", "pieces_not_tested", "pieces_failed_anyway", "check_not_run", "check_baseline", "checked_tree")
 CHECK_KINDS = (None, "ok", "ok_self_checked", "check_failed", "check_broken", "check_baseline_failed")
 SPENT = ("usd", "used", "usd_unknown", "used_unknown")
@@ -326,7 +326,7 @@ def went_on_from(rec: dict) -> str | None:
 def _cut_off(run: dict) -> bool:
     """Did it end before it was done, on a quota or killed for one? A check or a review comes after that. Whether nothing was left to do
     is not known from a later run that changed nothing: a question ends the same way."""
-    return run.get("state") != "finished" or run.get("kind") not in (*CHECK_KINDS, "review_issues", "review_failed", "no_changes", "main_moved")
+    return run.get("state") != "finished" or run.get("kind") not in (*CHECK_KINDS, "review_issues", "review_failed", "no_changes", "main_moved", "changed_outside")
 
 
 def _only_told(run: dict, work: dict) -> bool:
