@@ -33,6 +33,7 @@ from .config import Paths, hub_dir
 from .gitpaths import worktree_repo
 from .gitstate import git
 from .lang import current, say
+from .printed import CODES
 from .transcript import redact, redact_all
 
 MAX_FILES = 500                 # in one folder of settings: more is not something a person looks through
@@ -468,7 +469,8 @@ def _flat(text: str) -> str:
 
 
 def _clean(text: str) -> str:
-    return redact_all(_flat(redact(text)))
+    first = redact_all if CODES.search(text) else redact           # `_flat` leaves the rest of a code
+    return redact_all(_flat(first(text)))
 
 
 def _cut(text: str, most: int) -> str:

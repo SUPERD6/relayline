@@ -23,7 +23,7 @@ from .gitpaths import is_link_or_reparse, path_stays_inside
 from .keyfiles import is_key
 from .printed import one_line
 from .runners import git_exe, real_objects
-from .transcript import without_keys
+from .transcript import readings, without_keys
 
 INCLUDE = ".worktreeinclude"
 MAX_FILES, MAX_BYTES, MAX_ONE = 500, 50_000_000, 5_000_000
@@ -162,7 +162,7 @@ def _copy(root: Path, wt: Path, names: list[str], ignored, watched: bool, out: d
 def _holds_key(f: Path) -> bool:
     raw = f.read_bytes()
     text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", "replace")
-    return bool(_KEY_IN.search(text)) or without_keys(text) != text
+    return any(_KEY_IN.search(x) for x in readings(text)) or without_keys(text) != text
 
 
 def _login_in(f: Path) -> bool:
