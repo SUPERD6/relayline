@@ -1128,8 +1128,8 @@ def test_a_part_with_a_lower_cap_of_its_own_still_pays_from_the_one_it_shares(re
     assert queue.may_cost(q := queue.load(repo), q["items"]["q3"], None) == left
 
 
-def test_a_cap_of_its_own_above_the_shared_one_lets_no_more_be_spent(repo, window, person, capsys):
-    """What the parts share was made lower after a person gave the part its cap."""
+def test_each_cap_that_holds_for_a_part_is_compared(repo, window, person, capsys):
+    """What the parts share was made lower after a person gave the part its cap; how much of either is left is another matter."""
     person()
     queue.add(repo, "one", "one")
     queue.update(repo, "q1", max_usd=10)
@@ -1138,7 +1138,25 @@ def test_a_cap_of_its_own_above_the_shared_one_lets_no_more_be_spent(repo, windo
     queue.update(repo, "q1", max_usd=2)
     may = lambda: queue.may_cost(q := queue.load(repo), q["items"]["q2"], None)  # noqa: E731
     assert may() == 2
-    assert ask(capsys, *stray(repo, capsys, ev="update", id="q2", max_usd=6))[0] == 0 and not window.shown and may() == 2
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q2", max_usd=6))[0] == 0 and "上限 cap q2 $5 -> $6" in window.shown[-1] and may() == 2
+
+
+@pytest.mark.parametrize("line", [{"cap_of": 50}, {"cap_of": None}, {"max_usd": 50, "cap_at": 1e3}])
+def test_what_parts_share_is_asked_about_when_each_has_a_lower_cap_of_its_own(repo, window, person, capsys, line):
+    person()
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", cap_of=5, cap_of_at=100, max_usd=20)
+    queue.add_split(repo, queue.load(repo)["items"]["q1"], [{"title": f"t{n}", "brief": f"b{n}", "deps": []} for n in range(2)])
+    own = {"cap_own": True, "cap_within": True}
+    queue.update(repo, "q2", **own, status="blocked", why=queue.STOPPED, cost_usd=4, max_usd=4, cap_at=200)
+    queue.update(repo, "q3", **own, max_usd=2.5, cap_at=150)
+    may = lambda: queue.may_cost(q := queue.load(repo), q["items"]["q3"], None)  # noqa: E731
+    queue.update(repo, "q1", cap_of_at=300)
+    assert may() == 1
+    window.answer = "hello:Canceled"
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q1", **line))[0] == 2 and len(window.shown) == 1 and may() == 1
+    window.answer = "verified"
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q1", **line))[0] == 0 and may() == 2.5
 
 
 def test_a_piece_that_ends_while_the_window_is_open_takes_no_yes_away(repo, window, person, capsys):

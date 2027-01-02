@@ -2077,8 +2077,18 @@ def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float
     cost is gone, one that is at work keeps what it was started with (not with `held` False), and what is left is divided
     among this one and those that can come to work beside it. One that comes after it, or waits for the same file, gets
     what this one leaves."""
-    caps = [whole if not whole or who["id"] == it["id"] else _rest(q, it, who, whole, held) for whole, who in caps_over(q, it, usual)]
+    caps = [x for x, _ in _left_over(q, it, usual, held)]
     return min(filter(None, caps), default=caps[0])
+
+
+def used_up(q: dict, it: dict, usual: float | None) -> dict:
+    """The piece whose cap leaves the least for this part."""
+    return min(((x, who) for x, who in _left_over(q, it, usual, True) if x), key=lambda x: x[0], default=(0, payer(q, it)))[1]
+
+
+def _left_over(q: dict, it: dict, usual: float | None, held: bool) -> list[tuple[float | None, dict]]:
+    """`caps_over` with what of each is there for this piece."""
+    return [(whole if not whole or who["id"] == it["id"] else _rest(q, it, who, whole, held), who) for whole, who in caps_over(q, it, usual)]
 
 
 def caps_over(q: dict, it: dict, usual: float | None):

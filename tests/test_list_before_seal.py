@@ -171,8 +171,11 @@ def test_nor_do_the_parts_of_one_that_was_given_less(tmp_path):
     wq.update(tmp_path, b, status="todo")
     wq.update(tmp_path, a, status="done", cost_usd=12, cap_own=True, cap_within=False, max_usd=12)       # a person gave this one more
     assert may(two) > 3
+    q = wq.load(tmp_path)
+    assert wq.used_up(q, q["items"][b], None)["id"] == one
     wq.update(tmp_path, two, status="done", cost_usd=10)
-    assert may(b) == wq.LEAST_CAP
+    q = wq.load(tmp_path)
+    assert may(b) == wq.LEAST_CAP and wq.used_up(q, q["items"][b], None)["id"] == whole      # what it is told to raise
 
 
 def test_a_part_whose_cost_is_not_known_has_used_its_share(tmp_path):
@@ -279,7 +282,8 @@ def test_a_part_that_gets_a_cap_of_its_own_from_outside_is_told(tmp_path):
     within = workqueue._money(tmp_path)
     assert not workqueue._more(was, within)
     wq.update(tmp_path, one, cap_within=False)
-    assert workqueue._more(within, workqueue._money(tmp_path))
+    more = workqueue._money(tmp_path)
+    assert workqueue._more(within, more) and workqueue._more(more, within)       # the others' shares are divided in another way then
 
 
 def test_the_usual_cap_is_one_for_parts_of_parts_too(tmp_path):

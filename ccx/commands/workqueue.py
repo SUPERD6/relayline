@@ -379,28 +379,27 @@ def _counted(it: dict) -> dict:
             "apart": apart,                                             # the runs that are added already
             "unknown": bool(it.get("cost_unknown")), "kept": float(doing and it.get("cap_now") or 0),
             "shares": it.get("part") and (it.get("parent"), True),
-            "own": bool(it.get("cap_own")) and (wq.given_more(it), True),            # which of the two kinds of its own cap it has
             "typed": {(k, it[k]) for k in ("cap_line", "cap_of_line") if it.get(k)}}
 
 
 def _counts_less(had: dict, has: dict) -> bool:
     """Of two answers of `_counted`: can work on the piece, or on those it shares a cap with, count for less than before?"""
     return bool(has["left_out"] and not had["left_out"]
-                or had["shares"] and (has["shares"] != had["shares"] or had["own"] and has["own"] != had["own"])
+                or had["shares"] and has["shares"] != had["shares"]
                 or has["typed"] - had["typed"]
                 or had["begun"] and (has["whose"] != had["whose"] or has["apart"] - had["apart"]
                                      or had["unknown"] and not has["unknown"] or has["kept"] < had["kept"]))
 
 
 def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float, set, dict] | None:
-    """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece without
+    """(what the queue may spend, what it has spent, {piece: ({whose cap: how much}, its budget, what it has spent)}, what a piece without
     its own cap may, the parts that were given more by one of their own, {piece: `_counted`}); None: that cannot be read. An ended
     piece too: it can be put back to be done."""
     try:
         q, usual = q or wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
-                {i: (min(cap or math.inf for cap, _ in wq.caps_over(q, it, usual)) if it.get("part") else
-                     usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
+                {i: ({who["id"]: float(cap or math.inf) for cap, who in wq.caps_over(q, it, usual)} if it.get("part") else
+                     {i: usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf},
                      math.inf if it.get("budget_usd") is None else float(it["budget_usd"]), float(it.get("cost_usd") or 0))
                  for i, it in q["items"].items()}, usual, {i for i, it in q["items"].items() if wq.given_more(it)},
                 {i: _counted(it) for i, it in q["items"].items()})
@@ -424,10 +423,16 @@ def _rises(was, now) -> dict[tuple[str, str], str]:
         out[cap_, "queue"] = change(was[0], now[0])
     if was[0] < math.inf and now[1] < was[1]:
         out[spent_, "queue"] = change(was[1], now[1])
-    for i, (cap, own, cost) in now[2].items():
-        had, new = was[2].get(i, (was[3], math.inf, 0)), "" if i in was[2] else " (新的 new)"
-        if cap > had[0]:
-            out[cap_, i] = change(had[0], cap, new)
+    for i, (caps, own, cost) in now[2].items():
+        had, new, cap = was[2].get(i), "" if i in was[2] else " (新的 new)", min(caps.values())
+        least = min(had[0].values()) if had else was[3]
+        if cap > least:
+            out[cap_, i] = change(least, cap, new)
+        if had:                     # each cap by itself: which of them holds a piece back depends on what others have spent of it
+            out |= {(cap_, who): change(x, caps[who]) for who, x in had[0].items() if caps.get(who, 0) > x}
+            if i in was[4] - now[4] or any(x < math.inf and who not in caps for who, x in had[0].items()):
+                out[COUNTS, i] = ""
+        had = (least, *(had[1:] if had else (math.inf, 0)))
         if own > had[1]:
             out[own_, i] = change(had[1], own, new)
         if min(cap, own) < math.inf and cost < had[2]:
@@ -1289,7 +1294,7 @@ def _piece_cap(q, piece, default, typed, since, retry):
                                   + " once that one has ended (`ccx q resume`, when the window that had started it is gone)")
         hit = _cap_hit({"cap": cap, "spent": spent})
         if named == wq.LEAST_CAP:
-            hit["said"] = f"the piece it was split from ({wq.payer(q, piece, not piece.get('cap_within'))['id']}) has used up its spending cap"
+            hit["said"] = f"the piece it was split from ({wq.used_up(q, piece, default)['id']}) has used up its spending cap"
         raise wq.StartBlocked(why=wq.STOPPED, cap_hit=hit)
     return named, cap
 
