@@ -9,7 +9,7 @@ import sys
 import time
 from unittest import mock
 
-from ccx import delegate, endkept, latereview, ledger, metering, oslock, owed, piececost, snapshots
+from ccx import delegate, endkept, latereview, ledger, metering, oslock, outside, owed, piececost, snapshots
 from ccx import queue as wq
 from ccx.commands import workqueue
 from ccx.config import load_config
@@ -113,6 +113,24 @@ class TestTheReview(OnlyReviewLeft):
         self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews())), ("done", 1, 2), out)
         self.assertEqual((rec["state"], rec["ok"], rec["kind"], rec["review"]["verdict"], rec["check"]["passed"]),
                          ("finished", True, "ok", "pass", True))
+
+    def says_what_nobody_looked_at(self, cut):
+        """What is compared before and after the work was only in the memory of the ccx that is gone."""
+        self.git("remote", "add", "origin", str(self.repo))
+        self.steps("codex", WRITES, WRITES)
+        self.piece()
+        cut()
+        out = self.resume()
+        rec, = self.runs()
+        self.assertEqual((self.it()["status"], self.wrote()), ("done", 1), out)
+        self.assertEqual((rec["remote_main"]["moved"], rec["outside"]["changed"]), ([], []))
+        receipt = self.j("show", rec["run_id"])
+        self.assertTrue(receipt["remote_main_not_checked"].endswith(outside.GONE), receipt)
+        for what in (outside.SETTINGS, outside.RECORDS_OF, f"the main branch in {self.repo.resolve()} {outside.GONE}"):
+            self.assertIn(what, receipt["outside_not_checked"])
+
+    def test_the_receipt_says_what_nobody_looked_at_again(self):
+        self.says_what_nobody_looked_at(self.cut_in_the_review)
 
     def test_closed_by_another_command_first_and_under_a_yes(self):
         self.steps("codex", WRITES, WRITES)
@@ -464,6 +482,9 @@ class TestTheCheck(OnlyReviewLeft):
                 rec = self.runs()[0]
                 self.assertEqual((self.it()["status"], self.wrote(), len(self.reviews()) - had), ("done", 1, reviews), rec)
                 self.assertEqual((rec["check"]["passed"], rec["cut_off_after"], "review" in rec), (True, "work", mode == "on"))
+
+    def test_the_receipt_says_what_nobody_looked_at_again(self):
+        TestTheReview.says_what_nobody_looked_at(self, self.cut_in_the_check)
 
     def test_a_review_that_was_not_due_is_not_made(self):
         self.env["FAKE_FILES_CHANGED"] = "one.py;two.py"

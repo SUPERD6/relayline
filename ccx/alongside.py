@@ -154,6 +154,16 @@ class _Watch:
     def settle(self, run_id: str, record: dict) -> bool:
         own: dict = {}
         stop = [x.settle(run_id, r) for x, r in zip(self.both, (record, own))]
+        self._add(own, record)
+        return any(stop)
+
+    def unseen(self, record: dict) -> None:
+        own: dict = {}
+        for x, r in zip(self.both, (record, own)):
+            x.unseen(r)
+        self._add(own, record)
+
+    def _add(self, own: dict, record: dict) -> None:
         if there := own.get("remote_main"):
             was = record.setdefault("remote_main", {"moved": []})
             was["moved"] = [*was["moved"], *({**x, "branch": f"{x['branch']} of {self.at}"} for x in there["moved"])]
@@ -161,7 +171,6 @@ class _Watch:
                 was["not_checked"] = [*(was.get("not_checked") or []), *(f"{x} of {self.at}" for x in unknown)]
             if there.get("not_kept"):
                 was["not_kept"] = True
-        return any(stop)
 
 
 def _changes(p: Paths, snap: dict | None, run: str | None = None) -> bool:

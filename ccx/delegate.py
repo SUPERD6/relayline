@@ -2343,10 +2343,12 @@ def _keep_end(req: Request, p: Paths, record: dict, oc: Outcome, status: str | N
             not checked and _left_unchanged(p, record) is True):        # told before the check runs, as in a run that came to its end
         endkept.drop(run_dir)
         return
-    was = dict(record)
+    was, unseen = dict(record), {}
     _keep_result(was, oc)
+    if watch:
+        watch.unseen(unseen)
     endkept.write(run_dir, was, req, cwd, tree=tree, review=review, checked=checked, kind=(was.get("kind") if checked else None) or oc.kind,
-                  remotes=bool(getattr(watch, "remotes", None)), how={k: getattr(req, k) for k in ("review", "reviewer", "risk", "check")}, **more)
+                  unseen=unseen, how={k: getattr(req, k) for k in ("review", "reviewer", "risk", "check")}, **more)
 
 
 def finish_cut_off(p: Paths, cfg: dict, rec: dict, kept: dict) -> dict | None:
@@ -2373,8 +2375,7 @@ def finish_cut_off(p: Paths, cfg: dict, rec: dict, kept: dict) -> dict | None:
         mark_run_end(run_dir, cwd)
         rec["copies"] = folders.finish(p, run_dir, cwd, both and not first[1], first[0])
         rec["checked_tree"] = (tree := kept.get("checked_tree")) and (tree if _seen_tree(cwd) == tree else None)
-        if kept.get("remotes"):                # it was not looked at again what is on the remote's main branch
-            rec["remote_main"] = {"moved": [], "not_checked": ["the project's remotes (ccx was gone when the run ended)"]}
+        rec.update(kept.get("unseen") or {})   # what was there when it began was only in memory: nobody can say whether it changed
         _tests_touched(rec, cwd, snap)
         req = Request(to=rec["to"], brief="", cwd=Path(kept["asked"]), **kept["how"], **kept["again"])
         begun = review_runs(p, rec)
