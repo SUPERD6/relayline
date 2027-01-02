@@ -1157,6 +1157,14 @@ def _level_stops(p, a, auto: dict, mode: dict, approved: bool, kw: dict, route: 
     return False
 
 
+def _someone_kept_out(p, before: dict | None, carried: dict | None) -> bool:
+    """Only a job with exclusions needs its ladder checked before --bg detaches."""
+    from .. import joblimits
+    if carried and (last := jobcost.last_id(p, carried["session"])):
+        before = joblimits.last_of(p, last)
+    return bool(before and (joblimits.of(p, before) or {}).get("not_these"))
+
+
 def _for_plan(p, cfg, req: Request, before: dict | None) -> tuple[Request, dict]:
     """Look with the job's limits before detaching or spending a yes. The run takes them up for itself."""
     from copy import deepcopy
@@ -1354,7 +1362,7 @@ def _run_task(a, admission, held) -> int:
         a.review = "on"                              # named now: it wins over the role's default
     _check_reviewer(p, a, cfg, _caller(a.caller), apply_mode(_run_spec(a, _brief(a)))["mode"],
                     a.provider or (a.to if a.to != "auto" else None), a.reviewer, a.review)
-    if a.bg and not auto and a.grant is None and not (before or carried):
+    if a.bg and not auto and a.grant is None and not _someone_kept_out(p, before, carried):
         _user_task(a)                            # a file that is not there fails here, not in the detached child (#1670)
         _look_at_words(a)
         if a.proposal:

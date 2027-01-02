@@ -437,6 +437,14 @@ class TestGoOn(Writes):
         out = self.terminal(*args, "--bg", "--wait", "30", "add y", DEEPSEEK_API_KEY="sk-test")
         self.assertEqual(out["agent"], "claude")
 
+    def test_after_leaves_a_missing_program_to_the_background_when_nobody_was_excluded(self):
+        self.told_first(no_review=True)
+        out = self.terminal("run", "--after", self.rounds()[-1], "--bg", "--wait", "30", "--to", "codex",
+                            "--mode", "read", "read notes", CCX_CODEX_BIN="none", code=2)
+        rec = ledger.load_run(self.p, out["run_id"])
+        self.assertEqual((rec["state"], rec["kind"], rec["attempts"]), ("finished", "refused", []))
+        self.assertIn("codex CLI not found", rec["error"])
+
     def test_not_installed_also_says_who_was_left_out(self):
         from ccx import delegate
         from ccx.config import load_config
