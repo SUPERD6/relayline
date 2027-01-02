@@ -1080,7 +1080,48 @@ def test_what_says_how_a_piece_counts_is_asked_about_too(repo, window, person, c
     assert not asks or queue.load(repo) == was and "花费怎么算 how its cost counts q1" in window.shown[0]
 
 
-@pytest.mark.parametrize("line", [{"apart": 5}, {"apart": [5]}, {"adopted": "yes"}, {"cost_unknown": 1}, {"added": "x"}])
+@pytest.mark.parametrize("line,asks", [({"added": 8e9}, True), ({"adopted": True}, True), ({"cap_line": "x"}, True), ({"added": 5}, False),
+                                       ({"run": "r9"}, False), ({"status": "done", "adopted": True}, False)])
+def test_how_a_piece_counts_that_nobody_has_begun(repo, window, person, capsys, line, asks):
+    person()
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q1", **line))[0] == 0 and len(window.shown) == asks
+
+
+def test_a_new_piece_from_a_time_to_come(repo, window, person, capsys):
+    person()
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+        out.write(json.dumps({"ev": "add", "id": "q2", "title": "t", "brief": "b", "depth": 0, "deps": [], "ts": 8e9}) + "\n")
+    said = json.loads(ask(capsys, "q", "confirm", "--all")[1])
+    assert said["to_confirm"][0]["says"]["added"] == 8e9
+    assert ask(capsys, *said["next"].split()[1:])[0] == 0 and "counts q2" in window.shown[0]
+
+
+@pytest.mark.parametrize("line,asks", [({"part": False, "max_usd": 2}, True), ({"parent": "q2"}, True), ({"cap_now": 0}, True), ({"cap_now": 2}, False)])
+def test_a_part_that_no_longer_pays_from_the_cap_it_shares(repo, window, person, capsys, line, asks):
+    person()
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    queue.add_split(repo, queue.load(repo)["items"]["q1"], [{"title": f"t{n}", "brief": f"b{n}", "deps": []} for n in range(2)])
+    queue.update(repo, "q2", max_usd=2)
+    queue.update(repo, "q3", status="doing", live="r3", cap_now=1)
+    assert ask(capsys, *stray(repo, capsys, ev="update", id="q3", **line))[0] == 0 and len(window.shown) == asks
+
+
+def test_a_piece_that_ends_while_the_window_is_open_takes_no_yes_away(repo, window, person, capsys):
+    person()
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", status="doing", live="r1", cap_now=3, max_usd=3)
+    queue.set_budget(repo, 10.0)
+    line = stray(repo, capsys, ev="meta", budget_usd=50)
+    window.meanwhile = lambda: queue.update(repo, "q1", status="done", run="r1", live=None, cap_now=None, cost_usd=2)
+    assert ask(capsys, *line)[0] == 0 and queue.current_budget(repo) == 50 and len(window.shown) == 1
+
+
+@pytest.mark.parametrize("line", [{"apart": 5}, {"apart": [5]}, {"adopted": "yes"}, {"cost_unknown": 1}, {"added": "x"}, {"part": "no"}])
 def test_what_says_how_a_piece_counts_has_to_be_of_its_kind(repo, person, capsys, line):
     person()
     queue.add(repo, "one", "one")

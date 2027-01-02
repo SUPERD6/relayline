@@ -362,21 +362,24 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
-def _counted(it: dict) -> tuple[bool, bool, tuple, frozenset, bool, float]:
-    """What says how work on a piece counts for its list (ccx/piececost.py, `wq.may_cost`): (has work on it begun, is it open and
-    some of it not to be added, the fields that say whose work it is, the runs that are added already, is some of it not known,
-    what is kept for one at work)."""
+def _counted(it: dict) -> dict:
+    """What says how work on a piece counts for its list (ccx/piececost.py, `wq.may_cost`, `wq.before_typed`)."""
     apart, doing = frozenset(it.get("apart") or ()), it.get("status") == "doing"
-    return (any(it.get(k) for k in ("run", "live", "latest_run", "cost_usd")),
-            it.get("status") not in wq.TERMINAL and bool(it.get("adopted") or apart),
-            (bool(it.get("adopted")), it.get("added"), it.get("run"), it.get("live"), doing), apart,
-            bool(it.get("cost_unknown")), float(doing and it.get("cap_now") or 0))
+    return {"begun": any(it.get(k) for k in ("run", "live", "latest_run", "cost_usd")),
+            "left_out": it.get("status") not in wq.TERMINAL and bool(     # open, and some of it would not be added
+                it.get("adopted") or apart or (it.get("added") or 0) > time.time() + 5),
+            "whose": (bool(it.get("adopted")), it.get("added"), it.get("run"), it.get("live"), doing),
+            "apart": apart,                                             # the runs that are added already
+            "unknown": bool(it.get("cost_unknown")), "kept": float(doing and it.get("cap_now") or 0),
+            "shares": it.get("part") and (it.get("parent"), True), "typed": {it.get("cap_line"), it.get("cap_of_line")} - {None, ""}}
 
 
-def _counts_less(had: tuple, has: tuple) -> bool:
-    """Of two answers of `_counted`: can work on the piece count for less than before?"""
-    begun, left_out, whose, apart, unknown, kept = had
-    return has[1] and not left_out or begun and (has[2] != whose or bool(has[3] - apart) or unknown and not has[4] or has[5] < kept)
+def _counts_less(had: dict, has: dict) -> bool:
+    """Of two answers of `_counted`: can work on the piece, or on those it shares a cap with, count for less than before?"""
+    return bool(has["left_out"] and not had["left_out"] or had["shares"] and has["shares"] != had["shares"]
+                or has["typed"] - had["typed"]
+                or had["begun"] and (has["whose"] != had["whose"] or has["apart"] - had["apart"]
+                                     or had["unknown"] and not has["unknown"] or has["kept"] < had["kept"]))
 
 
 def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float, set, dict] | None:
@@ -395,7 +398,7 @@ def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float
         return None
 
 
-SPENT = "已花 spent"
+SPENT, COUNTS = "已花 spent", "花费怎么算 how its cost counts"
 
 
 def _rises(was, now) -> dict[tuple[str, str], str]:
@@ -420,7 +423,7 @@ def _rises(was, now) -> dict[tuple[str, str], str]:
         if min(cap, own) < math.inf and cost < had[2]:
             out[spent_, i] = change(had[2], cost)
         if min(was[0], *had[:2]) < math.inf and _counts_less(was[5].get(i) or _counted({}), now[5][i]):
-            out["花费怎么算 how its cost counts", i] = ""
+            out[COUNTS, i] = ""
     return out | {("单算上限 a cap of its own", i): "" for i in now[4] - was[4]}
 
 
@@ -488,14 +491,18 @@ def _confirm(a, root: Path) -> int:
 
     agreed = None                                           # what may be spent after it, as the person agreed to in the window
 
+    def as_seen(before, after, rises: dict) -> bool:
+        """No more than they saw, and nothing that they did not see. Another piece may have ended since, which counts otherwise then."""
+        more = after != agreed[0] and [x for x in _rises(agreed[0], after) if x[0] != COUNTS or x in rises]
+        gone = [x for x in _rises(before, agreed[2]) if x[0] == SPENT and x in rises]         # more was spent since, and it goes away too
+        return rises.keys() <= agreed[1].keys() and not more and not gone
+
     def may(now: dict, q: dict) -> None:                    # under the lock: `was` may be old by then
         nonlocal was
         before, after = _money(root, now), _money(root, q)
         was = before if agreed and was else was             # a minute may have gone by with the window open
         rises = _rises(before, after)
-        # agreed: no more than they saw, and nothing that they did not see, also not more noted as spent that goes away
-        if not rises or agreed and rises.keys() <= agreed[1].keys() and (after == agreed[0] or after and not _more(agreed[0], after)) and not (
-                [x for x in _rises(before, agreed[2]) if x[0] == SPENT and x in rises]):
+        if not rises or agreed and as_seen(before, after, rises):
             return
         if personcheck.asks():
             raise _AskFirst(after, rises, before)

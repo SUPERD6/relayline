@@ -459,7 +459,7 @@ MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "v
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest", "cap_line", "cap_of_line", "no_start", "from_branch", "from_ref"), str),
        **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "files": [str], "uses": [str], "apart": [str], "added": float,
-       **dict.fromkeys(("verdict", "cap_own", "adopted", "cost_unknown"), bool),
+       **dict.fromkeys(("verdict", "cap_own", "adopted", "cost_unknown", "part"), bool),
        "cuts": int, "tries": [{"why": str}], "tries_incomplete": bool,
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
@@ -551,7 +551,7 @@ def _to_confirm(root: Path, seen) -> list[dict]:
         was, now = (q["meta"], would["meta"]) if i == "budget" else (
             {} if adds else q["items"][i], would["items"][i])
         says = {k: now.get(k) for k in [*now, *(k for k in was if k not in now)]
-                if k not in ("id", "updated", *(["title", "added"] if adds else []))
+                if k not in ("id", "updated", *(["title", *(["added"] if now["added"] <= time.time() + 5 else [])] if adds else []))
                 and (adds or now.get(k) != was.get(k) or k == "budget_usd")}
         if adds:
             says = {k: v for k, v in says.items() if k not in ORDINARY or v != ORDINARY[k]}
