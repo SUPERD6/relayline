@@ -113,8 +113,9 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
                       run_dir: Path, resume_id: str | None = None, lean: bool = False,
                       cache_ttl: str | None = None, clean: bool = False, read_guard: bool = False,
                       read_guard_allow: tuple[str, ...] = (), read_guard_seen: Path | None = None,
-                      repo_settings: bool = True, stay_in: tuple[Path, ...] | None = None) -> Invocation:
-    """stay_in: [claude_subagent] stay_in_folder is on (ccx/stayin.py); the folders that count as inside besides cwd.
+                      repo_settings: bool = True, stay_in: tuple[Path, ...] | None = None, more_hooks: dict | None = None) -> Invocation:
+    """more_hooks: a `hooks` block to add to the settings (ccx/mainguard.py).
+    stay_in: [claude_subagent] stay_in_folder is on (ccx/stayin.py); the folders that count as inside besides cwd.
     cache_ttl: "5m" or "1h" sets Claude Code's `promptCacheTtl` for this run's main conversation (only ccx's
     one-shot reviewer, when `[review] cache_ttl` is set; None = Claude Code's own choice). Checked 2026-10-26 against
     code.claude.com/docs/en/prompt-caching ("Choose the TTL yourself": `promptCacheTtl` takes 5m or 1h, applies to
@@ -163,10 +164,13 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
             # --settings sits above project and local settings, so a repo's `disableAllHooks: true` cannot switch
             # the guard off; managed settings still can (Claude Code settings docs, "Settings precedence")
             from ..readguard import hook_settings
+            more_hooks = hook_settings(read_guard_allow, read_guard_seen)
+        if more_hooks:
             hooks = dict(settings.get("hooks") or {})
-            for event, entries in hook_settings(read_guard_allow, read_guard_seen).items():
+            for event, entries in more_hooks.items():
                 hooks[event] = [*(hooks.get(event) or []), *entries]
             settings["hooks"] = hooks
+        if read_guard:
             settings["disableAllHooks"] = False
         argv += ["--settings", ""]
         spill = settings

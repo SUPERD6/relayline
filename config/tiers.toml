@@ -82,7 +82,7 @@ capacity_fallback = true  # Skip models at capacity; at most two switches of its
 # Claude、Codex，也问写了名字的。Antigravity 要先在下面填上型号（和这件活同一档或更高），才接得了。
 crash_fallback = ["claude", "antigravity"]
 focused_retry = false     # 说做完了但 --check 没过时，下一次（同一家）续同一会话，带上失败的命令和约 2000 字的输出，只修失败处；
-# false = 照旧（升档提示 + 400 字）。r6a 里这类重试中位 389 s、比首轮还慢；默认关，等一轮实测确认不降正确率再开
+# false = 照旧（升档提示 + 最后 400 字）。两种都把看起来像报错的几行放在前面。r6a 里这类重试中位 389 s、比首轮还慢；默认关，等一轮实测确认不降正确率再开
 max_parallel = 3         # batch 并行上限
 # Dispatch failure threshold from orca (see THIRD_PARTY_NOTICES.md).
 queue_failure_limit = 3  # rounds of an AI per piece until it succeeds, a stronger model's too / 一块最多叫几次 AI（换更强的也算），达到后须 --retry ID --force --reason TEXT
@@ -535,7 +535,7 @@ auto = false
 
 [output]
 # 主导拿到的结果（ccx/leadview.py）：check 和审查都过、没有要主导看的东西时，只给一行 JSON（做了什么、改了哪些文件、recap 里的
-# 花费和 `ccx show <id>`）；line = 默认，full = 每次都给完整结果（以前的样子）。`ccx show <id>` 永远是完整结果。
+# 花费和 `ccx show <id>`）；line = 默认，full = 每次都给完整结果（以前的样子），`ccx route` 和 `ccx batch` 也印全部字段。`ccx show <id>` 永远是完整结果。
 lead = "line"
 
 [shared_context]

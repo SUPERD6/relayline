@@ -249,6 +249,10 @@ candidate summaries; the pick, ladder and other fields remain unchanged. Roles a
 combined with this evidence later. The authenticated, read-only `/api/ability?vendor=codex&task=fix` endpoint
 provides the same data for UI work; this change adds no page or frontend controls.
 
+`ccx route` prints the answer: the pick (`rung`, `ladder`), why, the odds, about what it costs, and `choice` with `--lead`. In `ability`
+it lists only the models this machine has a record of or you said something about. What is empty or said
+twice, and the sums behind the pick, are left out; `ccx route --full`, or `output.lead full`, prints every field. What stays has the same name and kind of value.
+
 ## Open work in this project: `ccx now` (experimental)
 
 After `ccx run --bg` or `ccx resume --bg` returns an ID, a task may still be preparing its worktree.
@@ -274,6 +278,9 @@ prints, and left out where that does not show it and while ccx checks or reviews
 "N runs or PRs updated since its last entry: may be out of date" (JSON: `later`). They need not be about the same
 task. Sessions do not count, since the one asking is always newer, and neither does a running checkpoint.
 Nothing is rewritten.
+A line says of a run only what a person can use: `check passed, no review`, `check failed`. What is as it should be, has not
+come yet or is not known is left out; `--json` has every fact (`facts`). One that did not get done has a `why:`, in the
+words of its AI or of ccx, cut to 160 characters (JSON: `why`), unless the line says it already (`check failed`).
 
 **Sessions in this folder** covers local main sessions in this directory or its project root whose files
 were written in the last 24 hours. Cloud threads are not visible from this machine.
@@ -581,7 +588,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    the commit command in `next`, the first 5 uncommitted files and a count, with "N files uncommitted, see
    commit_state.next" at the end of the recap) instead of the whole result, which it re-reads on every later
    turn; `ccx show <run_id>` gives the whole one, and `ccx config set output.lead full` restores it everywhere.
-   The whole one leaves out what is empty, what only repeats another field and how the model was picked (#1852); a
+   Files that git sees changed since the run (or the job it goes on with) began and that are not in the agent's `files_changed` are
+   in `changed_not_said` (up to 30, then a count in `changed_not_said_more`; for merged pieces that count is in `merged`), and the recap names five: "also changed, not in the
+   agent's list: b.py". In a shared folder somebody else may have written them, or the check; caches such as `__pycache__/`, what git
+   ignores and the old name of a file whose new one is in the list do not count. It changes no `ok` and no label.
+   The whole one, and each of `ccx batch`, leaves out what is empty, what only repeats another field and how the model was picked (#1852); a
    failed or missing check, a missing review, something pending in git and every hint stay. `ccx show <run_id> --full`
    prints the record with all of it, and `output.lead full` leaves nothing out either.
    By default, serialized one-line JSON starts with the new additive `headline` field, for example
@@ -669,7 +680,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
 5. **Recover from problems.**
    - Codex reports `blocked`: ccx continues **in the same Codex session** one rung up (high), with no re-briefing.
    - Codex says done but ccx's own `--check` fails: it climbs a rung too (in the same session when the agent stays
-     the same). With `ccx config set defaults.focused_retry true` that attempt is handed the failing command and the
+     the same), told the lines of the output that look like errors, when its end does not show them, and its last 400 characters
+     ([why](research/2027-01-01-check-errors.md)). With `ccx config set defaults.focused_retry true` that attempt is handed the failing command and the
      last ~2000 characters of its output and told to fix only that (default off until a measured round backs it).
      Exception (#827): if the check's first word is a program that is not on PATH, the check could not run, which says
      nothing about the work: the result is `check_broken` ("check program not found: <name>"), with no climb; see
@@ -962,6 +974,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      whose cost nothing here tells yet (it starts as long as anything is left), or by what a piece costs above the estimate;
      side by side, by what each of them costs above what was held for it. A budget of 0 means that nothing
      may be spent: no piece starts (unlike `--max-usd 0`, which is no limit).
+     Work on a piece that `ccx q run` does not start itself has the same money: `ccx resume`, `ccx run --after` or `--carry-on` and a late review
+     do not begin once the budget of the list or the piece is used up (the message names it; `ccx q budget N` raises the list's),
+     and what they cost is added to the piece. A `--max-usd` named there does not lift that budget. A part of a split piece goes on with its share
+     of the cap, not with the cap of the whole. A late review also waits while its list is stopped. Nothing is held out of the budget
+     for a run started this way while it works.
    - How to use a preset, step by step: [pipeline](pipeline.md).
    - The docs stage of `ccx way --preset` (experimental, effect Unknown; e.g. the built-in `full`) starts only after
      every stage before it passed. It is handed the task, the plan, what was built and the review, and may change
@@ -2381,7 +2398,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
     same minutes counts the same (ccx cannot tell who it was), once for every run at work there then, also for one that
     ends after a person said it is all right; and so does a change in a file the config includes (not one
-    behind `includeIf`). Not compared: your global git config, a script
+    behind `includeIf`). A settings file that ccx may not find in the same place as git counts as one it cannot read, as a
+    hook does. Not compared: your global git config, a script
     outside the hooks folder itself that a hook calls, the hooks folder `core.hooksPath` names in a repository around the
     one a run starts in, in another worktree of a submodule, in the main folder of a bare repository or of one with its
     git folder elsewhere when the run starts in a linked worktree, in a worktree moved by hand (its entry in `.git/worktrees`
@@ -2850,6 +2868,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   (`ccx/own_files.py` says which files), the result does not count (`check_broken`, `check.own_files_changed` names
   the file); the work need not be done again, only the check run once more; approvals added meanwhile are pointed
   out (`check.own_files_longer`). This notices a change, it does not prevent one ([threat model](threat-model.md)).
+  The same files, the main branch here and the records of earlier jobs are compared around the whole job too (`changed_outside`, [what ccx looks at](threat-model.md#what-only-you-decide)).
   For a check that is not pytest / unittest the receipt names the files the sub-agent wrote or changed that it may
   have run: those the command names, a `Makefile` or `package.json` behind it, and tests.
 - Native Codex also gets what `env_key` / `env_http_headers` of any provider in your Codex `config.toml` (in

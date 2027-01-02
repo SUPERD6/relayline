@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import cli, ledger, listwake, onlyperson, oslock, queue, queuerules, settings
+from ccx import cli, ledger, listwake, onlyperson, oslock, piececost, queue, settings
 from ccx.agents import all_adapters
 from ccx.commands import common, list_on, workqueue
 from ccx.config import display_snapshot, load_config, paths
@@ -373,7 +373,7 @@ def test_late_review_cost_during_routing_counts_in_the_request_and_queue(root, m
     sent = []
 
     def charge():
-        queuerules.late_cost({"label": "q:q1", "cwd": str(root), "run_id": "old"}, extra, unknown=True)
+        piececost.late_cost({"label": "q:q1", "cwd": str(root), "run_id": "old"}, extra, unknown=True)
         queue.update(root, "q1", budget_usd=budget)
 
     def run(req, p):
@@ -407,7 +407,7 @@ def test_late_charge_can_use_up_the_queue_budget_before_start(root, monkeypatch)
     queue.add(root, "one", "one", to="codex", mode="read")
     queue.update(root, "q1", run="old", cost_usd=1)
     queue.set_budget(root, 4)
-    after_routing(monkeypatch, lambda: queuerules.late_cost({"label": "q:q1", "cwd": str(root), "run_id": "old"}, 3))
+    after_routing(monkeypatch, lambda: piececost.late_cost({"label": "q:q1", "cwd": str(root), "run_id": "old"}, 3))
     cli.main(["q", "run"])
     it = queue.load(root)["items"]["q1"]
     assert (it["status"], it["cost_usd"], it.get("live"), calls(root)) == ("todo", 4, None, 0)

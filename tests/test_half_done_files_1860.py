@@ -1,11 +1,16 @@
-"""Which changed files a receipt adds to the ones the agent named (#1860); the runs themselves: test_carry_on.py."""
+"""Which changed files a receipt adds to the ones the agent named (#1860), and which it says the agent left out; the runs
+themselves: test_carry_on.py, test_leadview.py."""
+import json
 import os
 import subprocess
 
 import pytest
 
-from ccx import leadview, receipt
+from ccx import beside, leadview, receipt, unsaid
+from ccx.config import Paths
 from ccx.timeouts import FILES, before_takeover, not_said
+from ccx.unsaid import left_unsaid
+from ccx.workspace import undo_snapshot
 
 
 @pytest.fixture()
@@ -94,3 +99,110 @@ def test_the_one_line_says_how_many_are_left_out():
     res = {"run_id": "x", "ok": True, "status": "done", "files_changed": ["a"] * FILES, "files_changed_more": 3,
            "check": None}
     assert leadview.line(res)["files_changed_more"] == 3
+
+
+@pytest.mark.parametrize("said, left", [
+    ([], BOTH), (["b.py"], BOTH[1:]), (["./b.py", "{top}/sub/__init__.py"], []), (None, []),
+    (["work/b.py", "sub/__init__.py"], []),                      # a name as seen from another folder
+    (["__init__.py"], ["b.py"]), (["b.py", "b.py"], BOTH[1:])])
+def test_what_the_agent_left_out_of_its_own_list(snap, tmp_path, said, left):
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "b.pyc").write_bytes(b"1")
+    said = [x.replace("{top}", snap["repo"]) for x in said] if said is not None else None
+    rec = {"result": {"files_changed": said}, "attempts": TWO[:1], "cwd": snap["repo"]}
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == left
+    for more in ({"kind": "timeout"}, {"files_by_git": {"files": ["b.py"]}}, {"attempts": TWO}):       # said elsewhere
+        assert left_unsaid(Paths(tmp_path / "hub"), {**rec, **more}, snap) == []
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, None) == [] == left_unsaid(None, rec, {**snap, "repo": snap["repo"] + "/gone"})
+
+
+def test_a_name_that_was_used_does_not_stand_for_another_file(snap, tmp_path):
+    (tmp_path / "sub" / "b.py").write_text("new\n", encoding="utf-8")
+    rec = {"result": {"files_changed": ["b.py", "./b.py", "sub/__init__.py"]}, "attempts": TWO[:1], "cwd": snap["repo"]}
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["sub/b.py"]
+
+
+def test_a_file_that_is_here_and_did_not_change_stands_for_no_other(snap, tmp_path):
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "b.py").write_text("same\n", encoding="utf-8")
+    snap["untracked"].append("other/b.py")
+    rec = {"result": {"files_changed": ["other/b.py", "sub/__init__.py"]}, "attempts": TWO[:1], "cwd": snap["repo"]}
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["b.py"]
+
+
+def test_a_renamed_file_is_told_by_its_new_name(tmp_path, monkeypatch):
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)  # noqa: E731
+    git("init", "-q")
+    for name in ("old.py", "gone.py"):
+        (tmp_path / name).write_text("".join(f"{name} line {n}\n" for n in range(20)), encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "x")
+    snap = undo_snapshot(tmp_path)
+    (tmp_path / "old.py").rename(tmp_path / "new.py")
+    (tmp_path / "gone.py").unlink()
+    rec = {"result": {"files_changed": ["new.py"]}, "attempts": TWO[:1], "cwd": str(tmp_path)}
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py"]
+    assert left_unsaid(Paths(tmp_path / "hub"), {**rec, "result": {"files_changed": []}}, snap) == ["gone.py", "new.py", "old.py"]
+    (tmp_path / "new.py").write_text((tmp_path / "new.py").read_text(encoding="utf-8") + "one more\n", encoding="utf-8")
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py"]                  # and edited a little
+    (tmp_path / "new.py").write_text("another text\n", encoding="utf-8")
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py", "old.py"]
+    monkeypatch.setattr(unsaid, "_text_now", lambda path: open(tmp_path / "no-such", "rb"))           # a file that cannot be opened
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py", "old.py"]
+
+    def slow(*_):
+        raise subprocess.TimeoutExpired("git", 30)
+    monkeypatch.setattr(unsaid, "_texts", slow)
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == ["gone.py", "old.py"]
+
+
+def test_a_folder_moved_whole_is_told_by_its_new_names(tmp_path):
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)  # noqa: E731
+    git("init", "-q")
+    (tmp_path / "old").mkdir()
+    names = [f"m{n}.py" for n in range(40)]
+    for name in names:
+        (tmp_path / "old" / name).write_text(f"{name}\n" if name != "m0.py" else "", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "x")
+    snap = undo_snapshot(tmp_path)
+    (tmp_path / "old").rename(tmp_path / "new")
+    for said in ([f"new/{n}" for n in names], ["new/", "old"]):
+        rec = {"result": {"files_changed": said}, "attempts": TWO[:1], "cwd": str(tmp_path)}
+        assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == []
+    before = {f for f in (tmp_path / ".git" / "objects").rglob("*")}
+    left_unsaid(Paths(tmp_path / "hub"), {**rec, "result": {"files_changed": ["new/m1.py"]}}, snap)
+    assert {f for f in (tmp_path / ".git" / "objects").rglob("*")} == before
+
+
+def test_the_folder_of_the_run_named_as_a_dot(snap, tmp_path_factory):
+    rec = {"result": {"files_changed": ["."]}, "attempts": TWO[:1], "cwd": os.path.join(snap["repo"], "sub")}
+    assert left_unsaid(Paths(tmp_path_factory.mktemp("hub")), rec, snap) == BOTH
+
+
+@pytest.mark.parametrize("said, left", [(["sub/"], ["b.py"]), (["sub"], ["b.py"]), (["."], BOTH), (["b.py/inner.c", "su"], BOTH[1:])])
+def test_a_folder_named_whole(snap, tmp_path, said, left):
+    """The last: a file in a repository inside this one, of which git only gives the folder."""
+    rec = {"result": {"files_changed": said}, "attempts": TWO[:1], "cwd": snap["repo"]}
+    assert left_unsaid(Paths(tmp_path / "hub"), rec, snap) == left
+
+
+def test_an_earlier_list_counts_only_where_its_changes_do(snap, tmp_path_factory):
+    p = Paths(tmp_path_factory.mktemp("hub"))
+    first = "20270101-000000-aaaaaa"
+    (p.runs / first).mkdir(parents=True)
+    (p.runs / first / "run.json").write_text(json.dumps({"run_id": first, "result": {"files_changed": ["b.py"]}}), encoding="utf-8")
+    rec = {"result": {"files_changed": ["sub/__init__.py"]}, "attempts": TWO[:1], "cwd": snap["repo"], "resumed_from": first}
+    assert left_unsaid(p, rec, {**snap, "chain_from": first}) == []
+    assert left_unsaid(p, {**rec, "run_id": "20270101-000000-bbbbbb"}, snap) == ["b.py"]                    # the lead committed in between: counted from this run's start
+
+
+def test_a_run_told_of_its_second_folder_does_not_name_files_of_the_first():
+    rec = {"run_id": "x", "changed_not_said": {"files": ["b.py"]}, beside.KEY: {"cwd": "/two"}}
+    assert "changed_not_said" not in beside.record(rec)
+
+
+def test_the_recap_names_five_of_them():
+    res = {"changed_not_said": [f"{n}.py" for n in range(7)], "changed_not_said_more": 2}
+    assert leadview.receipt_notes(res) == ["also changed, not in the agent's list: 0.py, 1.py, 2.py, 3.py, 4.py and 4 more"]
+    assert leadview.receipt_notes({"changed_not_said": ["a\n`b"]}) == ["also changed, not in the agent's list: a 'b"]

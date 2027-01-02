@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from . import modelswaps, modules
+from . import modelswaps, modules, ownwrites
 from .inplace import read, rewrite
 from .jsonfile import read_json
 
@@ -254,7 +254,9 @@ def save_hub(path: Path) -> Path:
     """Remember the hub location for this machine (never inside the repo)."""
     f = user_config_file()
     f.parent.mkdir(parents=True, exist_ok=True)
-    rewrite(f, f'# written by `ccx init --hub`\nhub = {toml_string(str(path))}\n'.encode(), read(f))
+    data = f'# written by `ccx init --hub`\nhub = {toml_string(str(path))}\n'.encode()
+    ownwrites.about(f, data, hub_dir() / "ccx")           # for a job at work with the hub so far
+    rewrite(f, data, read(f))
     return f
 
 

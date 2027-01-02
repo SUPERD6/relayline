@@ -201,7 +201,7 @@ MAIN = {"route": "--minutes --tradeoff --lead",
         "handoff": "--to --by --file --next --from-transcript --print --cwd"}
 ROUTE_ADVANCED = ("--role --cwd --mode --to --parallel --files --independent-parts --coupling --clarity --risk "
                   "--novelty --b --kind --ctx-files --ctx-tokens --lead-ctx --turns-left --requests --needs --quota")
-ADVANCED = {"route": ROUTE_ADVANCED,
+ADVANCED = {"route": ROUTE_ADVANCED + " --full",
             "propose": ROUTE_ADVANCED + " --days",
             "way": "--kind --with --from --force --label --days --include-evals",
             "handoff": ("--unfinished --title --session --skip-session --no-model --max-chars --minutes "

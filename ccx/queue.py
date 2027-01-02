@@ -302,12 +302,12 @@ def _append(root: Path, ev: dict) -> None:
     _append_many(root, [ev])
 
 
-def update_of_run(root: Path, item_id: str, run_id: str, change) -> bool:
+def update_of_run(root: Path, item_id: str, run_id: str | None, change) -> bool:
     """Under the queue's lock: write what `change(item)` returns (fields; None = nothing) on the item, as long as its run is
-    still `run_id`. True when something was written."""
+    still `run_id` (None: whichever it is). True when something was written."""
     with _lock(root):
         it = load(root)["items"].get(item_id, {})
-        fields = change(it) if it.get("run") == run_id else None
+        fields = change(it) if it and run_id in (None, it.get("run")) else None
         if fields:
             _append(root, {"ev": "update", "id": item_id, **fields})
     return bool(fields)
@@ -458,7 +458,8 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest", "cap_line", "cap_of_line", "no_start", "from_branch", "from_ref"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "cap_within": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "files": [str], "uses": [str], "apart": [str], "added": float,
+       **dict.fromkeys(("verdict", "cap_own", "cap_within", "adopted", "cost_unknown", "part"), bool),
        "cuts": int, "tries": [{"why": str}], "tries_incomplete": bool,
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
@@ -479,6 +480,11 @@ def _fits(v, kind) -> bool:
     if kind in (int, float):
         return (type(v) is int or kind is float) and _finite(v) and v >= 0
     return isinstance(v, kind)
+
+
+def from_later(it: dict) -> bool:
+    """Is the time this piece was added one that has not come yet, or none at all?"""
+    return it.get("added") is not None and not (_finite(it["added"]) and it["added"] <= time.time() + 0.5)
 
 
 def _unsound(it: dict, items: dict, new) -> str | None:
@@ -550,7 +556,7 @@ def _to_confirm(root: Path, seen) -> list[dict]:
         was, now = (q["meta"], would["meta"]) if i == "budget" else (
             {} if adds else q["items"][i], would["items"][i])
         says = {k: now.get(k) for k in [*now, *(k for k in was if k not in now)]
-                if k not in ("id", "added", "updated", *(["title"] if adds else []))
+                if k not in ("id", "updated", *(["title", *([] if from_later(now) else ["added"])] if adds else []))
                 and (adds or now.get(k) != was.get(k) or k == "budget_usd")}
         if adds:
             says = {k: v for k, v in says.items() if k not in ORDINARY or v != ORDINARY[k]}
@@ -2071,13 +2077,17 @@ def may_cost(q: dict, it: dict, usual: float | None, held: bool = True) -> float
     cost is gone, one that is at work keeps what it was started with (not with `held` False), and what is left is divided
     among this one and those that can come to work beside it. One that comes after it, or waits for the same file, gets
     what this one leaves."""
-    at, caps = it, []
+    caps = [whole if not whole or who["id"] == it["id"] else _rest(q, it, who, whole, held) for whole, who in caps_over(q, it, usual)]
+    return min(filter(None, caps), default=caps[0])
+
+
+def caps_over(q: dict, it: dict, usual: float | None):
+    """Every cap that holds for this piece, the nearest first: (`shared_cap`, the piece whose cap that is)."""
     while True:
-        whole, who = shared_cap(q, at, usual), payer(q, at)
-        caps.append(whole if not whole or who["id"] == it["id"] else _rest(q, it, who, whole, held))
+        yield shared_cap(q, it, usual), (who := payer(q, it))
         if not who.get("cap_within"):
-            return min(filter(None, caps), default=caps[0])
-        at = without_own(who)                                          # its own cap gave it nothing more: the one above holds too
+            return
+        it = without_own(who)                                          # its own cap gave it nothing more: the one above holds too
 
 
 def _rest(q: dict, it: dict, who: dict, whole: float, held: bool) -> float:

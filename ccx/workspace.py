@@ -1025,13 +1025,28 @@ def printed_end(text: str, size: int) -> str:
     return without_keys(text[-LOG_BYTES:])[-size:]
 
 
+def _error_lines(text: str, tail: str) -> list[dict]:
+    """The lines of a failed check's output that look like errors, when its end (`tail`) does not show them, without what looks
+    like a key. Of a very long output its two ends are looked at. Help for whoever goes on: the end is there without it."""
+    from .check_baseline import LOG_BYTES
+    from .checkerrors import errors, plain
+    from .transcript import without_keys
+    try:
+        if len(text) > 4 * LOG_BYTES:
+            text = text[:2 * LOG_BYTES].rpartition("\n")[0] + "\n\n" + text[-2 * LOG_BYTES:].partition("\n")[2]
+        return errors(without_keys(plain(text)), tail)       # a colour code before a key would hide it
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None,
               stop_file: Path | None = None, watch_git: bool = True, base=None) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
     `broken` (status check_broken) = the command could not test anything or its result does not count, which is not a verdict on the work. Nor is a
     result when ccx's own settings or approvals changed meanwhile (`own_files_changed`, own_files.py).
-    `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000).
+    `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000). A failed check, or
+    one whose report says that a test failed, also gets `errors` (checkerrors.py).
     `stop_file` (#828): once it is there the command is ended with its process tree, or not started; the result then
     has no verdict (`passed` None, `stopped` True).
     `watch_git` (#1656): a check that changed the repository's git config says so (`git_config_changed`), and does not
@@ -1085,7 +1100,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         if planted.skip:
             no_cwd_exe, check_env = True, no_cwd_exe_env(check_env)
     unresolved = "" if bash else _unresolved_program(ran, cwd, check_env, os.name != "nt")
-    stdout, stderr, cut = "", "", False
+    stdout, stderr, cut, errors = "", "", False, []
     stopped = None
     login_hint = ""
     tree_job = None                 # the check's record only (never the tail): why the Windows Job Object (#911) or
@@ -1116,6 +1131,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
             hint, login_hint = childenv.check_hint(withheld, stdout + stderr, None if unread else cfg, code == 0)
             tail = printed_end(stdout + stderr, tail_chars)
             cut = len(tail) == tail_chars < len(stdout + stderr)
+            errors = _error_lines(stdout + "\n" + stderr, tail) if code else []
             if hint:                    # above what it printed: whoever keeps only the end keeps the error itself
                 tail = f"{hint}\n{tail}"
                 stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
@@ -1144,7 +1160,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         code, tail = -1, broken[-tail_chars:]
         stderr = broken
     out = {"cmd": cmd, "exit": code, "passed": None if stopped else code == 0,
-           "seconds": round(awake.now() + awake.slept(), 1), "tail": tail, **({"tail_cut": True} if cut else {})}
+           "seconds": round(awake.now() + awake.slept(), 1), "tail": tail, **({"tail_cut": True} if cut else {}),
+           **({"errors": errors} if errors else {})}
     if slept := awake.slept():             # part of `seconds`
         out["slept"] = slept
     if gitconfig.settle(git_config, cwd, None, out, by="a check command") and watch_git and not stopped:
@@ -1207,8 +1224,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out.update(status="check_broken", broken=PYTEST_BROKEN[code] + "; fix the check (ccx resume <run_id> "
                    "--check \"...\"), not the code")
     if out["passed"]:
-        from .testsran import looked_at
+        from .testsran import hides_a_failure, looked_at
         out.update(looked_at(cmd, stdout, stderr) or _check_doubt(cmd, cwd))
+        if hides_a_failure(out) and (errors := _error_lines(stdout + "\n" + stderr, tail)):
+            out["errors"] = errors
     return out
 
 
@@ -1217,7 +1236,7 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
     try:
         from .config import hub_dir
         p = Paths(hub_dir())
-        g = ledger.weak_check(ledger.rows(p), p, cmd, str(cwd))
+        g = ledger.weak_check(ledger.written(p), p, cmd, str(cwd))
     except Exception:  # noqa: BLE001 — a note, never a reason for the run to fail
         return {}
     if not g:

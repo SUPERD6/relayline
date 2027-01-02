@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from . import allowlist, alongside, fence, learn, ledger, owed, pictures, review_seen
+from . import allowlist, alongside, checkerrors, fence, learn, ledger, owed, pictures, review_seen
 from .assessment import KEPT_OUT, files_before, not_seen_to_run, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, beside, changes, cut_note, noted_lines,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
@@ -902,8 +902,9 @@ def _said_changed(p: Paths, record: dict) -> tuple[set[str], bool]:
     return {_norm(x) for x in said}, alone
 
 
-def own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
-    """_said_changed, the names as they were written; and whether each of those runs gave its list."""
+def own_words(p: Paths, record: dict, first: str | None = None) -> tuple[set[str], bool, bool]:
+    """_said_changed, the names as they were written; and whether each of those runs gave its list. `first`: no further back
+    than this run."""
     said: set[str] = set()
     listed = True
     rec: dict | None = record
@@ -916,7 +917,7 @@ def own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
         if any(a.get("contributed") is not False and (a.get("agent"), a.get("session_id"))
                != (tries[-1].get("agent"), tries[-1].get("session_id")) for a in tries[:-1]):
             return said, False, False
-        parent = rec.get("resumed_from")
+        parent = None if first and rec.get("run_id") == first else rec.get("resumed_from")
         if parent not in (None, "") and not is_run_id(parent):
             # Neither the earlier authors nor their lists of edits are known.
             return said, False, False
@@ -1058,9 +1059,9 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     if check and not stopped:
         # ccx's own result stands in for running it: the reviewer is given no permission to run tests (r6a)
         ran += " You need not run it yourself."
-        tail = redact_words(str(check.get("tail") or "")).strip()
+        what, tail = checkerrors.said({**check, "retry_tail": None}, CHECK_TAIL_IN_BRIEF, redact_words)
         if tail:
-            ran += f"\nThe end of its output:\n```\n{tail[-CHECK_TAIL_IN_BRIEF:]}\n```"
+            ran += f"\n{what}:\n```\n{tail}\n```"
     shown = diff[:max_chars]
     context = ""
     if cwd:

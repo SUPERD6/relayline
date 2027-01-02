@@ -7,7 +7,7 @@ from test_accept_lock_1212 import wait_for
 from test_accept_run import Project, proj  # noqa: F401 (the fixture)
 from test_demo import get, post
 
-from ccx import events, ledger, notin, queue as wq, queuerules, ui
+from ccx import events, ledger, notin, piececost, queue as wq, ui
 from ccx.config import Paths
 
 TWO = "open('a.txt','w').write('two\\n')"
@@ -95,7 +95,7 @@ def test_left_out_before_any_try(proj):  # noqa: F811
     assert "later review found issues" in json.dumps(proj.accept(run, code=2))       # left out or not: nobody said yes to those
     f.write_text(json.dumps(rec), encoding="utf-8")
     assert proj.accept(run)["accepted"]
-    queuerules.late_cost(rec, 1.0)                               # a review that comes later: not the cost of this row
+    piececost.late_cost(rec, 1.0)                               # a review that comes later: not the cost of this row
     assert not any(it.get("cost_usd") for it in proj.items().values())
 
 

@@ -2,7 +2,8 @@
 
 English · [中文](git-pending.zh.md)
 
-Every completed run adds `git_pending` to its stored record and lead receipt. This read-only inspection does not
+Every completed run adds `git_pending` to its stored record. The lead receipt has it only when something is pending or could
+not be read (`output.lead full`: always). This read-only inspection does not
 change existing fields, verdicts or exit codes. It reports repository-relative paths in `unmerged`,
 `conflict_markers`, `resolved_unstaged` and `unsafe_paths`; `operations` lists an active merge, rebase or
 cherry-pick. `steps` names the Git work still needed. Failed inspection is `status: "Unknown"`, never a clean bill.

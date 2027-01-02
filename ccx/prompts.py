@@ -314,7 +314,7 @@ SELF_CHECKED_RETRY = ("ccx's acceptance check passed, but every test it ran was 
 # first attempt (median 389 s). Off until a measured round shows it does not lower the right-rate.
 CHECK_TAIL_CHARS = 2000
 CHECK_RETRY = """[ccx retry {run_id}] You said done, but ccx's acceptance check failed: `{cmd}` (exit {exit}).
-The end of its output:
+{what}:
 ```
 {tail}
 ```

@@ -468,7 +468,7 @@ def read_events(agent: str, f: Path, skip_sub: bool = True) -> list[dict] | None
 
 def _sub_sessions(p) -> set[str]:
     from . import ledger
-    return {s for r in ledger.rows(p) for s in [r.get("session_id"), *(r.get("sessions") or [])] if s}
+    return {s for r in ledger.written(p) for s in [r.get("session_id"), *(r.get("sessions") or [])] if s}
 
 
 # ------------------------------------------------------------------ wording

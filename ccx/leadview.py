@@ -20,12 +20,14 @@ import json
 import os
 
 from .assessment import assess, check_status, files_before, missed, open_issues, review_gap, review_shown, task_program
+from .printed import file_name
 from .safely import as_dict
 from .testrules import edited_before
 
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
 WHO_CHARS = 300      # the line on who did it instead of whom
+NAMED = 5            # files that changed and are not in the agent's list, named in the recap
 NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the worktree path and stays whole
 # any of these in a result means the lead has something to look at: the whole result goes out
 ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_blocked", "cost_chain_error",
@@ -78,6 +80,29 @@ def pruned(res: dict) -> dict:
         out["check"] = {k: v for k, v in check.items() if k not in [f"{x}_truncated" for x in quiet] and not (
             check.get("passed") is True and k in [f"{x}_path" for x in quiet])}         # one that failed: where to read why
     return out
+
+
+MODEL = ("vendor", "model", "task", "insufficient_data", "seed")       # of a row of `ability`: whom it is about, not what is known here
+
+
+def route(out: dict) -> dict:
+    """What `ccx route` prints. Left out is what is empty, the models with no record here, what says again that nobody was
+    held back, and the sums behind the pick (`score`, `policy.signals`); `ccx route --full` has it. What stays has its name and its kind of value."""
+    kept = {k: x for k, v in out.items() if k != "score" and (x := _filled(v)) not in ("", [], {})}
+    if isinstance(policy := kept.get("policy"), dict):
+        kept["policy"] = {k: v for k, v in policy.items() if v is not False and k not in ("signals", "mode", "provisional")
+                          and (k != "rung_tradeoff" or v != policy.get("tier"))}
+    ranked = out.get("quota_routing")
+    if isinstance(ranked, dict) and not any(ranked.get(k) for k in ("tight", "unready", "all_tight", "all_unready")) \
+            and ranked.get("eligible") == ranked.get("candidates"):
+        kept["quota_routing"] = {k: v for k, v in ranked.items() if k not in ("readiness", "unknown", "unready", "all_unready")}     # `why` has it
+    if isinstance(able := kept.get("ability"), dict):
+        rows = [{k: v for k, v in r.items() if v is not None} for r in able.get("rows") or [] if any(v for k, v in r.items() if k not in MODEL)]
+        said = {k: v for k, v in able.items() if k in ("error", "unreadable")}
+        kept["ability"] = {**{k: able[k] for k in ("task", "min_n") if rows and k in able}, **({"rows": rows} if rows else {}), **said}
+        if not kept["ability"]:
+            del kept["ability"]
+    return {**kept, "more": "`ccx route --full`: every field, and the models with no record here"}
 
 
 def mode(cfg: dict) -> str:
@@ -204,9 +229,17 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append("the remote's main branch moved meanwhile")
     if res.get("remote_main_not_checked"):
         notes.append(res["remote_main_not_checked"])
+    if res.get("local_main"):
+        notes.append("the main branch here moved meanwhile, not by this run")
+    if res.get("outside_not_checked"):
+        notes.append(res["outside_not_checked"])
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))
+    if unsaid := res.get("changed_not_said"):
+        more = len(unsaid) - NAMED + (res.get("changed_not_said_more") or 0)
+        notes.append("also changed, not in the agent's list: " + ", ".join(file_name(f) for f in unsaid[:NAMED])
+                     + (f" and {more} more" if more > 0 else ""))
     if (pending.get("auto_stage") or {}).get("staged"):
         notes.append("Git: staged resolved conflicts; no commit")
     if moved := move_note(res):
@@ -279,7 +312,7 @@ def receipt_status(res: dict) -> str | None:
 
 
 def receipt_outcome(res: dict) -> str:
-    if res.get("kind") in ("check_failed", "check_broken", "check_baseline_failed", "main_moved"):
+    if res.get("kind") in ("check_failed", "check_broken", "check_baseline_failed", "main_moved", "changed_outside"):
         return f"outcome={res['kind']}"
     if not res.get("ok"):
         return "ok=false"
@@ -321,8 +354,8 @@ def receipt_headline(res: dict) -> str:
         return "STOPPED"
     if (res.get("review") or {}).get("verdict") in ("issues", "fail") or res.get("open_issues"):
         return "REVIEW_ISSUES"
-    if res.get("kind") == "main_moved":            # the work may be right: the person looks
-        return "MAIN_MOVED"
+    if res.get("kind") in ("main_moved", "changed_outside"):            # the work may be right: the person looks
+        return res["kind"].upper()
     status = receipt_status(res)
     if status == "partial" and res.get("plain_reply"):
         return "UNVERIFIED" if res.get("ok") else "FAILED"
@@ -434,12 +467,12 @@ def line(res: dict) -> dict:
         said = said[: SUMMARY_CHARS - 3] + "..."
     out = {"run_id": res["run_id"], "agent": res.get("agent"), "model": res.get("model"), "ok": bool(res.get("ok")),
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
-    for k in ("who_changed", "files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "folders", "worktree",
+    for k in ("who_changed", "files_changed_more", "changed_not_said", "changed_not_said_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "folders", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
               "not_read_only", "paid_overflow", "passed_over", "open_issues", "work_run",
-              "remote_main", "remote_main_not_checked", "not_brought"):
+              "remote_main", "remote_main_not_checked", "local_main", "outside_not_checked", "not_brought"):
         if res.get(k):
             out[k] = res[k]
     if res.get("worktree_base") == "branch":
@@ -517,7 +550,9 @@ def render(res: dict, cfg: dict) -> tuple[dict, bool]:
         if not recap.endswith(note):
             res = {**res, "recap": (recap + "; " if recap else "") + note}
     if mode(cfg) == "line" and clean(res):
-        return line(res), True
+        out, kept = line(res), pruned(res)
+        said_twice = [k for k in ("requested_agent", "requested_model", "git_pending") if k not in kept]
+        return {k: v for k, v in out.items() if k not in said_twice}, True
     return whole(res, cfg), False
 
 
