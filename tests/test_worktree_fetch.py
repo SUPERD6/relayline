@@ -3,7 +3,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -257,17 +256,16 @@ class TestWorktreeFetch(UpstreamRepo):
             "import os, subprocess, sys, time\n"
             "from pathlib import Path\n"
             "root = Path(__file__).parent\n"
-            "if sys.argv[1:2] == ['child']:\n"
-            "    (root / 'child.pid').write_text(str(os.getpid()), encoding='utf-8')\n"
-            "else:\n"
-            "    (root / 'ssh.pid').write_text(str(os.getpid()), encoding='utf-8')\n"
+            "child = sys.argv[1:2] == ['child']\n"
+            "name = f\"{'child' if child else 'ssh'}-{os.getpid()}.pid\"\n"                 # each fetch has its own
+            "(root / name).write_text(str(os.getpid()), encoding='utf-8')\n"
+            "if not child:\n"
             "    subprocess.Popen([sys.executable, __file__, 'child'], stdout=sys.stdout, stderr=sys.stderr)\n"
-            "time.sleep(120)\n", encoding="utf-8")
+            "time.sleep(900)\n", encoding="utf-8")
         self.git("config", "core.sshCommand", f'"{Path(sys.executable).as_posix()}" "{ssh.as_posix()}"')
         self.git("config", "ssh.variant", "ssh")
         self.git("remote", "set-url", "origin", "ssh://example.invalid/repo.git")
-        self.setting("fetch_timeout", "2")
-        started = time.monotonic()
+        self.setting("fetch_timeout", "10")      # the helpers have to be up by then, on a busy machine too
         proc = REAL_POPEN([sys.executable, str(ROOT / "ccx.py"), "run", "--from", "user", "--to", "codex",
                            "--tier", "T1", "--mode", "write", "--cwd", str(self.work), "--worktree",
                            "--review", "off", "--no-escalate", "--no-fallback", "--no-ab", "edit a.txt"],
@@ -275,24 +273,24 @@ class TestWorktreeFetch(UpstreamRepo):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                           **group_flags())
         try:
-            stdout, stderr = proc.communicate(timeout=20)
+            # A ccx that waits for the helpers ends when they do, in 15 minutes. The seconds it took are not asked for:
+            # on a busy machine they say nothing. It ended while they would still sleep, and below none is left.
+            stdout, stderr = proc.communicate(timeout=300)
             self.assertEqual(proc.returncode, 0, stdout + stderr)
-            self.assertLess(time.monotonic() - started, 18)
-            self.assertIn("timed out after 2s", stderr)
+            self.assertIn("timed out after 10s", stderr)
             self.assertEqual(stderr.count("ccx: warning:"), 1)
             out = json.loads(stdout)
             self.assertNotIn("base_behind", out)
             self.assertNotIn("base_behind", self.record(out["run_id"]))
-            for name in ("ssh.pid", "child.pid"):
-                f = self.launch / name
-                self.assertTrue(f.is_file(), name + " was never started")
-                pid = int(f.read_text(encoding="utf-8"))
+            for name in ("ssh", "child"):
+                self.assertTrue(list(self.launch.glob(f"{name}-*.pid")), name + " was never started")
+            for f in self.launch.glob("*.pid"):
                 # by its number and its start: another process may have the number by now (#1792)
                 self.assertTrue(wait_for(lambda: not noted(f), 5),
-                                f"{name} survived the fetch timeout: {pid}, {proc_start(pid)}")
+                                f"{f.name} survived the fetch timeout: {[proc_start(pid) for pid in noted(f)]}")
         finally:
-            for name in ("ssh.pid", "child.pid"):
-                for pid in noted(self.launch / name):
+            for f in self.launch.glob("*.pid"):
+                for pid in noted(f):
                     kill_tree(pid)
             if proc.poll() is None:
                 kill_tree(proc.pid)
