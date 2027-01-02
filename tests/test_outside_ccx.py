@@ -250,7 +250,8 @@ class TestAfterTheJob(Project):
         firstchange.agree(second, hub=self.hub)
         out, rec = self.work_on(f"git|-C|{second}|commit|-q|--allow-empty|-m|x\n", "--also", str(second))
         self.assertEqual(rec["kind"], "changed_outside", out)
-        self.assertEqual([(x["name"], x["folder"], x["by"]) for x in rec["outside"]["changed"]], [("main", str(second), "run")])
+        self.assertEqual([(x["name"], x["folder"], x["by"]) for x in rec["outside"]["changed"]],
+                         [("main", str(second.resolve()), "run")])                       # a temporary folder can have a short name on Windows
 
     def test_what_a_fix_round_goes_on_from(self):
         was = {"outside": {"changed": [{"what": "yes", "name": "a", "by": None}], "not_checked": ["x"]}}
