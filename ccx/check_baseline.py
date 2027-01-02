@@ -248,15 +248,28 @@ def below(name: str, top: Path) -> str | None:
     """A full path as `top` names it, however its folder is spelled: by a link, by a short name of Windows. None when it is not in there."""
     if name.replace("\\", "/").startswith("//"):           # another machine: not asked
         return None
-    try:
-        path = Path(name)
-        return (path.parent.resolve() / path.name).relative_to(top.resolve()).as_posix()
-    except (OSError, ValueError, RuntimeError):
+    path = Path(name)
+    if not path.root:                                      # \\d and C:/x are no full path but on Windows
         return None
+    for real in (lambda: path.parent.resolve() / path.name, path.resolve):       # a link in the folder by its own name, a link to it by where it goes
+        try:
+            return real().relative_to(top.resolve()).as_posix()
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return None
+
+
+_HOME = re.compile(r'''(?<![^\s"'=(;&|])~(?=[\\/\s"';&|)]|$)|\$\{HOME\}|\$HOME\b|\$env:USERPROFILE\b|%USERPROFILE%''', re.I)
+
+
+def at_home(cmd: str) -> str:
+    """The command with the person's own folder written out."""
+    return _HOME.sub(lambda _: Path.home().as_posix(), cmd) if _HOME.search(cmd) else cmd
 
 
 def names_folder(cmd: str, repo: str) -> bool:
     """Does the command name this folder, or what is in it, by a full path?"""
+    cmd = at_home(cmd)
     return (repo.replace("\\", "/").casefold() in cmd.replace("\\", "/").casefold()
             or any(below(next(filter(None, m.groups())), Path(repo)) for m in _FULL.finditer(cmd)))
 

@@ -11,6 +11,7 @@ import pytest
 
 import test_not_tested as shared
 from ccx import assessment, check_script, ledger, needsyou, review
+from ccx.check_baseline import names_folder
 from ccx.delegate import _settled
 from ccx.handdown import _stands
 from ccx.workspace import undo_snapshot as snapshot
@@ -238,12 +239,23 @@ class TestARun(Env):
             self.skipTest("the test above has such a name on Windows")
         other = self.work.parent / "other"
         other.symlink_to(self.work, target_is_directory=True)
-        for cmd in (f'{PY} "{other}/check.py"', f"{PY} {other}/check.py"):
+        (self.work / "Makefile").write_text(f"test:\n\t{PY} check.py\n", encoding="utf-8", newline="")
+        git(self.work, "add", "Makefile")
+        git(self.work, "commit", "-qm", "make")
+        for cmd in (f'{PY} "{other}/check.py"', f"{PY} {other}/check.py", f"cd {other} && {PY} check.py", f"make -C {other} test",
+                    f"cd ~/{self.work.name} && {PY} check.py", f'{PY} "$HOME/{self.work.name}/check.py"'):
             put(self.work, CALC)
             self.fresh()
-            _, rec = self.go(CHEAT, check=cmd)
+            _, rec = self.go(CHEAT, check=cmd, HOME=str(self.work.parent))
             assert (rec["check"]["script_changed"]["before"], rec["check"]["script_changed"]["files"]) == ("unknown", ["check.py"]), rec["check"]
             assert "by absolute path" in rec["check"]["script_changed"]["why"]
+
+    def test_a_word_with_a_backslash_is_no_path(self):
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.work)
+        for word in (r"grep -qE '\bdef add' calc.py", r"find . -name x -exec cat {} \;", "docker run -v a:/b image"):
+            assert not names_folder(word, str(self.work)), word
 
     def test_a_fixture_for_new_tests_is_no_change_of_the_old_ones(self):
         more = "conftest.py=" + CALC["conftest.py"] + "@pytest.fixture\ndef three():\n    return 3\n"

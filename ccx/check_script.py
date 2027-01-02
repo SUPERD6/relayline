@@ -33,7 +33,7 @@ from pathlib import Path
 from . import own_files
 from .assessment import script_changed
 from .changed import changes, diff_base
-from .check_baseline import below, pinned, show_file
+from .check_baseline import at_home, below, pinned, show_file
 from .coverage import _runner, parts_of
 from .printed import file_name
 from .runners import git_exe, real_objects
@@ -104,7 +104,7 @@ def _asked(cmd: str, top: Path, cwd: Path) -> tuple[dict[str, None], dict[str, l
         return None if name.startswith(("~", "$", "%")) else _joined(base, name)
     base = cwd.resolve().relative_to(top.resolve()).as_posix()
     named, recipes, pytest, outside = {}, {}, None, []
-    for raw in _commands(cmd):
+    for raw in _commands(at_home(cmd)):
         if raw[0].startswith("("):                                 # what is in brackets leaves the folder as it was
             outside.append(base)
         toks, started = [x for t in raw if (x := t.strip("()") if not _HERE.match(t) else t.rstrip(")"))], bare(raw)
